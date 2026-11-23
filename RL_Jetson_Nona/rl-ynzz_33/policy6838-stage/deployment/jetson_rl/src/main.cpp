@@ -179,7 +179,7 @@ void shadow(const Args& a) {
             if (previous_phase != unsigned(switching.phase)) {
                 log.event("jump_phase=" + std::to_string(switching.phase) +
                           " flags=" + std::to_string(jump_flags) +
-                          " target_height_m=1.0 request=" + std::to_string(jrl_u32(identity+12)));
+                          " target_height_m=0.22 request=" + std::to_string(jrl_u32(identity+12)));
                 previous_phase = unsigned(switching.phase);
             }
             const auto action=jumping ? jump.run(jump_input) : net.run(input);

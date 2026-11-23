@@ -59,6 +59,7 @@ typedef struct {
     uint8_t s1;         /* 左拨杆 */
     uint8_t s2;         /* 右拨杆 */
     uint8_t online;
+    uint8_t jump_sticks_active;
     rc_control_mode_t mode; /* 模式请求 */
 } rc_command_t;
 

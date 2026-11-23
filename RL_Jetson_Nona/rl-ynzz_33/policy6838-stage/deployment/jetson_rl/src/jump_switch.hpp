@@ -57,7 +57,7 @@ public:
         std::array<float,25> raw{};
         std::copy_n(walk.begin(),25,raw.begin());
         raw[6] *= 1.5f; // WALK前进命令乘2，Jump乘3。
-        raw[8] = 1.0f * 5.0f;
+        raw[8] = 0.22f * 5.0f;
         if (!seeded_) {
             for (unsigned i=0;i<5;i++) std::copy(raw.begin(),raw.end(),history_.begin()+25*i);
             seeded_=true;
