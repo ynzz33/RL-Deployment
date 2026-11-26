@@ -4,7 +4,6 @@
  */
 
 #include "rc_command.h"
-#include "dr16.h"
 #include "machine_config.h"
 #include "lqr_gain_table.h"
 #include "gas_spring.h"
@@ -14,9 +13,7 @@
 /* 已验证通道归一化 */
 static float Rc_Axis(int16_t raw, uint16_t deadband)
 {
-    int16_t value;
-
-    value = DR16_Deadline(raw, deadband);
+    const int16_t value = raw > (int16_t)deadband || raw < -(int16_t)deadband ? raw : 0;
     return (float)value / (float)DR16_CH_LIMIT;
 }
 

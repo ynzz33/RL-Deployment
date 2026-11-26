@@ -4,6 +4,8 @@
  */
 
 #include "can_bus.h"
+#include "jetson_protocol.h"
+#include "jetson_raw_io.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "latency_capture.h"
@@ -351,6 +353,8 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
         {
             continue;
         }
+        Jetson_Raw_Rx_From_ISR(JRL_RAW_SOURCE_CAN, (uint8_t)(idx + 1), rx_header.Identifier,
+                               data, 8u, 0u);
 
         for (uint32_t i = 0; i < bus->route_cnt; i++)
         {

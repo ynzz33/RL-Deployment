@@ -46,6 +46,7 @@ static void Control_Frame_Read(void)
     uint64_t snapshot_ns=Mono_Ns_Get();
 #endif
     Robot_Feedback_Read(&feedback);
+    control_frame.now_ms = HAL_GetTick();
     control_frame.landed = 0u;
 
     taskENTER_CRITICAL();

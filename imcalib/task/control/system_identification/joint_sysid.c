@@ -38,7 +38,7 @@ static const float sysid_speed_levels_rad_s[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
 static const float sysid_speed_kp = 15.0f;
 static const float sysid_speed_ki = 1.0f;
 static const float sysid_speed_kd = 1.0f;
-static pid_t sysid_speed_pd;
+static robot_pid_t sysid_speed_pd;
 static uint8_t sysid_level;
 static uint32_t sysid_start_ms;
 static uint32_t sysid_trial;
@@ -52,7 +52,7 @@ static float sysid_speed_ref;
 void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
 {
     const leg_state_t *leg = &frame->right;
-    const uint32_t now = HAL_GetTick();
+    const uint32_t now = frame->now_ms;
     if (!sysid_selected)
     {
         if (!sysid_armed ||
@@ -127,7 +127,7 @@ void Joint_Sysid_Record(const control_frame_t *frame,
                                   const torque_output_t *applied)
 {
     if (!sysid_selected) { return; }
-    const uint32_t now_ms = HAL_GetTick();
+    const uint32_t now_ms = frame->now_ms;
     if (!output_debug_dm_sent || (requested->valid && !applied->valid))
     {
         sysid_failed = 1u;
@@ -165,7 +165,7 @@ void Joint_Sysid_Update_Mode(const control_frame_t *frame, ctrl_strategy_t strat
     if (strategy != CTRL_STRATEGY_JOINT_SYSID)
     {
         if (sysid_selected && sysid_record_ending &&
-            HAL_GetTick() - sysid_record_end_ms >= SysidPostMs &&
+            frame->now_ms - sysid_record_end_ms >= SysidPostMs &&
             sysid_complete && !sysid_failed)
         {
             ++sysid_level;

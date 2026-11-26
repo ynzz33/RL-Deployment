@@ -1,6 +1,10 @@
 /* USB任务收发实际推理请求、动作回包和遥测，策略与执行任务只发布数据。 */
 #include "jetson_usb.h"
 #include "jetson_protocol.h"
+#include "jetson_motor_command.h"
+#include "jetson_raw_io.h"
+#include "dr16.h"
+#include "hi229.h"
 #include "stair_process.h"
 #include "control_condition.h"
 #include "air_detection.h"
@@ -65,6 +69,8 @@ typedef struct {
     uint32_t sequence, reset, flags, fault, drops, obs_sequence, obs_ms;
     float obs[RL_OBS_SIZE];
     float target[6], current[6], velocity[6], pd_nm[6], request_nm[6];
+    uint32_t control_ms, pd_action_sequence;
+    float pd_action[RL_ACTION_SIZE];
 } telemetry_sample_t;
 
 static telemetry_sample_t queue[QueueSize];
@@ -155,11 +161,66 @@ static void Record_Stair(const control_frame_t *input, uint8_t dispatched)
 static float action_obs[RL_OBS_SIZE];
 static uint32_t obs_sequence, obs_ms;
 static uint8_t obs_warmup;
+static uint8_t probe_reply[JRL_HEADER + JRL_IO_PROBE_REPLY_BYTES + 4];
+static uint8_t probe_reply_ready;
+enum { RawQueueSize = 32u, RawBatchSize = 8u, RawCanBytes = 8u, RawLeaseMs = 250u };
+typedef struct {
+    uint64_t received_us;
+    uint32_t id, sequence;
+    uint16_t length;
+    uint8_t source, channel;
+    uint8_t data[RawCanBytes];
+} raw_event_t;
+static raw_event_t raw_queue[RawQueueSize];
+static volatile uint32_t raw_head, raw_tail, raw_sequence, raw_drops, raw_lease_ms;
+static volatile uint8_t raw_subscribed;
+static uint64_t raw_session;
+static uint64_t sensor_rc_sent_ns, sensor_imu_sent_ns;
+static uint32_t sensor_last_ms, sensor_sequence;
+enum { MotorShadowLifetimeMs = 20u, MotorAckBytes = 2u };
+static jrl_motor_command_state_t motor_shadow;
+static uint8_t motor_ack[JRL_HEADER + MotorAckBytes + 4];
+static uint8_t motor_ack_pending;
+
+void Jetson_Raw_Rx_From_ISR(uint8_t source, uint8_t channel, uint32_t id,
+                            const uint8_t *data, uint16_t length, uint64_t received_ns)
+{
+    if (!raw_subscribed || HAL_GetTick() - raw_lease_ms >= RawLeaseMs) { return; }
+    if (!received_ns) { received_ns = Mono_Ns_Get(); }
+    const uint64_t received_us = received_ns / 1000u;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    ++raw_sequence;
+    if (source != JRL_RAW_SOURCE_CAN || length != RawCanBytes || raw_head - raw_tail == RawQueueSize)
+    {
+        ++raw_drops;
+    }
+    else
+    {
+        raw_event_t *event = &raw_queue[raw_head % RawQueueSize];
+        event->received_us = received_us;
+        event->sequence = raw_sequence;
+        event->id = id;
+        event->length = length;
+        event->source = source;
+        event->channel = channel;
+        memcpy(event->data, data, length);
+        __DMB();
+        ++raw_head;
+    }
+    __set_PRIMASK(mask);
+}
+
 static uint8_t tx[BatchSize * (JRL_HEADER + JRL_TELEMETRY_BYTES + 4)
     + 2 * (JRL_HEADER + JRL_INPUT_BYTES + 4)
     + JRL_HEADER + JRL_EXTERNAL_PD_BYTES + 4
     + JRL_HEADER + JRL_EXTERNAL_RESTART_BYTES + 4
-    + BatchSize * (JRL_HEADER + JRL_STAIR_SAMPLE_BYTES + 4)]
+    + BatchSize * (JRL_HEADER + JRL_STAIR_SAMPLE_BYTES + 4)
+    + BatchSize * (JRL_HEADER + JRL_PD_TRACE_BYTES + 4)
+    + sizeof(probe_reply)
+    + RawBatchSize * (JRL_HEADER + JRL_RAW_EVENT_PREFIX + RawCanBytes + 4)
+    + JRL_HEADER + JRL_SENSOR_SAMPLE_BYTES + 4
+    + sizeof(motor_ack)]
     __attribute__((aligned(DMA_CACHE_LINE_SIZE)));
 
 /* Called in the same critical section that publishes the corresponding action. */
@@ -198,6 +259,9 @@ void Jetson_Usb_Record_Sample(const control_frame_t *input, uint8_t pd_valid, ui
     {
         const rl_torque_state_t *pd = &rl_control.torque_state;
         sample->flags |= PdValid;
+        sample->control_ms = input->now_ms;
+        sample->pd_action_sequence = obs_warmup || accepted_reset != sample->reset ? 0u : accepted_seq;
+        memcpy(sample->pd_action, action_state.a, sizeof(sample->pd_action));
         memcpy(sample->target, pd->target, sizeof(sample->target));
         memcpy(sample->current, pd->pos, sizeof(pd->pos));
         memcpy(sample->current + 4, pd->vel + 4, 2 * sizeof(float));
@@ -378,6 +442,66 @@ void Jetson_Usb_Receive_From_ISR(const uint8_t *data, uint32_t length)
     Jetson_Usb_Notify_From_ISR();
 }
 
+/* 影子反馈沿用现有快照，既保留LQR加零点角，也保留RL连续角。 */
+static void Encode_Feedback_Probe(void)
+{
+    static robot_feedback_t feedback;
+    Robot_Feedback_Read(&feedback);
+    uint8_t *out = probe_reply + JRL_HEADER;
+    const dm_motor_state_t *dm = &feedback.motor.dm;
+    const dji_motor_state_t *dji = &feedback.motor.dji;
+    const imu_state_t *imu = &feedback.imu;
+    const rc_command_t *rc = &feedback.rc;
+    Encode_Floats(&out, dm->pos_rad, 4);
+    Encode_Floats(&out, dm->pos_zero_rad, 4);
+    Encode_Floats(&out, dm->pos_continuous_rad, 4);
+    Encode_Floats(&out, dm->vel_rad_s, 4);
+    Encode_Floats(&out, dm->trq_nm, 4);
+    Encode_Floats(&out, dji->vel_rad_s, 2);
+    Encode_Floats(&out, imu->quat, 4);
+    Encode_Floats(&out, imu->euler_rad, 3);
+    Encode_Floats(&out, imu->gyro_rad_s, 3);
+    Encode_Floats(&out, imu->acc_g, 3);
+    jrl_pf32(out, imu->pitch_world);
+    jrl_pf32(out + 4, rc->velocity_target);
+    jrl_pf32(out + 8, rc->yaw_rate_target);
+    jrl_pf32(out + 12, rc->leg_length_target);
+    out += 16;
+    uint32_t flags = imu->online | (imu->pitch_world_valid << 1) |
+                     (feedback.motor.valid << 2) | (rc->online << 3);
+    for (unsigned i = 0; i < 4; ++i) { flags |= (uint32_t)dm->online[i] << (4 + i); }
+    for (unsigned i = 0; i < 2; ++i) { flags |= (uint32_t)dji->online[i] << (8 + i); }
+    jrl_p32(out, flags);
+    const uint64_t now_ns = Mono_Ns_Get();
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        const uint64_t timestamp = dm->parsed_rx_ns[i];
+        const uint64_t age = timestamp && timestamp <= now_ns ? (now_ns - timestamp) / 1000u : UINT32_MAX;
+        jrl_p32(out + 4 + 4 * i, age < UINT32_MAX ? (uint32_t)age : UINT32_MAX);
+    }
+    jrl_p32(out + 20, imu->last_timestamp_ms);
+    jrl_p32(out + 24, rc->s1 | ((uint32_t)rc->s2 << 8) |
+            ((uint32_t)rc->mode.strategy << 16) | ((uint32_t)rc->mode.rc_enable << 24) |
+            ((uint32_t)rc->mode.engage << 25));
+    jrl_p16(out + 28, (uint16_t)dji->current_raw[0]);
+    jrl_p16(out + 30, (uint16_t)dji->current_raw[1]);
+}
+
+/* Expired subscriptions must not release queued feedback or reuse an old command. */
+static void Expire_Raw_Subscription(uint32_t now)
+{
+    if (!raw_subscribed || now - raw_lease_ms < RawLeaseMs) { return; }
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    raw_subscribed = 0u;
+    raw_drops += raw_head - raw_tail;
+    raw_tail = raw_head;
+    sensor_rc_sent_ns = sensor_imu_sent_ns = 0u;
+    memset(&motor_shadow, 0, sizeof(motor_shadow));
+    motor_ack_pending = 0u;
+    __set_PRIMASK(mask);
+}
+
 static void Receive_Frames(void)
 {
     const uint32_t end = rx_head;
@@ -390,6 +514,68 @@ static void Receive_Frames(void)
         if (!jrl_feed(&parser, byte)) { continue; }
         const uint8_t *reply = parser.data;
         const uint8_t *payload = reply + JRL_HEADER;
+        if (reply[5] == JRL_RAW_SUBSCRIBE)
+        {
+            const uint64_t session = jrl_u64(reply + 8);
+            if (session && !jrl_u16(reply + 6))
+            {
+                const uint32_t now = HAL_GetTick();
+                Expire_Raw_Subscription(now);
+                const uint32_t mask = __get_PRIMASK();
+                __disable_irq();
+                if (session != raw_session)
+                {
+                    raw_tail = raw_head;
+                    raw_sequence = raw_drops = 0u;
+                    raw_session = session;
+                    sensor_rc_sent_ns = sensor_imu_sent_ns = 0u;
+                    sensor_sequence = 0u;
+                    memset(&motor_shadow, 0, sizeof(motor_shadow));
+                    motor_ack_pending = 0u;
+                }
+                raw_lease_ms = now;
+                raw_subscribed = 1u;
+                __set_PRIMASK(mask);
+            }
+            continue;
+        }
+        if (reply[5] == JRL_MOTOR_COMMAND)
+        {
+            const uint32_t now = HAL_GetTick();
+            const uint8_t live = raw_subscribed && now - raw_lease_ms < RawLeaseMs;
+            if (live && raw_session == jrl_u64(reply + 8) && sensor_sequence)
+            {
+                const uint8_t accepted = jrl_motor_accept(&motor_shadow, reply, raw_session,
+                    sensor_sequence, sensor_last_ms, now, MotorShadowLifetimeMs);
+                jrl_header(motor_ack, JRL_MOTOR_COMMAND_ACK, MotorAckBytes, raw_session, 0u,
+                           jrl_u32(reply + 20), jrl_u64(reply + 24));
+                motor_ack[JRL_HEADER] = accepted;
+                motor_ack[JRL_HEADER + 1] = jrl_motor_withdraw_required(
+                    &motor_shadow, live, now, MotorShadowLifetimeMs);
+                motor_ack_pending = 1u;
+            }
+            continue;
+        }
+        if (reply[5] == JRL_IO_PROBE_REQUEST || reply[5] == JRL_IO_FEEDBACK_REQUEST)
+        {
+            if (jrl_u16(reply + 6) == JRL_IO_PROBE_REQUEST_BYTES)
+            {
+                /* 单槽反馈模拟，不解析或发送任何执行器命令。 */
+                const uint8_t feedback = reply[5] == JRL_IO_FEEDBACK_REQUEST;
+                jrl_header(probe_reply, feedback ? JRL_IO_FEEDBACK_REPLY : JRL_IO_PROBE_REPLY,
+                           JRL_IO_PROBE_REPLY_BYTES,
+                           jrl_u64(reply + 8), jrl_u32(reply + 16), jrl_u32(reply + 20),
+                           jrl_u64(reply + 24));
+                if (feedback) { Encode_Feedback_Probe(); }
+                else
+                {
+                    memset(probe_reply + JRL_HEADER, 0, JRL_IO_PROBE_REPLY_BYTES);
+                    jrl_p64(probe_reply + JRL_HEADER, Mono_Ns_Get() / 1000u);
+                }
+                probe_reply_ready = 1u;
+            }
+            continue;
+        }
         if (reply[5] == JRL_READY && jrl_u16(reply + 6) == JRL_READY_BYTES &&
             jrl_u32(payload) == JRL_EXTERNAL_CONTRACT)
         {
@@ -452,9 +638,43 @@ static unsigned Encode_Input(uint8_t *frame, const jetson_request_t *sample)
     return length;
 }
 
+static unsigned Encode_Sensors(uint8_t *frame, uint32_t now_ms,
+                               uint64_t *rc_ns, uint64_t *imu_ns)
+{
+    dr16_t rc;
+    hi229_data_t imu;
+    taskENTER_CRITICAL();
+    rc = DR16_Snapshot();
+    imu = HI229_Snapshot();
+    taskEXIT_CRITICAL();
+    *rc_ns = rc.received_ns;
+    *imu_ns = imu.received_ns;
+
+    jrl_header(frame, JRL_SENSOR_SAMPLE, JRL_SENSOR_SAMPLE_BYTES,
+               raw_session, 0u, sensor_sequence + 1u, (uint64_t)now_ms * 1000u);
+    uint8_t *out = frame + JRL_HEADER;
+    *out++ = (*rc_ns && *rc_ns != sensor_rc_sent_ns ? JRL_SENSOR_RC_UPDATED : 0u) |
+             (*imu_ns && *imu_ns != sensor_imu_sent_ns ? JRL_SENSOR_IMU_UPDATED : 0u);
+    jrl_p16(out, (uint16_t)rc.ch0);
+    jrl_p16(out + 2, (uint16_t)rc.ch1);
+    jrl_p16(out + 4, (uint16_t)rc.ch2);
+    jrl_p16(out + 6, (uint16_t)rc.ch3);
+    jrl_p16(out + 8, (uint16_t)rc.wheel);
+    out[10] = rc.s1;
+    out[11] = rc.s2;
+    out += 12;
+    Encode_Floats(&out, imu.eul, 3);
+    Encode_Floats(&out, imu.gyr, 3);
+    Encode_Floats(&out, imu.acc, 3);
+    Encode_Floats(&out, imu.quat, 4);
+    jrl_p32(out, imu.ts);
+    return jrl_finish(frame);
+}
+
 /* 每次优先发送完整观测请求和PD回执，再追加最多两帧遥测。 */
 static void Usb_Pump(void)
 {
+    Expire_Raw_Subscription(HAL_GetTick());
     Receive_Frames();
     External_Encode_PD();
     if (!CDC_Transmit_Ready_HS()) { return; }
@@ -513,6 +733,18 @@ static void Usb_Pump(void)
         Encode_Floats(&p, s->pd_nm, 6);
         Encode_Floats(&p, s->request_nm, 6);
         length += jrl_finish(frame);
+        if ((s->flags & PdValid) && raw_subscribed && now - raw_lease_ms < RawLeaseMs)
+        {
+            frame = tx + length;
+            jrl_header(frame, JRL_PD_TRACE, JRL_PD_TRACE_BYTES, raw_session,
+                       s->reset, s->sequence, s->time_us);
+            p = frame + JRL_HEADER;
+            jrl_p32(p, s->control_ms);
+            jrl_p32(p + 4, s->pd_action_sequence);
+            p += 8;
+            Encode_Floats(&p, s->pd_action, RL_ACTION_SIZE);
+            length += jrl_finish(frame);
+        }
     }
     const uint32_t swing_available = swing_head - swing_tail;
     const uint32_t swing_count = swing_available < BatchSize ? swing_available : BatchSize;
@@ -533,8 +765,51 @@ static void Usb_Pump(void)
         Encode_Floats(&payload, sample->values, stair ? JRL_STAIR_FLOATS : JRL_SWING_FLOATS);
         length += jrl_finish(frame);
     }
+    if (probe_reply_ready)
+    {
+        const unsigned probe_length = jrl_finish(probe_reply);
+        memcpy(tx + length, probe_reply, probe_length);
+        length += probe_length;
+    }
+    const uint32_t raw_available = raw_head - raw_tail;
+    __DMB();
+    const uint32_t raw_count = raw_available < RawBatchSize ? raw_available : RawBatchSize;
+    for (uint32_t i = 0; i < raw_count; ++i)
+    {
+        const raw_event_t *event = &raw_queue[(raw_tail + i) % RawQueueSize];
+        uint8_t *frame = tx + length;
+        jrl_header(frame, JRL_RAW_EVENT, JRL_RAW_EVENT_PREFIX + event->length,
+                   raw_session, 0u, event->sequence, event->received_us);
+        uint8_t *out = frame + JRL_HEADER;
+        out[0] = event->source;
+        out[1] = event->channel;
+        jrl_p16(out + 2, event->length);
+        jrl_p32(out + 4, event->id);
+        jrl_p32(out + 8, raw_drops);
+        memcpy(out + JRL_RAW_EVENT_PREFIX, event->data, event->length);
+        length += jrl_finish(frame);
+    }
+    const uint8_t send_sensors = raw_subscribed && now - raw_lease_ms < RawLeaseMs &&
+                                 (!sensor_sequence || now - sensor_last_ms >= 5u);
+    uint64_t rc_ns = 0u, imu_ns = 0u;
+    if (send_sensors) { length += Encode_Sensors(tx + length, now, &rc_ns, &imu_ns); }
+    if (motor_ack_pending)
+    {
+        const unsigned ack_length = jrl_finish(motor_ack);
+        memcpy(tx + length, motor_ack, ack_length);
+        length += ack_length;
+    }
     if (length && CDC_Transmit_HS(tx, (uint16_t)length) == USBD_OK)
     {
+        if (send_sensors)
+        {
+            sensor_rc_sent_ns = rc_ns;
+            sensor_imu_sent_ns = imu_ns;
+            sensor_last_ms = now;
+            ++sensor_sequence;
+        }
+        probe_reply_ready = 0u;
+        motor_ack_pending = 0u;
         if (restart_session) { cold_restart_sent_ms = now; }
         if (outgoing_ready)
         {
@@ -545,6 +820,7 @@ static void Usb_Pump(void)
         __DMB();
         tail += count;
         swing_tail += swing_count;
+        raw_tail += raw_count;
     }
 }
 
