@@ -4,7 +4,22 @@
 #include "mono_ns.h"
 #include "jetson_usb.h"
 #include "pid.h"
+#include "can_bus.h"
 #include <math.h>
+
+/* 全策略共用：bus-off恢复中不因CAN健康告警撤力，确认电机总线DEAD才保留CAN故障。 */
+uint32_t Joint_Sysid_Qualified_Fault(uint32_t raw_fault, ctrl_strategy_t strategy)
+{
+    (void)strategy;
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
+    {
+        if (Can_Bus_State(machine->hip.dm_bus[i]) == CAN_BUS_STATE_DEAD) { return raw_fault; }
+    }
+    if (Can_Bus_State(machine->wheel.dji_bus) == CAN_BUS_STATE_DEAD) { return raw_fault; }
+    return raw_fault & ~(uint32_t)FAULT_CAN;
+}
+
+/* 主目标保持10秒后慢回0.33m；两腿使用各自实测起始腿长。 */
 
 static uint8_t Map_Swing_Torque(float swing_nm,
                             const leg_state_t *leg, float torque_nm[2])
@@ -48,6 +63,8 @@ static uint32_t sysid_record_end_ms;
 static float sysid_prev_angle, sysid_travel;
 static float sysid_ref_nm;
 static float sysid_speed_ref;
+static uint8_t last_applied_valid;
+static float last_applied_dm[DM_MOTOR_NUM];
 
 void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
 {
@@ -68,6 +85,7 @@ void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
         sysid_complete = 0u;
         sysid_record_ending = 0u;
         sysid_travel = 0.0f;
+        last_applied_valid = 0u;
         sysid_speed_pd.iout = 0.0f;
         PID_struct_init(&sysid_speed_pd, POSITION_PID, 0.0f, 0.0f,
                         sysid_speed_kp, sysid_speed_ki, sysid_speed_kd);
@@ -78,9 +96,31 @@ void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
     const uint32_t elapsed = now - sysid_start_ms;
     if (sysid_failed || sysid_complete || elapsed < SysidPreMs) { return; }
     if (!frame->drive_permit || !frame->joint_ready || !frame->motor_valid ||
-        !frame->rc.online || !torque_output_enabled || ctrl_fault != FAULT_NONE)
+        !frame->rc.online || !torque_output_enabled ||
+        Joint_Sysid_Qualified_Fault(ctrl_fault, CTRL_STRATEGY_JOINT_SYSID) != FAULT_NONE)
     {
         sysid_failed = 1u;
+        return;
+    }
+    /* 与新车一致：5~100ms反馈间隙保持最近有效请求，不以发送返回值退出。 */
+    const uint64_t now_ns = Mono_Ns_Get();
+    uint8_t fresh = 1u;
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
+    {
+        if (!frame->joint_rx_ns[i] || now_ns < frame->joint_rx_ns[i] ||
+            now_ns - frame->joint_rx_ns[i] > (uint64_t)MACHINE_DM_OFFLINE_MS * 1000000u ||
+            !isfinite(frame->motor_pos[i]) || !isfinite(frame->motor_vel[i]) || !isfinite(frame->joint_torque[i]))
+        {
+            sysid_failed = 1u;
+            return;
+        }
+        if (now_ns - frame->joint_rx_ns[i] > 5000000u) { fresh = 0u; }
+    }
+    if (!fresh)
+    {
+        if (!last_applied_valid) { sysid_failed = 1u; return; }
+        for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i) { torque->dm[i] = last_applied_dm[i]; }
+        torque->valid = 1u;
         return;
     }
     float unit_map[2];
@@ -111,7 +151,7 @@ void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
         sysid_failed = 1u;
         return;
     }
-    const float limit = machine->hip.dm_trq_max / map_peak;
+    const float limit = machine->hip.dm_trq_clamp / map_peak;
     const float ramp = fminf((float)(elapsed - SysidPreMs) / 500.0f, 1.0f);
     sysid_speed_ref = ramp * sysid_speed_levels_rad_s[sysid_level];
     sysid_speed_pd.MaxOutput = limit;
@@ -128,9 +168,14 @@ void Joint_Sysid_Record(const control_frame_t *frame,
 {
     if (!sysid_selected) { return; }
     const uint32_t now_ms = frame->now_ms;
-    if (!output_debug_dm_sent || (requested->valid && !applied->valid))
+    if (requested->valid && !applied->valid)
     {
         sysid_failed = 1u;
+    }
+    if (requested->valid && applied->valid)
+    {
+        for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i) { last_applied_dm[i] = applied->dm[i]; }
+        last_applied_valid = 1u;
     }
     if ((sysid_failed || sysid_complete) && !sysid_record_ending)
     {
@@ -171,6 +216,7 @@ void Joint_Sysid_Update_Mode(const control_frame_t *frame, ctrl_strategy_t strat
             ++sysid_level;
         }
         sysid_selected = 0u;
+        last_applied_valid = 0u;
         sysid_armed = frame->rc.online;
     }
 }

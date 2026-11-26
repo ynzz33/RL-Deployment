@@ -16,13 +16,14 @@
 #include "control_compute.h"
 #include "control_output.h"
 #include "jetson_usb.h"
+#include "joint_sysid.h"
 
 static control_frame_t control_frame;
 static uint8_t rl_restart_armed; /* 一次RL投入只在随后选择LQR时发起一次冷启动。 */
 volatile float output_dm_torque_nm[DM_MOTOR_NUM];
 volatile float output_wheel_torque_nm[DJI_MOTOR_NUM];
 
-/* 返回通信任务能否请求电机使能：遥控使能/在线、无故障且满足当前策略限制。
+/* 返回通信任务能否请求电机使能：遥控在线及许可有效；CAN恢复告警经统一判断。
  * LQR保留进入倒地检测/自起的入口；RL失败禁止使能，实际力矩还需最终输出检查。 */
 uint8_t Robot_Control_Enable_Allowed(void)
 {
@@ -31,7 +32,8 @@ uint8_t Robot_Control_Enable_Allowed(void)
     if (rc_command.mode.strategy == CTRL_STRATEGY_RL && rl_control.recovery.phase == RL_RECOVERY_FAILED) { return 0u; }
     recovery = (uint8_t)(fallen_process_control.lifecycle.enabled && fallen_process_control.lifecycle.recovery_enabled && rc_command.mode.strategy == CTRL_STRATEGY_LQR && rc_command.mode.engage);
     recovery |= (uint8_t)(rc_command.mode.strategy == CTRL_STRATEGY_RL && rc_command.mode.engage);
-    return (uint8_t)(rc_command.mode.rc_enable && rc_command.online && ctrl_fault == FAULT_NONE &&
+    return (uint8_t)(rc_command.mode.rc_enable && rc_command.online &&
+        Joint_Sysid_Qualified_Fault(ctrl_fault, rc_command.mode.strategy) == FAULT_NONE &&
         (rc_command.mode.strategy == CTRL_STRATEGY_LQR ||
          rc_command.mode.strategy == CTRL_STRATEGY_JOINT_SYSID || !robot_state.fallen || recovery));
 }

@@ -28,7 +28,8 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
     uint8_t zero_output;
 
     applied = *torque;
-    zero_output = Control_Torque_Gate(&applied, frame, strategy, ctrl_fault,
+    zero_output = Control_Torque_Gate(&applied, frame, strategy,
+                                      Joint_Sysid_Qualified_Fault(ctrl_fault, strategy),
                                       torque_output_enabled,
                                       rl_control.recovery.phase == RL_RECOVERY_NORMAL);
     taskENTER_CRITICAL();
