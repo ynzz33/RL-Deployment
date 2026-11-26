@@ -13,14 +13,13 @@
 /* 后台发送当前VOFA布局并更新灯效；DMA忙时由发送函数跳过。 */
 void background_task_body(void)
 {
-    Vofa_Debug_Send();
+    /* 电机采集由1ms执行任务统一发送。 */
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     Latency_Usb_Pump();
 #endif
-    WS2812_RainbowBlink();    
+    /* 新板无旧 SPI6 灯带接口，PC12 用于 UART5_TX。 */
     // for (uint8_t i = 0u; i < DM_MOTOR_NUM; i++)
     // {
     //     Dm_Send_Command(i, DM_CMD_SET_ZERO);
     // }
 }
-

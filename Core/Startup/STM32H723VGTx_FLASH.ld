@@ -11,6 +11,7 @@ MEMORY
   DTCMRAM (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
   AXIRAM  (xrw) : ORIGIN = 0x24000000, LENGTH = 304K
   USBRAM  (xrw) : ORIGIN = 0x2404C000, LENGTH = 16K
+  SRAM4   (xrw) : ORIGIN = 0x38000000, LENGTH = 16K
 }
 
 SECTIONS
@@ -100,6 +101,14 @@ SECTIONS
     . = ALIGN(32);
     _eusb_bss = .;
   } > USBRAM
+
+  /* VOFA fills the complete frame before BDMA reads it. */
+  .bdma_buffer (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.bdma_buffer)
+    . = ALIGN(32);
+  } > SRAM4
 
   .bss (NOLOAD) :
   {

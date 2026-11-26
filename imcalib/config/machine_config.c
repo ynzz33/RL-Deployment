@@ -171,8 +171,8 @@ static const machine_cfg_t machine_big = {
         /* 原PD：左右腿长度输出N，roll差动力N，Kd原换算口径不变 */
         .pd = {
             .leg_len = {
-            { .kp = 2200.0f, .ki = 0.0f, .kd = 25000.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
-            { .kp = 2200.0f, .ki = 0.0f, .kd = 25000.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
+            { .kp = 40000.0f, .ki = 40000.0f, .kd = 105000.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
+            { .kp = 40000.0f, .ki = 40000.0f, .kd = 105000.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
         },
             .roll = { .kp = 600.0f, .ki = 0.0f, .kd = 100.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
         }, /* 原腿长/roll PD；参数口径保持 */

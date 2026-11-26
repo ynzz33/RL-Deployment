@@ -71,6 +71,14 @@
  * -- Insert your variables declaration here --
  */
 /* USER CODE BEGIN VARIABLES */
+/* USB 枚举诊断：中断/任务只累加计数，后台 VOFA 只读。 */
+typedef struct {
+    volatile uint32_t initialized, irq, reset_irq, enum_irq;
+    volatile uint32_t pending_last, pending_seen;
+    volatile uint32_t last_request, tx_attempt, tx_accepted, tx_complete, task_loops;
+} usb_diag_t;
+extern usb_diag_t usb_diag;
+extern USBD_HandleTypeDef hUsbDeviceHS;
 
 /* USER CODE END VARIABLES */
 /**

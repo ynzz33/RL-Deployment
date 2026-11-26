@@ -5,6 +5,9 @@ LR_IROM1 0x08000000 0x00100000  {    ; load region size_region
    .ANY (+RO)
    .ANY (+XO)
   }
+  RW_BDMA 0x38000000 0x00004000  {
+   * (.bdma_buffer)
+  }
   RW_USBRAM 0x2404C000 0x00004000  {
    *usb_device.o (+RW +ZI)
    *usbd_*.o (+RW +ZI)

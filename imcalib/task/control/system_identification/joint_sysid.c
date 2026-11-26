@@ -1,176 +1,273 @@
+/* 双腿同步轴向单点辨识：目标保持10秒后慢回0.33m。 */
 #include "joint_sysid.h"
 #include "robot_state.h"
-#include "latency_state.h"
+#include "machine_config.h"
 #include "mono_ns.h"
-#include "jetson_usb.h"
-#include "pid.h"
+#include "can_bus.h"
 #include <math.h>
 
-static uint8_t Map_Swing_Torque(float swing_nm,
-                            const leg_state_t *leg, float torque_nm[2])
+joint_sysid_debug_t joint_sysid_debug;
+static volatile uint8_t selected;
+static uint8_t armed;
+static volatile uint8_t last_applied_valid;
+static float last_applied_dm[DM_MOTOR_NUM];
+static uint32_t start_ms;
+static float start_length[2];
+static float axial_integral_force[2];
+static const float trial_target_length_m = 0.14f;
+static const uint32_t transition_ms = 2000u;
+static const uint32_t trial_hold_ms = 10000u;
+static const float return_target_length_m = 0.33f;
+static const uint32_t return_time_ms = 4000u;
+static uint32_t return_duration_ms;
+
+static void Integral_Reset(void)
 {
-    const leg_output_t *state = &leg->output;
-    float mapped_nm[2];
-
-    torque_nm[0] = 0.0f;
-    torque_nm[1] = 0.0f;
-    if (!state->valid || !isfinite(swing_nm))
+    for (uint8_t side = 0u; side < 2u; ++side)
     {
-        return 0u;
+        axial_integral_force[side] = joint_sysid_debug.integral_force[side] = 0.0f;
     }
-
-    if (!Leg_Force_Map_Forward(leg, 0.0f, swing_nm, mapped_nm) ||
-        !isfinite(mapped_nm[0]) || !isfinite(mapped_nm[1]))
-    {
-        return 0u;
-    }
-
-    torque_nm[0] = mapped_nm[0];
-    torque_nm[1] = mapped_nm[1];
-    return 1u;
 }
 
-enum {
-    SysidPreMs = 500u,
-    SysidPostMs = 500u
-};
-static const float sysid_speed_levels_rad_s[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
-static const float sysid_speed_kp = 15.0f;
-static const float sysid_speed_ki = 1.0f;
-static const float sysid_speed_kd = 1.0f;
-static pid_t sysid_speed_pd;
-static uint8_t sysid_level;
-static uint32_t sysid_start_ms;
-static uint32_t sysid_trial;
-static uint8_t sysid_selected, sysid_failed, sysid_armed;
-static uint8_t sysid_started, sysid_complete, sysid_record_ending;
-static uint32_t sysid_record_end_ms;
-static float sysid_prev_angle, sysid_travel;
-static float sysid_ref_nm;
-static float sysid_speed_ref;
-
-void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
+static float Length_Transition(float from, float to, uint32_t elapsed, uint32_t duration)
 {
-    const leg_state_t *leg = &frame->right;
-    const uint32_t now = HAL_GetTick();
-    if (!sysid_selected)
+    const float u = (float)elapsed / (float)duration;
+    const float blend = u * u * u * (10.0f + u * (-15.0f + 6.0f * u));
+    return from + (to - from) * blend;
+}
+
+/* CAN恢复和健康告警不直接中止辨识，确认DEAD才保留CAN撤力条件。 */
+uint32_t Joint_Sysid_Qualified_Fault(uint32_t raw_fault, ctrl_strategy_t strategy)
+{
+    if (strategy == CTRL_STRATEGY_JOINT_SYSID)
     {
-        if (!sysid_armed ||
-            sysid_level >= sizeof(sysid_speed_levels_rad_s) / sizeof(sysid_speed_levels_rad_s[0]))
+        for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
         {
-            return;
+            if (Can_Bus_State(machine->hip.dm_bus[i]) == CAN_BUS_STATE_DEAD) { return raw_fault; }
         }
-        sysid_selected = 1u;
-        sysid_failed = 0u;
-        sysid_armed = 0u;
-        sysid_start_ms = now;
-        sysid_started = 0u;
-        sysid_complete = 0u;
-        sysid_record_ending = 0u;
-        sysid_travel = 0.0f;
-        sysid_speed_pd.iout = 0.0f;
-        PID_struct_init(&sysid_speed_pd, POSITION_PID, 0.0f, 0.0f,
-                        sysid_speed_kp, sysid_speed_ki, sysid_speed_kd);
-        ++sysid_trial;
+        return raw_fault & ~(uint32_t)FAULT_CAN;
     }
-    sysid_ref_nm = 0.0f;
-    sysid_speed_ref = 0.0f;
-    const uint32_t elapsed = now - sysid_start_ms;
-    if (sysid_failed || sysid_complete || elapsed < SysidPreMs) { return; }
-    if (!frame->drive_permit || !frame->joint_ready || !frame->motor_valid ||
-        !frame->rc.online || !torque_output_enabled || ctrl_fault != FAULT_NONE)
-    {
-        sysid_failed = 1u;
-        return;
-    }
-    float unit_map[2];
-    const float angle = leg->output.virtual_leg_angle;
-    const float speed = leg->output.d_virtual_leg_angle;
-    if (!isfinite(angle) || !isfinite(speed) || !Map_Swing_Torque(1.0f, leg, unit_map))
-    {
-        sysid_failed = 1u;
-        return;
-    }
-    if (!sysid_started)
-    {
-        sysid_started = 1u;
-        sysid_prev_angle = angle;
-        PID_History_Set(&sysid_speed_pd, -speed);
-    }
-    sysid_travel += Angle_Wrap_Pi(angle - sysid_prev_angle);
-    sysid_prev_angle = angle;
-    const float progress = fabsf(sysid_travel);
-    if (progress >= 3.0f * LEG_2PI)
-    {
-        sysid_complete = 1u;
-        return;
-    }
-    const float map_peak = fmaxf(fabsf(unit_map[0]), fabsf(unit_map[1]));
-    if (!(map_peak > 0.0f))
-    {
-        sysid_failed = 1u;
-        return;
-    }
-    const float limit = machine->hip.dm_trq_max / map_peak;
-    const float ramp = fminf((float)(elapsed - SysidPreMs) / 500.0f, 1.0f);
-    sysid_speed_ref = ramp * sysid_speed_levels_rad_s[sysid_level];
-    sysid_speed_pd.MaxOutput = limit;
-    sysid_speed_pd.IntegralLimit = limit;
-    sysid_ref_nm = pid_calc(&sysid_speed_pd, speed, sysid_speed_ref, MACHINE_TICK_DT);
-    torque->dm[DM_MOTOR_LEG_F_RGT] = unit_map[0] * sysid_ref_nm;
-    torque->dm[DM_MOTOR_LEG_B_RGT] = unit_map[1] * sysid_ref_nm;
-    torque->valid = 1u;
+    return raw_fault;
 }
 
-void Joint_Sysid_Record(const control_frame_t *frame,
-                                  const torque_output_t *requested,
-                                  const torque_output_t *applied)
+/* 主目标保持10秒后慢回0.33m；两腿使用各自实测起始腿长。 */
+static void Length_Target_Update(uint32_t elapsed)
 {
-    if (!sysid_selected) { return; }
-    const uint32_t now_ms = HAL_GetTick();
-    if (!output_debug_dm_sent || (requested->valid && !applied->valid))
+    if (elapsed < 1500u)
     {
-        sysid_failed = 1u;
+        joint_sysid_debug.phase = 2u;
+        joint_sysid_debug.point = 0u;
+        joint_sysid_debug.stage_elapsed_ms = elapsed - 500u;
+        for (uint8_t side = 0u; side < 2u; ++side) { joint_sysid_debug.target_length[side] = start_length[side]; }
+        return;
     }
-    if ((sysid_failed || sysid_complete) && !sysid_record_ending)
+    const uint32_t stage = elapsed - 1500u;
+    joint_sysid_debug.point = 1u;
+    if (stage < transition_ms)
     {
-        sysid_record_ending = 1u;
-        sysid_record_end_ms = now_ms;
+        joint_sysid_debug.phase = 7u;
+        joint_sysid_debug.stage_elapsed_ms = stage;
+        for (uint8_t side = 0u; side < 2u; ++side)
+        {
+            joint_sysid_debug.target_length[side] = Length_Transition(start_length[side], trial_target_length_m, stage, transition_ms);
+        }
     }
-    if (sysid_record_ending && now_ms - sysid_record_end_ms >= SysidPostMs) { return; }
-    const leg_output_t *leg = &frame->right.output;
-    const uint64_t now_ns = Mono_Ns_Get();
-    const uint32_t status[6] = {
-        (leg->valid ? 1u : 0u) | (frame->motor_valid ? 2u : 0u) |
-        (output_debug_dm_sent ? 4u : 0u) | (sysid_failed ? 8u : 0u) |
-        (applied->valid ? 16u : 0u) | (sysid_ref_nm != 0.0f ? 32u : 0u) |
-        (sysid_complete ? 64u : 0u),
-        0u, 2u | ((uint32_t)(sysid_level + 1u) << 8) |
-        (1u << 16), ctrl_fault,
-        Latency_Age_Us(now_ns, frame->joint_rx_ns[DM_MOTOR_LEG_F_RGT]),
-        Latency_Age_Us(now_ns, frame->joint_rx_ns[DM_MOTOR_LEG_B_RGT])
-    };
-    const float values[JRL_SWING_FLOATS] = {
-        sysid_ref_nm, 0.0f, frame->motor_pos[DM_MOTOR_LEG_F_RGT], frame->motor_pos[DM_MOTOR_LEG_B_RGT],
-        frame->motor_vel[DM_MOTOR_LEG_F_RGT], frame->motor_vel[DM_MOTOR_LEG_B_RGT], frame->joint_torque[DM_MOTOR_LEG_F_RGT], frame->joint_torque[DM_MOTOR_LEG_B_RGT],
-        requested->dm[DM_MOTOR_LEG_F_RGT], requested->dm[DM_MOTOR_LEG_B_RGT], requested->dm[DM_MOTOR_LEG_F_RGT], requested->dm[DM_MOTOR_LEG_B_RGT],
-        applied->dm[DM_MOTOR_LEG_F_RGT], applied->dm[DM_MOTOR_LEG_B_RGT], leg->virtual_leg_length, leg->d_virtual_leg_length,
-        leg->virtual_leg_angle, leg->d_virtual_leg_angle, sysid_speed_ref
-    };
-    Jetson_Usb_Record_Swing(sysid_trial, status, values);
+    else if (stage < transition_ms + trial_hold_ms)
+    {
+        joint_sysid_debug.phase = 3u;
+        joint_sysid_debug.stage_elapsed_ms = stage - transition_ms;
+        for (uint8_t side = 0u; side < 2u; ++side) { joint_sysid_debug.target_length[side] = trial_target_length_m; }
+    }
+    else
+    {
+        const uint32_t returning = stage - transition_ms - trial_hold_ms;
+        joint_sysid_debug.point = 2u;
+        if (returning < return_duration_ms)
+        {
+            joint_sysid_debug.phase = 8u;
+            joint_sysid_debug.stage_elapsed_ms = returning;
+            const float target = Length_Transition(trial_target_length_m, return_target_length_m, returning, return_duration_ms);
+            for (uint8_t side = 0u; side < 2u; ++side) { joint_sysid_debug.target_length[side] = target; }
+        }
+        else
+        {
+            joint_sysid_debug.phase = 5u;
+            joint_sysid_debug.stage_elapsed_ms = returning - return_duration_ms;
+            for (uint8_t side = 0u; side < 2u; ++side) { joint_sysid_debug.target_length[side] = return_target_length_m; }
+        }
+    }
+}
+
+static void Hold_Fail(uint32_t reason)
+{
+    last_applied_valid = 0u;
+    Integral_Reset();
+    joint_sysid_debug.reason = reason;
+    joint_sysid_debug.phase = 6u;
 }
 
 void Joint_Sysid_Update_Mode(const control_frame_t *frame, ctrl_strategy_t strategy)
 {
     if (strategy != CTRL_STRATEGY_JOINT_SYSID)
     {
-        if (sysid_selected && sysid_record_ending &&
-            HAL_GetTick() - sysid_record_end_ms >= SysidPostMs &&
-            sysid_complete && !sysid_failed)
-        {
-            ++sysid_level;
-        }
-        sysid_selected = 0u;
-        sysid_armed = frame->rc.online;
+        selected = 0u;
+        last_applied_valid = 0u;
+        Integral_Reset();
+        /* 只有明确禁用档建立重新投入资格，上电就在测试档不会启动。 */
+        armed = (uint8_t)(frame->rc.online && strategy == CTRL_STRATEGY_DISABLE);
+        joint_sysid_debug.phase = 0u;
+        joint_sysid_debug.send_fail_streak = 0u;
+        joint_sysid_debug.point = 0u;
+        joint_sysid_debug.stage_elapsed_ms = 0u;
     }
+}
+
+void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
+{
+    const uint8_t index[2][2] = {{DM_MOTOR_LEG_F_LFT, DM_MOTOR_LEG_B_LFT},
+                                {DM_MOTOR_LEG_F_RGT, DM_MOTOR_LEG_B_RGT}};
+    const leg_state_t *legs[2] = {&frame->left, &frame->right};
+    const uint64_t now_ns = Mono_Ns_Get();
+    uint32_t elapsed;
+    if (joint_sysid_debug.phase == 6u) { return; }
+    if (!selected)
+    {
+        if (!armed) { return; }
+        selected = 1u;
+        last_applied_valid = 0u;
+        Integral_Reset();
+        armed = 0u;
+        start_ms = frame->now_ms;
+        return_duration_ms = return_time_ms;
+        joint_sysid_debug.reason = 0u;
+        joint_sysid_debug.send_fail_streak = 0u;
+        joint_sysid_debug.point = 0u;
+        joint_sysid_debug.stage_elapsed_ms = 0u;
+        for (uint8_t side = 0u; side < 2u; ++side) { joint_sysid_debug.target_length[side] = legs[side]->output.virtual_leg_length; }
+        ++joint_sysid_debug.trial;
+        Can_Bus_Diagnostics_Reset(joint_sysid_debug.trial);
+    }
+    elapsed = frame->now_ms - start_ms;
+    joint_sysid_debug.elapsed_ms = elapsed;
+    /* 先留500ms给原有通信使能流程，不绕过电机反馈许可。 */
+    if (elapsed < 500u)
+    {
+        joint_sysid_debug.phase = 1u;
+        return;
+    }
+    const uint32_t qualified_fault = Joint_Sysid_Qualified_Fault(ctrl_fault, CTRL_STRATEGY_JOINT_SYSID);
+    if (!frame->rc.online || !frame->rc.mode.engage || !torque_output_enabled ||
+        (qualified_fault & ~(uint32_t)FAULT_MOTOR) != FAULT_NONE)
+    {
+        Hold_Fail(1u);
+        return;
+    }
+    if (!frame->motor_valid || !frame->joint_ready)
+    {
+        Hold_Fail(2u);
+        return;
+    }
+    if (!frame->drive_permit || qualified_fault != FAULT_NONE)
+    {
+        Hold_Fail(1u);
+        return;
+    }
+    if (!frame->left.output.valid || !frame->left.output.force_valid ||
+        !frame->right.output.valid || !frame->right.output.force_valid)
+    {
+        Hold_Fail(6u);
+        return;
+    }
+    if (joint_sysid_debug.phase == 1u)
+    {
+        for (uint8_t side = 0u; side < 2u; ++side)
+        {
+            start_length[side] = legs[side]->output.virtual_leg_length;
+            if (!isfinite(start_length[side])) { Hold_Fail(6u); return; }
+            const float target = trial_target_length_m;
+            if (start_length[side] < machine->leg.leg_len_min || start_length[side] > machine->leg.leg_len_max ||
+                target < machine->leg.leg_len_min || target > machine->leg.leg_len_max ||
+                return_target_length_m < machine->leg.leg_len_min || return_target_length_m > machine->leg.leg_len_max)
+            {
+                Hold_Fail(7u); return;
+            }
+        }
+    }
+    uint8_t feedback_fresh = 1u;
+    for (uint8_t k = 0u; k < DM_MOTOR_NUM; ++k)
+    {
+        if (!frame->joint_rx_ns[k] || now_ns < frame->joint_rx_ns[k] ||
+            now_ns - frame->joint_rx_ns[k] > (uint64_t)MACHINE_DM_OFFLINE_MS * 1000000u ||
+            !isfinite(frame->motor_pos[k]) || !isfinite(frame->motor_vel[k]) || !isfinite(frame->joint_torque[k]))
+        {
+            Hold_Fail(2u);
+            return;
+        }
+        if (now_ns - frame->joint_rx_ns[k] > 5000000u) { feedback_fresh = 0u; }
+    }
+    /* 5~50ms反馈间隙只保持最近有效请求，冻结积分；超时或无缓存则退出。 */
+    if (!feedback_fresh)
+    {
+        if (!last_applied_valid) { Hold_Fail(2u); return; }
+        for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i) { torque->dm[i] = last_applied_dm[i]; }
+        torque->valid = 1u;
+        return;
+    }
+    Length_Target_Update(elapsed);
+    /* 两腿分别使用原解算、PID和力矩映射，不改变任何标定符号。 */
+    for (uint8_t side = 0u; side < 2u; ++side)
+    {
+        const leg_state_t *leg = legs[side];
+        const float kp = machine->lqr.pd.leg_len[side].kp;
+        const float ki = machine->lqr.pd.leg_len[side].ki;
+        const float kd = machine->lqr.pd.leg_len[side].kd * MACHINE_LQR_DT;
+        const float length_error = joint_sysid_debug.target_length[side] - leg->output.virtual_leg_length;
+        const float axial_pd = kp * length_error - kd * leg->output.d_virtual_leg_length;
+        const float integral_step = (joint_sysid_debug.phase == 3u || joint_sysid_debug.phase == 8u || joint_sysid_debug.phase == 5u) ?
+                                    ki * length_error * MACHINE_TICK_DT : 0.0f;
+        const float candidate_integral = axial_integral_force[side] + integral_step;
+        float mapped[2];
+        if (!isfinite(axial_pd) || !isfinite(candidate_integral) ||
+            !Leg_Force_Map_Forward(leg, axial_pd + candidate_integral, 0.0f, mapped) ||
+            !isfinite(mapped[0]) || !isfinite(mapped[1]))
+        {
+            Hold_Fail(6u); return;
+        }
+        uint8_t integrate = 1u;
+        for (uint8_t i = 0u; i < 2u; ++i)
+        {
+            const float torque_step = leg->output.force_map[i][0] * integral_step;
+            if (fabsf(mapped[i]) > machine->hip.dm_trq_max && mapped[i] * torque_step > 0.0f)
+            {
+                integrate = 0u; break;
+            }
+        }
+        if (integrate) { axial_integral_force[side] = candidate_integral; }
+        else if (!Leg_Force_Map_Forward(leg, axial_pd + axial_integral_force[side], 0.0f, mapped) ||
+                 !isfinite(mapped[0]) || !isfinite(mapped[1]))
+        {
+            Hold_Fail(6u); return;
+        }
+        joint_sysid_debug.integral_force[side] = axial_integral_force[side];
+        for (uint8_t i = 0u; i < 2u; ++i) { torque->dm[index[side][i]] = mapped[i]; }
+    }
+    torque->valid = 1u;
+}
+
+void Joint_Sysid_Record(const control_frame_t *frame,
+                        const torque_output_t *requested, const torque_output_t *applied)
+{
+    (void)frame;
+    if (!selected || joint_sysid_debug.phase == 6u) { return; }
+    if (!requested->valid) { return; }
+    /* 出力许可失效仍退出；发送返回值只作诊断，不参与退出或缓存有效性。 */
+    if (!applied->valid) { Hold_Fail(1u); return; }
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i) { last_applied_dm[i] = applied->dm[i]; }
+    last_applied_valid = 1u;
+    if (output_debug_dm_sent)
+    {
+        joint_sysid_debug.send_fail_streak = 0u;
+        return;
+    }
+    ++joint_sysid_debug.send_fail_streak;
 }

@@ -3,6 +3,7 @@
  * 不满足条件时发送零指令；输出数组记录提交的命令值，HAL_OK仅代表驱动提交成功。
  */
 #include "control_output.h"
+#include "control_torque_gate.h"
 #include "joint_sysid.h"
 #include "robot_state.h"
 #include "latency_state.h"
@@ -27,37 +28,10 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
     uint8_t zero_output;
 
     applied = *torque;
-    for (uint8_t i = 0u; i < DM_MOTOR_NUM; i++)
-    {
-        if (!isfinite(applied.dm[i]))
-        {
-            applied.valid = 0u;
-        }
-    }
-    for (uint8_t i = 0u; i < DJI_MOTOR_NUM; i++)
-    {
-        if (!isfinite(applied.dji[i]))
-        {
-            applied.valid = 0u;
-        }
-    }
-    zero_output = (uint8_t)(!applied.valid || !frame->drive_permit || ctrl_fault != FAULT_NONE || !torque_output_enabled);
-    if (strategy == CTRL_STRATEGY_RL && rl_control.recovery.phase != RL_RECOVERY_NORMAL)
-    {
-        zero_output = 1u;
-    }
-    if (zero_output)
-    {
-        memset(&applied, 0, sizeof(applied));
-    }
-    else if (strategy == CTRL_STRATEGY_JOINT_SYSID)
-    {
-        const float limit = machine->hip.dm_trq_max;
-        for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
-        {
-            applied.dm[i] = fminf(limit, fmaxf(-limit, applied.dm[i]));
-        }
-    }
+    zero_output = Control_Torque_Gate(&applied, frame, strategy,
+                                      Joint_Sysid_Qualified_Fault(ctrl_fault, strategy),
+                                      torque_output_enabled,
+                                      rl_control.recovery.phase == RL_RECOVERY_NORMAL);
     taskENTER_CRITICAL();
     for (uint8_t i = 0u; i < DM_MOTOR_NUM; i++)
     {

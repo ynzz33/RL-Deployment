@@ -13,9 +13,16 @@
 
 #define VOFA_MAX_CH 48u /* 固定上限48路，不扩通道。 */
 
-#define VOFA_UART (&huart8)
+#define VOFA_UART (&huart4)
 
-/* 成功返回1表示DMA提交成功，不代表上位机已收到。 */
+typedef struct {
+    uint32_t busy;
+    uint32_t accepted;
+    uint32_t errors;
+} vofa_tx_stats_t;
+extern vofa_tx_stats_t vofa_tx_stats;
+
+/* UART4 DMA接纳返回1；不阻塞、不覆盖在途缓冲。 */
 uint8_t Vofa_Send(const float *data, uint8_t n);
 
 #endif

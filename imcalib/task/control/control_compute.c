@@ -123,7 +123,7 @@ static void Compute_Stair(control_frame_t *frame, torque_output_t *torque)
     const stair_process_input_t input = {
         .leg = {&frame->left, &frame->right},
         .compensation = &frame->compensation,
-        .now_ms = HAL_GetTick(),
+        .now_ms = frame->now_ms,
         .permit = (uint8_t)(frame->drive_permit && frame->joint_ready && frame->rc.mode.strategy == CTRL_STRATEGY_LQR && frame->rc.mode.engage),
     };
     if (stair_process.phase == STAIR_PROCESS_RETRACT || stair_process.phase == STAIR_PROCESS_ALIGN)
@@ -294,7 +294,7 @@ static void Compute_LQR_Fallen_Process(control_frame_t *frame, torque_output_t *
                                    fallen_process_param.angle_rate, MACHINE_LQR_DT, torque);
     if (fallen_process_control.lifecycle.phase == FALLEN_PROCESS_FAILED && fallen_process_control.lifecycle.fault == FALLEN_PROCESS_TIMEOUT)
     {
-        Control_Postprocess_Request(1u);
+        Control_Postprocess_Request(1u, frame->now_ms);
     }
     if (route == FALLEN_PROCESS_ROUTE_BALANCE)
     {
@@ -488,7 +488,8 @@ void Control_Compute_Run(control_frame_t *frame, ctrl_strategy_t strategy,
             {
                 LQR_Idle();
             }
-            Control_Postprocess_Flight_Update((uint8_t)(frame->drive_permit && frame->rc.mode.engage && control_condition.valid && control_condition.condition == CONTROL_FLIGHT && air_detection.applied && torque->valid));
+            Control_Postprocess_Flight_Update((uint8_t)(frame->drive_permit && frame->rc.mode.engage && control_condition.valid && control_condition.condition == CONTROL_FLIGHT && air_detection.applied && torque->valid),
+                                              frame->now_ms);
             if (Control_Postprocess_Inhibited())
             {
                 Torque_Output_Clear(torque);

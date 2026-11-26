@@ -53,13 +53,16 @@ static void DR16_Parse(const uint8_t *buf, uint64_t received_ns)
     parsed.online      = true;
     parsed.last_rx_tick = HAL_GetTick();
     parsed.received_ns = received_ns;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
     dr16               = parsed;
+    __set_PRIMASK(mask);
 }
 
 /* 初始化 */
 void DR16_Init(void)
 {
-    UART_Rx_Init(&dbus_rx, &huart9, &hdma_uart9_rx, DBUS_BUF_SIZE);
+    UART_Rx_Init(&dbus_rx, &huart2, &hdma_usart2_rx, DBUS_BUF_SIZE);
 }
 
 /* 接收处理 */
@@ -84,7 +87,10 @@ bool DR16_Online(void)
 
     if (HAL_GetTick() - dr16.last_rx_tick > DR16_OFFLINE_MS)
     {
+        const uint32_t mask = __get_PRIMASK();
+        __disable_irq();
         memset(&dr16, 0, sizeof(dr16));
+        __set_PRIMASK(mask);
         return false;
     }
     return true;

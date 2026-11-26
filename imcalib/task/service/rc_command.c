@@ -59,8 +59,8 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     case DR16_SW_MID:
         if (cmd->s2 == DR16_SW_UP)
         {
-            cmd->mode.rc_enable = (uint8_t)(GAS_SPRING_COMP_ENABLE && machine->compensation.spring != NULL && machine->compensation.gravity != NULL);
-            cmd->mode.strategy = cmd->mode.rc_enable ? CTRL_STRATEGY_COMPENSATION : CTRL_STRATEGY_DISABLE;
+            cmd->mode.rc_enable = 1u;
+            cmd->mode.strategy = CTRL_STRATEGY_JOINT_SYSID;
             cmd->mode.engage = 1u;
         }
         else
