@@ -5,6 +5,7 @@
 #include "control_condition.h"
 #include "air_detection.h"
 #include "robot_state.h"
+#include "joint_sysid.h"
 #include "mono_ns.h"
 #include "usbd_cdc_if.h"
 #include "dma_cache.h"
@@ -321,7 +322,7 @@ static uint8_t External_Accept(const jetson_request_t *sent, const uint8_t *payl
         (!accepted_input_us || accepted_reset != sent->reset_generation || sent->input_ready_us > accepted_input_us) &&
         rc_command.online && rc_command.mode.rc_enable && rc_command.mode.engage &&
         rc_command.mode.strategy == CTRL_STRATEGY_RL && rl_control.recovery.phase == RL_RECOVERY_NORMAL &&
-        ctrl_fault == FAULT_NONE && Jetson_Usb_External_Action_Allowed());
+        Joint_Sysid_Qualified_Fault(ctrl_fault, CTRL_STRATEGY_RL) == FAULT_NONE && Jetson_Usb_External_Action_Allowed());
     if (valid)
     {
         memcpy(action_state.a, action, sizeof(action));

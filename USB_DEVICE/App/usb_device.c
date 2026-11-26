@@ -38,7 +38,6 @@
 /* USER CODE END Includes */
 
 /* USER CODE BEGIN PV */
-usb_diag_t usb_diag;
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE END PV */
@@ -72,7 +71,6 @@ USBD_HandleTypeDef hUsbDeviceHS;
 void MX_USB_DEVICE_Init(void)
 {
   /* USER CODE BEGIN USB_DEVICE_Init_PreTreatment */
-  usb_diag.initialized = 1u;
 
   /* USER CODE END USB_DEVICE_Init_PreTreatment */
 
@@ -95,7 +93,6 @@ void MX_USB_DEVICE_Init(void)
   }
 
   /* USER CODE BEGIN USB_DEVICE_Init_PostTreatment */
-  usb_diag.initialized = 2u;
   HAL_PWREx_EnableUSBVoltageDetector();
 
   /* USER CODE END USB_DEVICE_Init_PostTreatment */

@@ -25,7 +25,7 @@ volatile float output_dm_torque_nm[DM_MOTOR_NUM];
 volatile float output_wheel_torque_nm[DJI_MOTOR_NUM];
 
 /* 返回通信任务能否请求电机使能：遥控使能/在线、策略确认后的故障为空。
- * 辨识CAN恢复期不直接撤力，确认DEAD才保留CAN故障；非CAN条件保持原判定。
+ * 各策略CAN恢复期不直接撤力，确认电机总线DEAD才保留CAN故障；非CAN条件保持原判定。
  * LQR保留进入倒地检测/自起的入口；RL失败禁止使能，实际力矩还需最终输出检查。 */
 uint8_t Robot_Control_Enable_Allowed(void)
 {

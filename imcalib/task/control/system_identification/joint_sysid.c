@@ -36,18 +36,16 @@ static float Length_Transition(float from, float to, uint32_t elapsed, uint32_t 
     return from + (to - from) * blend;
 }
 
-/* CAN恢复和健康告警不直接中止辨识，确认DEAD才保留CAN撤力条件。 */
+/* 全策略共用：bus-off恢复中不因CAN健康告警撤力，确认电机总线DEAD才保留CAN故障。 */
 uint32_t Joint_Sysid_Qualified_Fault(uint32_t raw_fault, ctrl_strategy_t strategy)
 {
-    if (strategy == CTRL_STRATEGY_JOINT_SYSID)
+    (void)strategy;
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
     {
-        for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
-        {
-            if (Can_Bus_State(machine->hip.dm_bus[i]) == CAN_BUS_STATE_DEAD) { return raw_fault; }
-        }
-        return raw_fault & ~(uint32_t)FAULT_CAN;
+        if (Can_Bus_State(machine->hip.dm_bus[i]) == CAN_BUS_STATE_DEAD) { return raw_fault; }
     }
-    return raw_fault;
+    if (Can_Bus_State(machine->wheel.dji_bus) == CAN_BUS_STATE_DEAD) { return raw_fault; }
+    return raw_fault & ~(uint32_t)FAULT_CAN;
 }
 
 /* 主目标保持10秒后慢回0.33m；两腿使用各自实测起始腿长。 */
@@ -185,8 +183,7 @@ void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
             start_length[side] = legs[side]->output.virtual_leg_length;
             if (!isfinite(start_length[side])) { Hold_Fail(6u); return; }
             const float target = trial_target_length_m;
-            if (start_length[side] < machine->leg.leg_len_min || start_length[side] > machine->leg.leg_len_max ||
-                target < machine->leg.leg_len_min || target > machine->leg.leg_len_max ||
+            if (target < machine->leg.leg_len_min || target > machine->leg.leg_len_max ||
                 return_target_length_m < machine->leg.leg_len_min || return_target_length_m > machine->leg.leg_len_max)
             {
                 Hold_Fail(7u); return;
@@ -205,7 +202,7 @@ void Joint_Sysid_Update(const control_frame_t *frame, torque_output_t *torque)
         }
         if (now_ns - frame->joint_rx_ns[k] > 5000000u) { feedback_fresh = 0u; }
     }
-    /* 5~50ms反馈间隙只保持最近有效请求，冻结积分；超时或无缓存则退出。 */
+    /* 5~100ms反馈间隙只保持最近有效请求，冻结积分；超时或无缓存则退出。 */
     if (!feedback_fresh)
     {
         if (!last_applied_valid) { Hold_Fail(2u); return; }

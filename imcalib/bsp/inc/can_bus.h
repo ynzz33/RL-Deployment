@@ -18,7 +18,7 @@
 #define CAN_BUS_BO_BASE_MS  10u
 #define CAN_BUS_BO_MAX_MS   500u
 #define CAN_BUS_BO_RETRY_MAX 6u
-#define CAN_BUS_TX_DEAD_MS  50u
+#define CAN_BUS_TX_DEAD_MS  100u
 
 /* 回调类型 */
 typedef void (*can_parse_fn_t)(void *ctx, uint32_t can_id,

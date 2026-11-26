@@ -361,17 +361,10 @@ void TIM6_DAC_IRQHandler(void)
 void OTG_HS_IRQHandler(void)
 {
   /* USER CODE BEGIN OTG_HS_IRQn 0 */
-  uint32_t pending = USB_OTG_HS->GINTSTS & USB_OTG_HS->GINTMSK;
-  usb_diag.pending_last = pending;
-  usb_diag.pending_seen |= pending;
-  ++usb_diag.irq;
-  if (pending & USB_OTG_GINTSTS_USBRST) { ++usb_diag.reset_irq; }
-  if (pending & USB_OTG_GINTSTS_ENUMDNE) { ++usb_diag.enum_irq; }
 
   /* USER CODE END OTG_HS_IRQn 0 */
   HAL_PCD_IRQHandler(&hpcd_USB_OTG_HS);
   /* USER CODE BEGIN OTG_HS_IRQn 1 */
-  usb_diag.last_request = (hpcd_USB_OTG_HS.Setup[0] >> 8) & 0xffu;
 
   /* USER CODE END OTG_HS_IRQn 1 */
 }

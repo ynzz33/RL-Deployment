@@ -309,7 +309,6 @@ uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len)
 {
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 12 */
-  ++usb_diag.tx_attempt;
   USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceHS.pClassData;
   if (Buf == NULL || Len == 0u || hUsbDeviceHS.dev_state != USBD_STATE_CONFIGURED || hcdc == NULL)
   {
@@ -321,7 +320,6 @@ uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len)
   }
   USBD_CDC_SetTxBuffer(&hUsbDeviceHS, Buf, Len);
   result = USBD_CDC_TransmitPacket(&hUsbDeviceHS);
-  if (result == USBD_OK) { ++usb_diag.tx_accepted; }
   /* USER CODE END 12 */
   return result;
 }
@@ -342,7 +340,6 @@ static int8_t CDC_TransmitCplt_HS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
 {
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 14 */
-  ++usb_diag.tx_complete;
   UNUSED(Buf);
 #if MACHINE_LATENCY_CAPTURE_ENABLE
   Latency_Usb_Receive(Buf,*Len);
