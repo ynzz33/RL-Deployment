@@ -70,6 +70,7 @@ void Dm_Enable_Watchdog(void);
 void Dm_Disable_Watchdog(void);
 float Dm_Uint_To_Float(uint16_t value, float min, float max, uint8_t bits);
 uint16_t Dm_Float_To_Uint(float value, float min, float max, uint8_t bits);
+bool Dm_Torque_Frame_Allowed(FDCAN_HandleTypeDef *handle, uint32_t id, const uint8_t *data, uint8_t len);
 HAL_StatusTypeDef Dm_Mit_Control(uint8_t index, uint16_t angle_raw,
                                  uint16_t vel_raw, uint16_t kp_raw,
                                  uint16_t kd_raw, uint16_t trq_raw);

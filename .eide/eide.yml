@@ -141,7 +141,7 @@ targets:
       defineList:
         - USE_HAL_DRIVER
         - STM32H723xx
-        - USE_PWR_EXTERNAL_SOURCE_SUPPLY
+        - USE_PWR_LDO_SUPPLY
         - ARM_MATH_CM7
       incList:
         - Core/Inc

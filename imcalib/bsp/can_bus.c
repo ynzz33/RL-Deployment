@@ -4,6 +4,9 @@
  */
 
 #include "can_bus.h"
+#include "dm.h"
+#include "jetson_protocol.h"
+#include "jetson_raw_io.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "latency_capture.h"
@@ -304,6 +307,7 @@ HAL_StatusTypeDef Can_Bus_Transmit(FDCAN_HandleTypeDef *hfdcan, uint32_t can_id,
     {
         return HAL_ERROR;
     }
+    if (!Dm_Torque_Frame_Allowed(hfdcan,can_id,data,len)) { return HAL_ERROR; }
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     trace.kind=LATENCY_CAN;trace.source=(uint8_t)(idx+1);trace.value[0]=can_id;
     memcpy(&trace.value[4],data,len);Latency_Can_Context(&trace);
@@ -383,6 +387,8 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
         {
             continue;
         }
+        Jetson_Raw_Rx_From_ISR(JRL_RAW_SOURCE_CAN, (uint8_t)(idx + 1), rx_header.Identifier,
+                               data, 8u, 0u);
 
         for (uint32_t i = 0; i < bus->route_cnt; i++)
         {

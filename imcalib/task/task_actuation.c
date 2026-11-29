@@ -92,7 +92,10 @@ static void Control_Frame_Read(void)
         control_frame.motor_vel[i] = feedback.motor.dm.vel_rad_s[i];
         control_frame.joint_torque[i] = feedback.motor.dm.trq_nm[i];
         control_frame.joint_rx_ns[i] = feedback.motor.dm.parsed_rx_ns[i];
-        control_frame.joint_ready &= (uint8_t)(feedback.motor.dm.online[i] && Dm_Is_Enabled(i));
+#if SYSID_TEST_MODE == SYSID_NO_SPRING_SWEEP
+        if (control_frame.rc.mode.strategy != CTRL_STRATEGY_JOINT_SYSID || i < 2u)
+#endif
+        { control_frame.joint_ready &= (uint8_t)(feedback.motor.dm.online[i] && Dm_Is_Enabled(i)); }
     }
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     control_frame.trace_rx_ns[0] = feedback.imu.received_ns;
@@ -102,11 +105,17 @@ static void Control_Frame_Read(void)
     for (uint8_t i=0u;i<2u;i++) { control_frame.trace_rx_ns[i+5u]=feedback.motor.dji.parsed_rx_ns[i]; }
     control_frame.trace_rx_ns[7]=feedback.rc.received_ns;
 #endif
-    control_frame.motor_valid = feedback.motor.valid;
-    control_frame.drive_permit = (uint8_t)(Robot_Control_Enable_Allowed() && control_frame.imu.online && control_frame.imu.pitch_world_valid && feedback.motor.valid && robot_state.motor_enabled && torque_output_enabled);
+    control_frame.motor_valid = control_frame.rc.mode.strategy == CTRL_STRATEGY_JOINT_SYSID ?
+        Joint_Sysid_Motor_Valid() : feedback.motor.valid;
+    control_frame.drive_permit = (uint8_t)(Robot_Control_Enable_Allowed() && control_frame.imu.online && control_frame.imu.pitch_world_valid && control_frame.motor_valid && robot_state.motor_enabled && torque_output_enabled);
     if (control_frame.rc.mode.strategy != CTRL_STRATEGY_RL)
     {
+        #if SYSID_TEST_MODE == SYSID_NO_SPRING_SWEEP
+        control_frame.drive_permit &= (uint8_t)(control_frame.left.output.valid &&
+            (control_frame.rc.mode.strategy == CTRL_STRATEGY_JOINT_SYSID || control_frame.right.output.valid));
+#else
         control_frame.drive_permit &= (uint8_t)(control_frame.left.output.valid && control_frame.right.output.valid);
+#endif
     }
     control_frame.nonfallen_drive_permit = (uint8_t)(control_frame.drive_permit && !control_frame.fallen);
     control_frame.recovery_permit = (uint8_t)(control_frame.drive_permit && fallen_process_control.lifecycle.enabled && control_frame.rc.mode.strategy == CTRL_STRATEGY_LQR && control_frame.rc.mode.engage);

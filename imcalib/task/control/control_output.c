@@ -28,6 +28,13 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
     uint8_t zero_output;
 
     applied = *torque;
+    if (strategy == CTRL_STRATEGY_JOINT_SYSID)
+    {
+        for (uint8_t i = 0u; i < DJI_MOTOR_NUM; ++i) { applied.dji[i] = 0.0f; }
+#if SYSID_TEST_MODE == SYSID_NO_SPRING_SWEEP
+        applied.dm[DM_MOTOR_LEG_F_RGT] = applied.dm[DM_MOTOR_LEG_B_RGT] = 0.0f;
+#endif
+    }
     zero_output = Control_Torque_Gate(&applied, frame, strategy,
                                       Joint_Sysid_Qualified_Fault(ctrl_fault, strategy),
                                       torque_output_enabled,

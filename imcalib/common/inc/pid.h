@@ -20,7 +20,7 @@ enum {
     LLAST,
 };
 
-typedef struct __pid_t {
+typedef struct robot_pid_state {
     float p;
     float i;
     float d;
@@ -39,12 +39,12 @@ typedef struct __pid_t {
     float deadband;
     float vel_err;
     uint8_t angle_wrap;
-} pid_t;
+} robot_pid_t;
 
-void PID_struct_init(pid_t *pid, uint8_t mode, float maxout,
+void PID_struct_init(robot_pid_t *pid, uint8_t mode, float maxout,
                      float intergral_limit, float kp, float ki, float kd);
-float pid_calc(pid_t *pid, float measured, float target, float delta_time);
-void PID_History_Set(pid_t *pid, float error);
+float pid_calc(robot_pid_t *pid, float measured, float target, float delta_time);
+void PID_History_Set(robot_pid_t *pid, float error);
 float Deadband_Soften(float err, float deadband);
 void abs_limit(float *value, float abs_max);
 

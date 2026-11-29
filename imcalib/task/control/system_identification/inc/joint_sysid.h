@@ -5,9 +5,14 @@
 #include "torque_output.h"
 
 typedef struct {
-    float target_length[2]; /* 左/右绝对目标腿长m，摆矩为零。 */
-    uint32_t point; /* 0初始，1主标定目标，2回程0.33m。 */
-    volatile uint32_t phase; /* 0待机/1前录/2起点/3主目标保持/5返回结束保持/6失败/7去程/8回程。 */
+    float target_length[2]; /* 左/右绝对目标腿长m。 */
+    uint32_t point; /* 组内零基0~9，目标取SYSID_GAS_GROUP；回程保持9。 */
+    volatile uint32_t phase; /* 0待机/1前录/2起点/3目标保持/5完成保持/6失败/7点间过渡/8回程/9首点准备。 */
+    float target_angle[2], actual_angle[2]; /* rad，初段平滑到0后整轮固定0。 */
+    float target_length_speed; /* 无弹簧扫描目标m/s，负收正伸。 */
+    float swing_speed_target, swing_travel; /* 摆角模式：目标rad/s、累计净转角rad。 */
+    uint32_t stable_elapsed_ms; /* 连续合格且新鲜的采集累计ms，满1000推进。 */
+    uint8_t within_tolerance, collecting, saturated;
     uint32_t reason; /* 1许可/2反馈或电机状态失效/6映射/7机械范围；不再用原因5发送退出。 */
     uint32_t trial;
     uint32_t elapsed_ms;
@@ -18,6 +23,7 @@ typedef struct {
 extern joint_sysid_debug_t joint_sysid_debug;
 
 /* 使能许可、辨识计算及最终输出共用；原始CAN位仍保留在日志。 */
+uint8_t Joint_Sysid_Motor_Valid(void);
 uint32_t Joint_Sysid_Qualified_Fault(uint32_t raw_fault, ctrl_strategy_t strategy);
 
 void Joint_Sysid_Update_Mode(const control_frame_t *frame, ctrl_strategy_t strategy);

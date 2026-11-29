@@ -43,5 +43,11 @@ ctrboard-h7_all\stm32h7xx_it.o: ../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_ha
 ctrboard-h7_all\stm32h7xx_it.o: ../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_ll_usb.h
 ctrboard-h7_all\stm32h7xx_it.o: ../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd_ex.h
 ctrboard-h7_all\stm32h7xx_it.o: ../Core/Inc/stm32h7xx_it.h
-ctrboard-h7_all\stm32h7xx_it.o: ../imcalib/bsp/uart_idle.h
-ctrboard-h7_all\stm32h7xx_it.o: ../imcalib/bsp/dma_cache.h
+ctrboard-h7_all\stm32h7xx_it.o: ../imcalib/bsp/inc/uart_idle.h
+ctrboard-h7_all\stm32h7xx_it.o: ../imcalib/bsp/inc/dma_cache.h
+ctrboard-h7_all\stm32h7xx_it.o: ../USB_DEVICE/App/usb_device.h
+ctrboard-h7_all\stm32h7xx_it.o: ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc/usbd_def.h
+ctrboard-h7_all\stm32h7xx_it.o: ../USB_DEVICE/Target/usbd_conf.h
+ctrboard-h7_all\stm32h7xx_it.o: D:\keil\keil_core\ARM\armcc_5\Bin\..\include\stdio.h
+ctrboard-h7_all\stm32h7xx_it.o: D:\keil\keil_core\ARM\armcc_5\Bin\..\include\stdlib.h
+ctrboard-h7_all\stm32h7xx_it.o: D:\keil\keil_core\ARM\armcc_5\Bin\..\include\string.h

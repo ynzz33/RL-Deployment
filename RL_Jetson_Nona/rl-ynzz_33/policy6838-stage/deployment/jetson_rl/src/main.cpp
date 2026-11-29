@@ -15,6 +15,9 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#ifdef JRL_WITH_CONTROL_SHADOW
+#include "shadow_worker.hpp"
+#endif
 namespace {
 // H7 JRL2 Type 12 targets the old external-action session with a contract payload.
 constexpr uint8_t JRL_EXTERNAL_RESTART = 12;
@@ -102,7 +105,46 @@ void shadow(const Args& a) {
     jrl_p32(ready + JRL_HEADER, contract);
     const auto ready_length = jrl_finish(ready);
     uint64_t next_ready_us = 0;
+#ifdef JRL_WITH_CONTROL_SHADOW
+    std::unique_ptr<ShadowWorker> control_shadow;
+    constexpr uint8_t subscribe_type = 19u;
+    uint8_t subscription[JRL_HEADER + 4]{};
+    unsigned subscription_length = 0;
+    unsigned accepted_shadow_commands = 0;
+    if (const char *sha = std::getenv("JRL_CONTROL_SHADOW_ONNX_SHA"); external && sha && *sha)
+    {
+        try
+        {
+            control_shadow = std::make_unique<ShadowWorker>(need(a,"--engine"), sha, session);
+            jrl_header(subscription, subscribe_type, 0, session, 0, 0, 0);
+            subscription_length = jrl_finish(subscription);
+        }
+        catch (const std::exception &error)
+        {
+            log.event(std::string("control shadow unavailable: ") + error.what());
+        }
+    }
+#endif
     while (!stopping && (!seconds || jrl::monotonic_us()<deadline)) {
+#ifdef JRL_WITH_CONTROL_SHADOW
+        if (control_shadow)
+        {
+            auto candidate = control_shadow->take_command();
+            if (!candidate.command.empty())
+            {
+                serial.send(candidate.command.data(), candidate.command.size());
+                log.push(2, candidate.command.data(), candidate.command.size());
+                if (!candidate.pd_trace.empty())
+                {
+                    log.push(16, candidate.pd_trace.data(), candidate.pd_trace.size());
+                }
+            }
+            for (const auto &trace : control_shadow->take_policy_traces())
+            {
+                log.push(17, trace.data(), trace.size());
+            }
+        }
+#endif
         const auto now = jrl::monotonic_us();
         if (now >= next_ready_us) {
             serial.send(ready, ready_length);
@@ -114,10 +156,21 @@ void shadow(const Args& a) {
                 jrl_p32(ready + JRL_HEADER, contract);
                 jrl_finish(ready);
             }
+#ifdef JRL_WITH_CONTROL_SHADOW
+            if (control_shadow)
+            {
+                serial.send(subscription, subscription_length);
+                log.push(2, subscription, subscription_length);
+            }
+#endif
             next_ready_us = now + 50000u;
         }
         pollfd fd{serial.fd,POLLIN,0};
+#ifdef JRL_WITH_CONTROL_SHADOW
+        const int rc=poll(&fd,1,control_shadow ? 2 : 20);
+#else
         const int rc=poll(&fd,1,20);
+#endif
         if (rc<0 && errno==EINTR) continue;
         if (rc<0 || fd.revents & (POLLERR|POLLHUP|POLLNVAL)) throw std::runtime_error("USB disconnected");
         if (!(fd.revents & POLLIN)) continue;
@@ -130,6 +183,16 @@ void shadow(const Args& a) {
             if (!jrl_feed(&parser,data[i])) continue;
             const auto* msg=parser.data;
             const auto type=msg[5];
+#ifdef JRL_WITH_CONTROL_SHADOW
+            if (control_shadow)
+            {
+                control_shadow->receive(msg, JRL_HEADER + jrl_u16(msg + 6) + 4u);
+                if (type == 23u && jrl_u16(msg + 6) == 2u && jrl_u64(msg + 8) == session)
+                {
+                    accepted_shadow_commands += msg[JRL_HEADER] == 1u;
+                }
+            }
+#endif
             if (external && type == JRL_EXTERNAL_RESTART) {
                 if (jrl_u16(msg + 6) == JRL_EXTERNAL_RESTART_BYTES &&
                     (jrl_u32(msg + JRL_HEADER) == contract || jrl_u32(msg + JRL_HEADER) == 3000201u) && jrl_u64(msg + 8) == session) {
@@ -212,6 +275,13 @@ void shadow(const Args& a) {
         }
     }
     std::cout<<"shadow_replies="<<replies<<" parser_errors="<<parser.errors<<'\n';
+#ifdef JRL_WITH_CONTROL_SHADOW
+    if (control_shadow)
+    {
+        std::cout << "accepted_shadow_commands=" << accepted_shadow_commands << '\n';
+        if (accepted_shadow_commands) { return; }
+    }
+#endif
     if (!replies && seconds && !stopping) throw std::runtime_error("no shadow inputs received");
 }
 }

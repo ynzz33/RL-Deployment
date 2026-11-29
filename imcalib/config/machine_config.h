@@ -8,6 +8,12 @@
 
 #include "motion_guard.h"
 #include <stdint.h>
+/* 作者固定红线：四髋所有策略的指令上限严格±40Nm，禁止调大或另设较小同义上限。 */
+#define MACHINE_DM_OUTPUT_LIMIT_NM 40
+#if MACHINE_DM_OUTPUT_LIMIT_NM != 40
+#error DM_output_limit_must_remain_40Nm
+#endif
+
 #define MACHINE_LATENCY_CAPTURE_ENABLE              0u /* 旧完整时序采集占用USB；Jetson实控用JRL2遥测。 */
 #define MACHINE_MOTION_GUARD_ENABLE                 1u /* 0：原偏航参考；1：大机NORMAL防翻参考约束，改后重新编译烧录 */
 #define MACHINE_NORMAL_LEG_CONTROL                  1u  /* 0：原PD；1：NORMAL四态LQR，控制腿长和roll */
@@ -19,6 +25,34 @@
 
 /* 机器编号 */
 #define MACHINE_ID_BIG_WHEELLEG    0u
+
+/* 辨识模式只在编译时选择，改后重新编译烧录；遥控入口不变。 */
+#define SYSID_GAS_SPRING 1u
+#define SYSID_SWING      2u
+#define SYSID_NO_SPRING_SWEEP 3u
+#ifndef SYSID_TEST_MODE
+#define SYSID_TEST_MODE SYSID_GAS_SPRING
+#endif
+#if SYSID_TEST_MODE != SYSID_GAS_SPRING && SYSID_TEST_MODE != SYSID_SWING && SYSID_TEST_MODE != SYSID_NO_SPRING_SWEEP
+#error Unsupported_SYSID_TEST_MODE
+#endif
+
+/* 验证采集方向：收腿或伸腿；编译切换，运行时不改。 */
+#define SYSID_RETRACT 0u
+#define SYSID_EXTEND  1u
+#ifndef SYSID_GAS_DIRECTION
+#define SYSID_GAS_DIRECTION SYSID_RETRACT
+#endif
+#if SYSID_GAS_DIRECTION != SYSID_RETRACT && SYSID_GAS_DIRECTION != SYSID_EXTEND
+#error Unsupported_SYSID_GAS_DIRECTION
+#endif
+/* 每轮10点：收腿1=.33~.24/2=.23~.14；伸腿1=.14~.23/2=.24~.33。 */
+#ifndef SYSID_GAS_GROUP
+#define SYSID_GAS_GROUP 2u
+#endif
+#if SYSID_GAS_GROUP != 1u && SYSID_GAS_GROUP != 2u
+#error Unsupported_SYSID_GAS_GROUP
+#endif
 
 /* 大机机械腿长范围，单位m。 */
 #define MACHINE_BIG_LEG_LEN_MIN   0.14f

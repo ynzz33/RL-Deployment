@@ -1,4 +1,4 @@
-/* 6117：双腿同步；28/29左/右目标m，34/35左/右积分力N，仍为40路1kHz。 */
+/* 6118：连续20点；26点号/27稳定计时ms/34、35实际摆角rad，40路1kHz。 */
 #include "vofa_debug.h"
 #include "joint_sysid.h"
 #include "robot_state.h"
@@ -7,6 +7,7 @@
 #include "jetson_protocol.h"
 #include "mono_ns.h"
 #include "can_bus.h"
+#include "dm.h"
 #include <string.h>
 
 void Vofa_Debug_Send(const control_frame_t *frame)
@@ -36,18 +37,51 @@ void Vofa_Debug_Send(const control_frame_t *frame)
     }
     dbg[24] = (float)ctrl_strategy;
     dbg[25] = (float)((frame->motor_valid ? 1u : 0u) | (frame->joint_ready ? 2u : 0u) |
-                     (frame->left.output.valid ? 4u : 0u) | (frame->right.output.valid ? 8u : 0u));
-    dbg[26] = (float)(vofa_tx_stats.busy & 0x00ffffffu);
-    dbg[27] = (float)(vofa_tx_stats.accepted & 0x00ffffffu);
+                     (frame->left.output.valid ? 4u : 0u) | (frame->right.output.valid ? 8u : 0u) |
+                     (joint_sysid_debug.within_tolerance ? 16u : 0u) |
+                     (joint_sysid_debug.collecting ? 32u : 0u) | (joint_sysid_debug.saturated ? 64u : 0u));
+    /* bit8~23：LF/LR/RF/RR原始状态码各4位，保留瞬时故障与确认延时证据。 */
+    uint32_t motor_states = 0u;
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
+    {
+        motor_states |= ((uint32_t)dm_motor_feedback[i].err_raw & 0x0fu) << (8u + 4u * i);
+    }
+    dbg[25] += (float)motor_states;
+#if SYSID_TEST_MODE == SYSID_GAS_SPRING && SYSID_GAS_DIRECTION == SYSID_EXTEND
+    dbg[25] += 128.0f; /* bit7：伸腿；收腿为0。 */
+#endif
+#if SYSID_TEST_MODE == SYSID_NO_SPRING_SWEEP
+    if (joint_sysid_debug.target_length_speed > 0.0f) { dbg[25] = (float)((uint32_t)dbg[25] | 128u); }
+#endif
+    dbg[26] = (float)joint_sysid_debug.point;
+#if SYSID_TEST_MODE == SYSID_NO_SPRING_SWEEP
+    dbg[27] = joint_sysid_debug.target_length_speed;
+#elif SYSID_TEST_MODE == SYSID_GAS_SPRING
+    dbg[27] = (float)joint_sysid_debug.stable_elapsed_ms;
+#else
+    dbg[27] = joint_sysid_debug.swing_speed_target;
+#endif
     dbg[28] = joint_sysid_debug.target_length[0];
     dbg[29] = joint_sysid_debug.target_length[1];
     dbg[30] = (float)joint_sysid_debug.elapsed_ms;
     dbg[31] = (float)joint_sysid_debug.phase;
     dbg[32] = (float)joint_sysid_debug.reason;
     dbg[33] = (float)joint_sysid_debug.trial;
+    dbg[34] = joint_sysid_debug.actual_angle[0];
+    dbg[35] = joint_sysid_debug.actual_angle[1];
+#if SYSID_TEST_MODE == SYSID_NO_SPRING_SWEEP
     dbg[34] = joint_sysid_debug.integral_force[0];
     dbg[35] = joint_sysid_debug.integral_force[1];
-    dbg[38] = 6117.0f;
+    dbg[38] = 6121.0f;
+#elif SYSID_TEST_MODE == SYSID_GAS_SPRING
+    dbg[34] = joint_sysid_debug.integral_force[0];
+    dbg[35] = joint_sysid_debug.integral_force[1];
+    dbg[38] = 6120.0f;
+#else
+    dbg[28] = joint_sysid_debug.swing_travel; /* rad，非目标腿长 */
+    dbg[29] = 1.0f; /* 被测侧：0左/1右，旧机算法固定右腿 */
+    dbg[38] = 6119.0f;
+#endif
     dbg[39] = (float)frame->now_ms;
     /* CRC覆盖160字节，验算时36/37的8字节置零。 */
     crc = jrl_crc((const uint8_t *)dbg, sizeof(dbg));

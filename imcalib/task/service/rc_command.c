@@ -4,7 +4,6 @@
  */
 
 #include "rc_command.h"
-#include "dr16.h"
 #include "machine_config.h"
 #include "lqr_gain_table.h"
 #include "gas_spring.h"
@@ -14,9 +13,7 @@
 /* 已验证通道归一化 */
 static float Rc_Axis(int16_t raw, uint16_t deadband)
 {
-    int16_t value;
-
-    value = DR16_Deadline(raw, deadband);
+    const int16_t value = raw > (int16_t)deadband || raw < -(int16_t)deadband ? raw : 0;
     return (float)value / (float)DR16_CH_LIMIT;
 }
 
@@ -59,6 +56,7 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     case DR16_SW_MID:
         if (cmd->s2 == DR16_SW_UP)
         {
+            /* 左中右上：运行SYSID_TEST_MODE编译选定的辨识。 */
             cmd->mode.rc_enable = 1u;
             cmd->mode.strategy = CTRL_STRATEGY_JOINT_SYSID;
             cmd->mode.engage = 1u;

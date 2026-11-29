@@ -28,7 +28,7 @@ void Leg_Balance_Init(leg_balance_t *lb)
  */
 void Leg_Balance_Reset(leg_balance_t *lb)
 {
-    pid_t *pid[3];
+    robot_pid_t *pid[3];
 
     pid[0] = &lb->leg_len[0];
     pid[1] = &lb->leg_len[1];
@@ -55,7 +55,7 @@ void Leg_Balance_Reset(leg_balance_t *lb)
 }
 
 /* P响应位置误差，D直接使用实际速度；不积分、不差分给定或误差。 */
-static void Leg_PD_Update(pid_t *pd, float measured, float target, float velocity)
+static void Leg_PD_Update(robot_pid_t *pd, float measured, float target, float velocity)
 {
     pd->err[NOW] = target - measured;
     pd->vel_err = -velocity;

@@ -26,9 +26,9 @@ static inline uint8_t Control_Torque_Gate(torque_output_t *applied, const contro
         memset(applied, 0, sizeof(*applied));
         return 1u;
     }
-    if (strategy == CTRL_STRATEGY_JOINT_SYSID)
+    /* 所有策略的四髋输出统一限制为配置上限。 */
     {
-        const float limit = machine->hip.dm_trq_max;
+        const float limit = (float)MACHINE_DM_OUTPUT_LIMIT_NM;
         for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
         {
             applied->dm[i] = fminf(limit, fmaxf(-limit, applied->dm[i]));
