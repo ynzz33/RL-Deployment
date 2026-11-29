@@ -191,7 +191,7 @@ static const machine_cfg_t machine_big = {
             .wheel_gain = {0.1f, 0.1f},
             .position_limit = 3.14f,
             .wheel_speed_limit = 150.0f,
-            .leg_torque_limit = 40.0f,
+            .leg_torque_limit = MACHINE_DM_OUTPUT_LIMIT_NM,
             .wheel_torque_limit = 3.9f,
         },
         /* 8000行走终止判据；不使用高度代理或旧趴地恢复。 */
@@ -217,8 +217,8 @@ static const machine_cfg_t machine_big = {
     .hip = {
         .dm_pos_max = 3.14159f,
         .dm_vel_max = 45.0f,
-        .dm_trq_max = 54.0f,
-        .dm_trq_clamp = 54.0f,
+        .dm_trq_max = MACHINE_DM_OUTPUT_LIMIT_NM,
+        .dm_trq_clamp = MACHINE_DM_OUTPUT_LIMIT_NM,
         .dm_sign = {{1, 1}, {1, 1}, {-1, -1}, {-1, -1}},
         .dm_bus = {1, 1, 1, 1},
         .dm_zero = {0.476998f, 1.974491f,0.476998f, 1.974491f },

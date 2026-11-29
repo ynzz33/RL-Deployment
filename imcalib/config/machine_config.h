@@ -8,6 +8,12 @@
 
 #include "motion_guard.h"
 #include <stdint.h>
+/* 作者固定红线：四髋所有策略的指令上限严格±40Nm，禁止调大或另设较小同义上限。 */
+#define MACHINE_DM_OUTPUT_LIMIT_NM 40
+#if MACHINE_DM_OUTPUT_LIMIT_NM != 40
+#error DM_output_limit_must_remain_40Nm
+#endif
+
 #define MACHINE_LATENCY_CAPTURE_ENABLE              0u /* 旧完整时序采集占用USB；Jetson实控用JRL2遥测。 */
 #define MACHINE_MOTION_GUARD_ENABLE                 1u /* 0：原偏航参考；1：大机NORMAL防翻参考约束，改后重新编译烧录 */
 #define MACHINE_NORMAL_LEG_CONTROL                  1u  /* 0：原PD；1：NORMAL四态LQR，控制腿长和roll */
