@@ -33,7 +33,7 @@ m.leg.data_newton15 = [];
 m.leg.row_mode = 'interp';
 m.ctrl.Ts = 0.001;
 m.ctrl.T_wheel_max = (0.30*20)*(15.5/19.2);
-m.ctrl.T_hip_max = 54.0;
+m.ctrl.T_hip_max = 40.0; % 与新车四髋最终软件限矩一致，仅用于离线检查
 m.ctrl.grid = 0.15:0.01:0.31;
 % 四状态roll/高度LQR专用；Q/R在独立run_roll_height4入口。
 % M按站立负载口径取25.544kg（整机含两轮），区别于十态机体质量20.534；

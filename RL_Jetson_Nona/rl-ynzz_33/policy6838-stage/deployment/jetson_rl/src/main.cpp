@@ -31,7 +31,7 @@ struct Serial {
         if(ioctl(fd,TIOCEXCL)) { close(fd);fd=-1;throw std::runtime_error("serial already owned"); }
         termios t{};
         if(tcgetattr(fd,&t)) { close(fd);fd=-1;throw std::runtime_error("tcgetattr"); }
-        cfmakeraw(&t);cfsetispeed(&t,B1152000);cfsetospeed(&t,B1152000);
+        cfmakeraw(&t);cfsetispeed(&t,B2000000);cfsetospeed(&t,B2000000);
         t.c_cflag=(t.c_cflag&~(PARENB|CSTOPB|CSIZE|CRTSCTS))|CS8|CLOCAL|CREAD;
         if(tcsetattr(fd,TCSANOW,&t)) { close(fd);fd=-1;throw std::runtime_error("tcsetattr"); }
         tcflush(fd,TCIFLUSH);

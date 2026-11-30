@@ -2,7 +2,7 @@
  [Parameter(Mandatory=$true)][string]$OutputDirectory,
  [string]$Port='COM77', [int]$Baud=2000000,
  [ValidateSet('GasSpring','Swing')][string]$Mode='GasSpring',
- [ValidateSet(6118,6120,6121)][int]$GasLayout=6120,
+ [ValidateSet(6118,6120,6121,6131,6132,6133)][int]$GasLayout=6120,
  [int]$PostTriggerSeconds=900, [int]$WaitSeconds=600
 )
 $ErrorActionPreference='Stop'
@@ -35,7 +35,7 @@ public sealed class ContinuousCaptureScan {
 '@
 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-$layout=if($Mode -eq 'Swing'){6119}else{$GasLayout}
+$layout=if($Mode -eq 'Swing' -and $GasLayout -ne 6132){6119}else{$GasLayout}
 $file=Join-Path (Resolve-Path -LiteralPath $OutputDirectory) ('sysid'+$layout+'_'+(Get-Date -Format 'yyyyMMdd_HHmmssfff')+'.bin')
 $stopFlag=$file+'.stop'
 $scan=[ContinuousCaptureScan]::new([float]$layout)

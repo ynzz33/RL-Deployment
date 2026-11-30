@@ -13,7 +13,7 @@
 /* 后台发送当前VOFA布局并更新灯效；DMA忙时由发送函数跳过。 */
 void background_task_body(void)
 {
-    /* 电机采集由1ms执行任务统一发送。 */
+    Vofa_Debug_Send(Vofa_Control_Frame());
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     Latency_Usb_Pump();
 #endif

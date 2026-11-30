@@ -56,9 +56,9 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     case DR16_SW_MID:
         if (cmd->s2 == DR16_SW_UP)
         {
-            /* 左中右上：运行SYSID_TEST_MODE编译选定的辨识。 */
+            /* 左中右上：气弹簧及重力补偿测试，基础髋力矩和轮请求为零。 */
             cmd->mode.rc_enable = 1u;
-            cmd->mode.strategy = CTRL_STRATEGY_JOINT_SYSID;
+            cmd->mode.strategy = CTRL_STRATEGY_COMPENSATION;
             cmd->mode.engage = 1u;
         }
         else

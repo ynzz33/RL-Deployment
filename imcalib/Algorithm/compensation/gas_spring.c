@@ -1,6 +1,6 @@
 /*
  * 按实测虚拟腿长求实体气弹簧轴向力，并映射成四髋抵消力矩。
- * 实体力供AIR估力；delta_dm供命令补偿，两者用途不同，计算模型不代表启用抵消。
+ * 实体力保留原模型供AIR估力；新车拟合等效负载仅用于delta_dm命令补偿。
  */
 
 #include "gas_spring.h"
@@ -28,11 +28,21 @@ float Gas_Spring_Force(float L0)
     return machine->compensation.spring != NULL ? Spring_Force(machine->compensation.spring, L0) : 0.0f;
 }
 
+/* 2026-11-29有簧稳态数据按新零点重算，伸收点等权线性拟合。
+ * 返回电机需提供的等效轴向力N；包含摩擦和重力，并非实体弹簧力。
+ * 暂按80%试验，左右共用，待实车反馈后调整。 */
+static float Spring_Fitted_Motor_Force(float length)
+{
+    if (!isfinite(length)) { return NAN; }
+    length = fminf(fmaxf(length, 0.1495f), 0.3416f);
+    return 0.8f * (-146.74409687f - 268.89456544f * (length - 0.235f));
+}
+
 /* 按左右实测腿长求实体伸腿力N；仅编译开启补偿时再映射四髋抵消力矩N·m。 */
 void Gas_Spring_Prepare(const leg_state_t *left, const leg_state_t *right, gas_spring_result_t *result)
 {
     const leg_state_t *leg[2] = {left, right};
-
+  
     memset(result, 0, sizeof(*result));
     if (machine->compensation.spring != NULL)
     {
@@ -44,7 +54,7 @@ void Gas_Spring_Prepare(const leg_state_t *left, const leg_state_t *right, gas_s
                 return;
             }
 #if GAS_SPRING_COMP_ENABLE
-            if (!Leg_Force_Map_Forward(leg[side], -result->force[side], 0.0f, &result->delta_dm[side * 2u]) || !isfinite(result->delta_dm[side * 2u]) || !isfinite(result->delta_dm[side * 2u + 1u]))
+            if (!Leg_Force_Map_Forward(leg[side], Spring_Fitted_Motor_Force(leg[side]->output.virtual_leg_length), 0.0f, &result->delta_dm[side * 2u]) || !isfinite(result->delta_dm[side * 2u]) || !isfinite(result->delta_dm[side * 2u + 1u]))
             {
                 return;
             }

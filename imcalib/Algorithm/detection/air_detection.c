@@ -10,7 +10,7 @@
 #include <string.h>
 
 air_param_t air_param = {
-    .enabled = 1u, .control_enabled = 1u,
+    .enabled = 0u, .control_enabled = 1u, /* 新车拟合试验暂不启用离地检测 */
     .landing_enabled = 1u, .compression_enabled = 1u,
     .wheel_mass = 0.65f, .force_off = 35.0f, .force_on = 35.0f,
     .time_off = 0.20f, .time_on = 0.05f,

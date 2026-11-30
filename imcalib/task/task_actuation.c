@@ -20,6 +20,7 @@
 #include "joint_sysid.h"
 
 static control_frame_t control_frame;
+const control_frame_t *Vofa_Control_Frame(void) { return &control_frame; }
 static uint8_t rl_restart_armed; /* 一次RL投入只在随后选择LQR时发起一次冷启动。 */
 volatile float output_dm_torque_nm[DM_MOTOR_NUM];
 volatile float output_wheel_torque_nm[DJI_MOTOR_NUM];
@@ -179,7 +180,6 @@ void output_task_body(void)
     {
         Control_Output_Apply(&control_frame, strategy, &torque);
     }
-    Vofa_Debug_Send(&control_frame);
 #if !MACHINE_LATENCY_CAPTURE_ENABLE
     static uint8_t telemetry_divider;
     if (strategy == CTRL_STRATEGY_RL && output_task_rl_engaged() && action_state.rl_ready && control_frame.rl_motor.valid)

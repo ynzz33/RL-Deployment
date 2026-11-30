@@ -32,6 +32,7 @@ enum {
     JRL_MOTOR_COMMAND = 22, /* 撤力位 + 固定顺序的四髋及双轮组帧。 */
     JRL_MOTOR_COMMAND_ACK = 23, /* u8 校验通过、u8 当前需要撤力，仅影子回执。 */
     JRL_PD_TRACE = 24, /* 与 type 5 同序号和时间：拍时间ms、动作请求号、六路实际采用动作。 */
+    JRL_SYSID_SAMPLE = 25, /* 辨识采集：164字节JustFloat兼容负载，外层JRL CRC。 */
     JRL_PD_TRACE_BYTES = 32,
     JRL_SENSOR_SAMPLE_BYTES = 69,
     JRL_SENSOR_RC_UPDATED = 1,

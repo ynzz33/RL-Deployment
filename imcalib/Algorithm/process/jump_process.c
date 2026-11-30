@@ -207,7 +207,7 @@ static uint8_t Jump_Process_Law(jump_process_t *state, const jump_process_param_
         if (state->phase == JUMP_PROCESS_THRUST)
         {
             state->length_target[i] = param->thrust_len;
-            /* 静态支撑随实测腿长取值：height trim沿行程变化，锁存蓄力时的力会让推力沿行程衰减。 */
+            /* 静态支撑由普通控制提供，叠加蹬伸力。 */
             state->force[i] = input->static_force[i] + state->thrust_scale * param->thrust_force + side;
         }
         else

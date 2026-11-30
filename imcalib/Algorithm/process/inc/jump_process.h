@@ -53,7 +53,7 @@ typedef struct {
     float roll, roll_rate; /* 与LQR同口径机身横滚rad、rad/s */
     float support[2]; /* 左右支持力估计N，来自跳跃期间持续运行的AIR观测 */
     uint8_t support_valid; /* 支持力估计本拍有效；无效时起飞只靠行程、着地只靠几何/速度 */
-    float static_force[2]; /* 实测腿长下普通控制静态支撑力N（support_force+height trim），由调用方按普通控制同一公式提供 */
+    float static_force[2]; /* 普通控制静态支撑力N，由调用方提供 */
     float normal_torque[2]; /* 本拍普通控制实际采用的虚拟腿摆矩Tp N·m */
     float normal_wheel[2]; /* 本拍普通控制实际采用的左右轮矩N·m */
     uint8_t normal_valid; /* 普通候选有效；蹬伸/落地/交接据此沿用Tp和轮矩 */

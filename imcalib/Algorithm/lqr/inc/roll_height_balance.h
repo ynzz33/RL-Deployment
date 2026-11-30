@@ -11,7 +11,6 @@
 
 typedef struct {
     float base_force[RH_NU]; /* 原支撑前馈+显式向心项-估计偏置，N */
-    float height_trim; /* 静态共模前馈试调N/腿，不是观测偏置 */
     float common_shift; /* 为满足两腿下限而增加的平均力N，未触限为0 */
 } roll_height_feedback_t;
 

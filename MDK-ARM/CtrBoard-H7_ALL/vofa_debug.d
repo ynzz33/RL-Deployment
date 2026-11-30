@@ -93,3 +93,8 @@ ctrboard-h7_all\vofa_debug.o: ../imcalib/bsp/inc/mono_ns.h
 ctrboard-h7_all\vofa_debug.o: ../imcalib/bsp/inc/can_bus.h
 ctrboard-h7_all\vofa_debug.o: ../Core/Inc/fdcan.h
 ctrboard-h7_all\vofa_debug.o: ../imcalib/drivers/inc/dm.h
+ctrboard-h7_all\vofa_debug.o: ../imcalib/drivers/inc/dr16.h
+ctrboard-h7_all\vofa_debug.o: ../imcalib/Algorithm/detection/inc/control_condition.h
+ctrboard-h7_all\vofa_debug.o: ../imcalib/Algorithm/detection/inc/air_detection.h
+ctrboard-h7_all\vofa_debug.o: ../imcalib/Algorithm/detection/inc/fallen_detection.h
+ctrboard-h7_all\vofa_debug.o: ../imcalib/Algorithm/process/inc/fallen_process.h

@@ -10,6 +10,8 @@ void Jetson_Usb_Record_Sample(const control_frame_t *input, uint8_t pd_valid, ui
 void Jetson_Usb_Task(void *argument);
 void Jetson_Usb_Record_Swing(uint32_t trial, const uint32_t status[6], const float values[JRL_SWING_FLOATS]);
 void Jetson_Usb_Receive_From_ISR(const uint8_t *data, uint32_t length);
+/* UART4公共非阻塞发送：成功仅表示DMA接纳。 */
+uint8_t Jetson_Uart_Try_Send(const uint8_t *data, uint16_t length);
 void Jetson_Usb_Notify_From_ISR(void);
 /* LQR接管时发起一次冷启动，收到新会话就绪后结束等待。 */
 void Jetson_Usb_Request_Cold_Restart(void);

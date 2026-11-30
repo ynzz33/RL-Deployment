@@ -11,8 +11,8 @@
 typedef char dji_num_check[(MACHINE_WHEEL_NUM == DJI_MOTOR_NUM) ? 1 : -1];
 
 /* 大机左右轮反馈ID。 */
-#define DJI_FEEDBACK_ID_LFT 0x202u
-#define DJI_FEEDBACK_ID_RGT 0x201u
+#define DJI_FEEDBACK_ID_LFT 0x201u
+#define DJI_FEEDBACK_ID_RGT 0x202u
 
 const dji_motor_config_t dji_motor_config[DJI_MOTOR_NUM] = {
     [DJI_MOTOR_WHEEL_LFT] = {

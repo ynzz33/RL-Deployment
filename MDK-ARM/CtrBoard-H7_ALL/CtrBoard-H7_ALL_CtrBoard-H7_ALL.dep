@@ -75,7 +75,7 @@ I (../imcalib/bsp/inc/uart_idle.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/dma_cache.h)(0x6AE88DD8)
 I (../imcalib/drivers/inc/dr16.h)(0x6AF153C7)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
@@ -201,7 +201,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD
 I (../imcalib/task/inc/robot_control.h)(0x6B06BF9D)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -437,7 +437,7 @@ I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_uart_ex.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_ll_usb.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd_ex.h)(0x6A9AC1D6)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 F (../Core/Src/usart.c)(0x6B07DD2F)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\usart.o --omf_browse ctrboard-h7_all\usart.crf --depend ctrboard-h7_all\usart.d)
 I (../Core/Inc/usart.h)(0x6B07C8E0)
@@ -801,7 +801,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -2396,7 +2396,7 @@ I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_ll_usb.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd_ex.h)(0x6A9AC1D6)
 I (../imcalib/drivers/inc/BMI088reg.h)(0x6AE88E5E)
 I (../imcalib/bsp/inc/BMI088Middleware.h)(0x6AE88E5E)
-F (../imcalib/drivers/dji.c)(0x6AF1577E)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\dji.o --omf_browse ctrboard-h7_all\dji.crf --depend ctrboard-h7_all\dji.d)
+F (../imcalib/drivers/dji.c)(0x6B0CE63D)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\dji.o --omf_browse ctrboard-h7_all\dji.crf --depend ctrboard-h7_all\dji.d)
 I (../imcalib/drivers/inc/dji.h)(0x6B084316)
 I (../Core/Inc/main.h)(0x6AE43B09)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal.h)(0x6A9AC1D6)
@@ -2444,7 +2444,7 @@ I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
 I (../Core/Inc/fdcan.h)(0x6AE43B09)
 I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 F (../imcalib/drivers/dm.c)(0x6B098AE5)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\dm.o --omf_browse ctrboard-h7_all\dm.crf --depend ctrboard-h7_all\dm.d)
@@ -2495,7 +2495,7 @@ I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
 I (../Core/Inc/fdcan.h)(0x6AE43B09)
 I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
@@ -2544,7 +2544,7 @@ I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_ll_usb.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd_ex.h)(0x6A9AC1D6)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/bsp/inc/uart_idle.h)(0x6AE88DD8)
@@ -2646,15 +2646,15 @@ I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_ll_usb.h)(0x6A9AC1D6)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd_ex.h)(0x6A9AC1D6)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 F (../imcalib/bsp/latency_capture.c)(0x6AE9B528)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\latency_capture.o --omf_browse ctrboard-h7_all\latency_capture.crf --depend ctrboard-h7_all\latency_capture.d)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 F (../imcalib/bsp/output_capture.c)(0x6AF0790D)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\output_capture.o --omf_browse ctrboard-h7_all\output_capture.crf --depend ctrboard-h7_all\output_capture.d)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 F (../imcalib/bsp/latency_usb.c)(0x6AE9B528)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\latency_usb.o --omf_browse ctrboard-h7_all\latency_usb.crf --depend ctrboard-h7_all\latency_usb.d)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/bsp/inc/latency_usb.h)(0x6AE8A486)
@@ -2719,7 +2719,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -2756,7 +2756,7 @@ I (../imcalib/Algorithm/rl/inc/rl_torque.h)(0x6AF9BD62)
 I (../imcalib/Algorithm/lqr/inc/lqr_balance.h)(0x6AF4067F)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/task/control/system_identification/inc/joint_sysid.h)(0x6B0927FC)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
@@ -2858,7 +2858,7 @@ I (../Core/Inc/fdcan.h)(0x6AE43B09)
 I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/drivers/inc/dm.h)(0x6B098A73)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/common/inc/jetson_protocol.h)(0x6B06C668)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
@@ -2966,8 +2966,8 @@ I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_pcd_ex.h)(0x6A9AC1D6)
 I (../imcalib/bsp/inc/dma_cache.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
-F (../imcalib/bsp/Vofa_send.c)(0x6B07DD1B)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\vofa_send.o --omf_browse ctrboard-h7_all\vofa_send.crf --depend ctrboard-h7_all\vofa_send.d)
-I (../imcalib/bsp/inc/Vofa_send.h)(0x6B07DD1B)
+F (../imcalib/bsp/Vofa_send.c)(0x6B0CA5FA)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\vofa_send.o --omf_browse ctrboard-h7_all\vofa_send.crf --depend ctrboard-h7_all\vofa_send.d)
+I (../imcalib/bsp/inc/Vofa_send.h)(0x6B0CA5FA)
 I (../Core/Inc/main.h)(0x6AE43B09)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal.h)(0x6A9AC1D6)
 I (../Core/Inc/stm32h7xx_hal_conf.h)(0x6AE43B09)
@@ -3052,14 +3052,14 @@ I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
-F (../imcalib/config/machine_config.c)(0x6B098B33)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\machine_config.o --omf_browse ctrboard-h7_all\machine_config.crf --depend ctrboard-h7_all\machine_config.d)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+F (../imcalib/config/machine_config.c)(0x6B0CF7F0)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\machine_config.o --omf_browse ctrboard-h7_all\machine_config.crf --depend ctrboard-h7_all\machine_config.d)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-F (../imcalib/Algorithm/lqr/lqr_gain_big.c)(0x6AF53401)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\lqr_gain_big.o --omf_browse ctrboard-h7_all\lqr_gain_big.crf --depend ctrboard-h7_all\lqr_gain_big.d)
+F (../imcalib/Algorithm/lqr/lqr_gain_big.c)(0x6B0CE71F)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\lqr_gain_big.o --omf_browse ctrboard-h7_all\lqr_gain_big.crf --depend ctrboard-h7_all\lqr_gain_big.d)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 F (../imcalib/Algorithm/lqr/leg_balance.c)(0x6B06BF9D)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\leg_balance.o --omf_browse ctrboard-h7_all\leg_balance.crf --depend ctrboard-h7_all\leg_balance.d)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
@@ -3070,7 +3070,7 @@ I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/lqr/inc/lqr_balance.h)(0x6AF4067F)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
@@ -3083,20 +3083,20 @@ I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (../imcalib/Algorithm/compensation/inc/leg_compensation.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/compensation/inc/gravity_comp.h)(0x6AE9B528)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
-F (../imcalib/Algorithm/lqr/roll_height_model.c)(0x6AE88DD8)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\roll_height_model.o --omf_browse ctrboard-h7_all\roll_height_model.crf --depend ctrboard-h7_all\roll_height_model.d)
+F (../imcalib/Algorithm/lqr/roll_height_model.c)(0x6B0CE714)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\roll_height_model.o --omf_browse ctrboard-h7_all\roll_height_model.crf --depend ctrboard-h7_all\roll_height_model.d)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
-F (../imcalib/Algorithm/lqr/roll_height_balance.c)(0x6AF15B22)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\roll_height_balance.o --omf_browse ctrboard-h7_all\roll_height_balance.crf --depend ctrboard-h7_all\roll_height_balance.d)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+F (../imcalib/Algorithm/lqr/roll_height_balance.c)(0x6B0CD16A)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\roll_height_balance.o --omf_browse ctrboard-h7_all\roll_height_balance.crf --depend ctrboard-h7_all\roll_height_balance.d)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/lqr/inc/lqr_balance.h)(0x6AF4067F)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
@@ -3111,7 +3111,7 @@ F (../imcalib/Algorithm/lqr/lqr_balance.c)(0x6AF4067F)(--c99 --gnu -c --cpu Cort
 I (../imcalib/Algorithm/lqr/inc/lqr_balance.h)(0x6AF4067F)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
@@ -3130,7 +3130,7 @@ I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
 F (../imcalib/Algorithm/lqr/lqr_gain_table.c)(0x6AF15D3C)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\lqr_gain_table.o --omf_browse ctrboard-h7_all\lqr_gain_table.crf --depend ctrboard-h7_all\lqr_gain_table.d)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
@@ -3139,7 +3139,7 @@ I (../imcalib/Algorithm/estimation/inc/Attitude_Algorithm.h)(0x6B06BF9D)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/estimation/inc/pitch_world.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
@@ -3170,7 +3170,7 @@ F (../imcalib/Algorithm/rl/rl_observation.c)(0x6B06D295)(--c99 --gnu -c --cpu Co
 I (../imcalib/Algorithm/rl/inc/rl_observation.h)(0x6AF7DE68)
 I (../imcalib/common/inc/rl_types.h)(0x6AE9BFD9)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
@@ -3182,7 +3182,7 @@ F (../imcalib/Algorithm/rl/rl_torque.c)(0x6AF9BD62)(--c99 --gnu -c --cpu Cortex-
 I (../imcalib/Algorithm/rl/inc/rl_torque.h)(0x6AF9BD62)
 I (../imcalib/common/inc/rl_types.h)(0x6AE9BFD9)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/common/inc/torque_output.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
@@ -3190,14 +3190,14 @@ I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
-F (../imcalib/Algorithm/compensation/gas_spring.c)(0x6B05C1CA)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\gas_spring.o --omf_browse ctrboard-h7_all\gas_spring.crf --depend ctrboard-h7_all\gas_spring.d)
+F (../imcalib/Algorithm/compensation/gas_spring.c)(0x6B0CF7F0)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\gas_spring.o --omf_browse ctrboard-h7_all\gas_spring.crf --depend ctrboard-h7_all\gas_spring.d)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/leg_solver.h)(0x6AE88DD8)
 I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/compensation/../../../Drivers/CMSIS/DSP/Include/arm_math.h)(0x6ABA3C44)
 I (../Drivers/CMSIS/Include/cmsis_compiler.h)(0x6A9AC0C3)
@@ -3211,7 +3211,7 @@ I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
 F (../imcalib/Algorithm/compensation/leg_compensation.c)(0x6AFA8F42)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\leg_compensation.o --omf_browse ctrboard-h7_all\leg_compensation.crf --depend ctrboard-h7_all\leg_compensation.d)
@@ -3222,12 +3222,12 @@ I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
-F (../imcalib/Algorithm/detection/air_detection.c)(0x6B06BF9D)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\air_detection.o --omf_browse ctrboard-h7_all\air_detection.crf --depend ctrboard-h7_all\air_detection.d)
+F (../imcalib/Algorithm/detection/air_detection.c)(0x6B0CA420)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\air_detection.o --omf_browse ctrboard-h7_all\air_detection.crf --depend ctrboard-h7_all\air_detection.d)
 I (../imcalib/Algorithm/detection/inc/air_detection.h)(0x6AE89836)
 I (../imcalib/Algorithm/estimation/inc/leg_solver.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
@@ -3235,7 +3235,7 @@ I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/compensation/inc/gravity_comp.h)(0x6AE9B528)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
@@ -3243,7 +3243,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
 F (../imcalib/Algorithm/detection/stair_detection.c)(0x6AE9DAF5)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\stair_detection.o --omf_browse ctrboard-h7_all\stair_detection.crf --depend ctrboard-h7_all\stair_detection.d)
 I (../imcalib/Algorithm/detection/inc/stair_detection.h)(0x6AE9DAF5)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
@@ -3260,7 +3260,7 @@ I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/compensation/inc/gravity_comp.h)(0x6AE9B528)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
@@ -3270,7 +3270,7 @@ F (../imcalib/Algorithm/detection/fallen_detection.c)(0x6AF9B52B)(--c99 --gnu -c
 I (../imcalib/Algorithm/detection/inc/fallen_detection.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/estimation/inc/leg_solver.h)(0x6AE88DD8)
 I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
@@ -3285,7 +3285,7 @@ I (../imcalib/common/inc/math_utils.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/common/inc/torque_output.h)(0x6AE88DD8)
 I (D:\keil\keil_core\ARM\armcc_5\include\string.h)(0x5E8E3CC2)
@@ -3305,7 +3305,7 @@ I (D:\keil\keil_core\ARM\armcc_5\include\math.h)(0x5E8E3CC2)
 I (D:\keil\keil_core\ARM\armcc_5\include\stddef.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/compensation/inc/leg_compensation.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/compensation/inc/gravity_comp.h)(0x6AE9B528)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
@@ -3375,7 +3375,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3398,7 +3398,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
@@ -3466,7 +3466,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3489,7 +3489,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/detection/inc/air_detection.h)(0x6AE89836)
 I (../imcalib/Algorithm/detection/inc/control_condition.h)(0x6AE88DD8)
@@ -3554,7 +3554,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3577,7 +3577,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/latency_state.h)(0x6AE8A3AD)
 I (../imcalib/bsp/inc/latency_capture.h)(0x6AE9B528)
@@ -3649,7 +3649,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3672,7 +3672,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/drivers/inc/hi229.h)(0x6AF15778)
 I (../imcalib/Algorithm/estimation/inc/Attitude_Algorithm.h)(0x6B06BF9D)
@@ -3736,7 +3736,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3759,7 +3759,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/latency_state.h)(0x6AE8A3AD)
 I (../imcalib/bsp/inc/latency_capture.h)(0x6AE9B528)
@@ -3767,7 +3767,7 @@ I (../imcalib/bsp/inc/output_capture.h)(0x6AE8A3AD)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/jetson_usb.h)(0x6AFAFEA5)
 I (../imcalib/common/inc/jetson_protocol.h)(0x6B06C668)
-F (../imcalib/task/task_actuation.c)(0x6B0929C9)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\task_actuation.o --omf_browse ctrboard-h7_all\task_actuation.crf --depend ctrboard-h7_all\task_actuation.d)
+F (../imcalib/task/task_actuation.c)(0x6B0CC528)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\task_actuation.o --omf_browse ctrboard-h7_all\task_actuation.crf --depend ctrboard-h7_all\task_actuation.d)
 I (../imcalib/task/inc/robot_control.h)(0x6B06BF9D)
 I (../Core/Inc/main.h)(0x6AE43B09)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal.h)(0x6A9AC1D6)
@@ -3827,7 +3827,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3850,7 +3850,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/latency_state.h)(0x6AE8A3AD)
 I (../imcalib/bsp/inc/latency_capture.h)(0x6AE9B528)
@@ -3866,7 +3866,7 @@ I (../imcalib/task/control/inc/control_compute.h)(0x6AFAF444)
 I (../imcalib/task/control/inc/control_output.h)(0x6AF15B1F)
 I (../imcalib/bsp/inc/jetson_usb.h)(0x6AFAFEA5)
 I (../imcalib/common/inc/jetson_protocol.h)(0x6B06C668)
-I (../imcalib/task/service/inc/vofa_debug.h)(0x6B07DD1B)
+I (../imcalib/task/service/inc/vofa_debug.h)(0x6B0CC528)
 I (../imcalib/task/control/system_identification/inc/joint_sysid.h)(0x6B0927FC)
 F (../imcalib/task/task_comm.c)(0x6B0821F3)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\task_comm.o --omf_browse ctrboard-h7_all\task_comm.crf --depend ctrboard-h7_all\task_comm.d)
 I (../imcalib/task/inc/robot_control.h)(0x6B06BF9D)
@@ -3928,7 +3928,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -3951,7 +3951,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/drivers/inc/dr16.h)(0x6AF153C7)
 I (../imcalib/drivers/inc/dm.h)(0x6B098A73)
@@ -3959,7 +3959,7 @@ I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
 I (../Core/Inc/fdcan.h)(0x6AE43B09)
 I (../imcalib/drivers/inc/dji.h)(0x6B084316)
 I (../imcalib/task/service/inc/leg_feedback.h)(0x6B06BF9D)
-F (../imcalib/task/background_service.c)(0x6B07DD1B)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\background_service.o --omf_browse ctrboard-h7_all\background_service.crf --depend ctrboard-h7_all\background_service.d)
+F (../imcalib/task/background_service.c)(0x6B0CC528)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\background_service.o --omf_browse ctrboard-h7_all\background_service.crf --depend ctrboard-h7_all\background_service.d)
 I (../imcalib/task/inc/robot_control.h)(0x6B06BF9D)
 I (../Core/Inc/main.h)(0x6AE43B09)
 I (../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal.h)(0x6A9AC1D6)
@@ -4019,7 +4019,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -4033,7 +4033,7 @@ I (../imcalib/Algorithm/compensation/inc/gravity_comp.h)(0x6AE9B528)
 I (../imcalib/Algorithm/compensation/inc/gas_spring.h)(0x6AF15777)
 I (../imcalib/task/inc/control_frame.h)(0x6B06BF9D)
 I (../imcalib/bsp/inc/latency_usb.h)(0x6AE8A486)
-I (../imcalib/task/service/inc/vofa_debug.h)(0x6B07DD1B)
+I (../imcalib/task/service/inc/vofa_debug.h)(0x6B0CC528)
 I (../imcalib/drivers/inc/ws2812.h)(0x6AE88DD8)
 I (../imcalib/drivers/inc/dm.h)(0x6B098A73)
 I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
@@ -4099,7 +4099,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -4126,7 +4126,7 @@ I (../imcalib/Algorithm/rl/inc/rl_torque.h)(0x6AF9BD62)
 I (../imcalib/Algorithm/lqr/inc/lqr_balance.h)(0x6AF4067F)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/detection/inc/stair_detection.h)(0x6AE9DAF5)
 I (../imcalib/Algorithm/process/inc/stair_process.h)(0x6B06BF9D)
@@ -4191,7 +4191,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -4214,7 +4214,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/detection/inc/air_detection.h)(0x6AE89836)
 I (../imcalib/task/control/inc/control_detection.h)(0x6B06BF9D)
@@ -4283,7 +4283,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -4307,7 +4307,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/latency_state.h)(0x6AE8A3AD)
 I (../imcalib/bsp/inc/latency_capture.h)(0x6AE9B528)
@@ -4386,7 +4386,7 @@ I (../Middlewares/Third_Party/FreeRTOS/Source/include/semphr.h)(0x6A9AC0BD)
 I (../Middlewares/Third_Party/FreeRTOS/Source/include/event_groups.h)(0x6A9AC0BD)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
@@ -4411,7 +4411,7 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/latency_state.h)(0x6AE8A3AD)
 I (../imcalib/bsp/inc/latency_capture.h)(0x6AE9B528)
@@ -4422,14 +4422,14 @@ I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
 I (../Core/Inc/fdcan.h)(0x6AE43B09)
 I (../imcalib/drivers/inc/dji.h)(0x6B084316)
 I (../imcalib/Algorithm/detection/inc/air_detection.h)(0x6AE89836)
-F (../imcalib/task/service/vofa_debug.c)(0x6B0927FC)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\vofa_debug.o --omf_browse ctrboard-h7_all\vofa_debug.crf --depend ctrboard-h7_all\vofa_debug.d)
-I (../imcalib/task/service/inc/vofa_debug.h)(0x6B07DD1B)
+F (../imcalib/task/service/vofa_debug.c)(0x6B0CDC16)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\vofa_debug.o --omf_browse ctrboard-h7_all\vofa_debug.crf --depend ctrboard-h7_all\vofa_debug.d)
+I (../imcalib/task/service/inc/vofa_debug.h)(0x6B0CC528)
 I (../imcalib/task/inc/control_frame.h)(0x6B06BF9D)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
 I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
@@ -4507,21 +4507,26 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
-I (../imcalib/bsp/inc/Vofa_send.h)(0x6B07DD1B)
+I (../imcalib/bsp/inc/Vofa_send.h)(0x6B0CA5FA)
 I (../Core/Inc/usart.h)(0x6B07C8E0)
 I (../imcalib/common/inc/jetson_protocol.h)(0x6B06C668)
 I (../imcalib/bsp/inc/mono_ns.h)(0x6AE88DD8)
 I (../imcalib/bsp/inc/can_bus.h)(0x6B084316)
 I (../Core/Inc/fdcan.h)(0x6AE43B09)
 I (../imcalib/drivers/inc/dm.h)(0x6B098A73)
+I (../imcalib/drivers/inc/dr16.h)(0x6AF153C7)
+I (../imcalib/Algorithm/detection/inc/control_condition.h)(0x6AE88DD8)
+I (../imcalib/Algorithm/detection/inc/air_detection.h)(0x6AE89836)
+I (../imcalib/Algorithm/detection/inc/fallen_detection.h)(0x6AE88DD8)
+I (../imcalib/Algorithm/process/inc/fallen_process.h)(0x6B06BF9D)
 F (../imcalib/task/service/feedback_snapshot.c)(0x6AF15B1A)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\feedback_snapshot.o --omf_browse ctrboard-h7_all\feedback_snapshot.crf --depend ctrboard-h7_all\feedback_snapshot.d)
 I (../imcalib/task/service/inc/feedback_snapshot.h)(0x6AF15B1A)
 I (../imcalib/common/inc/motor_types.h)(0x6AF0790D)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/estimation/inc/imu_state.h)(0x6AE8A486)
@@ -4599,13 +4604,13 @@ I (../imcalib/common/inc/simple-function.h)(0x6AE88DD8)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)
 I (../imcalib/Algorithm/lqr/inc/leg_balance.h)(0x6B06BF9D)
 I (../imcalib/common/inc/pid.h)(0x6B06BF9D)
-I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6AF0770E)
+I (../imcalib/Algorithm/lqr/inc/roll_height_balance.h)(0x6B0CC91F)
 I (../imcalib/Algorithm/lqr/inc/roll_height_model.h)(0x6AE88DD8)
-F (../imcalib/task/service/rc_command.c)(0x6B0847ED)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\rc_command.o --omf_browse ctrboard-h7_all\rc_command.crf --depend ctrboard-h7_all\rc_command.d)
+F (../imcalib/task/service/rc_command.c)(0x6B0CA6CA)(--c99 --gnu -c --cpu Cortex-M7.fp.dp -D__MICROLIB -g -O0 --apcs=interwork --split_sections -I ../Core/Inc -I ../USB_DEVICE/App -I ../USB_DEVICE/Target -I ../Drivers/STM32H7xx_HAL_Driver/Inc -I ../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I ../Middlewares/Third_Party/FreeRTOS/Source/include -I ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS -I ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F -I ../Middlewares/ST/STM32_USB_Device_Library/Core/Inc -I ../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc -I ../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I ../Drivers/CMSIS/Include -I ../Middlewares/ST/ARM/DSP/Inc -I ../imcalib/drivers/inc -I ../imcalib/bsp/inc -I ../imcalib/common/inc -I ../imcalib/config -I ../imcalib/Algorithm/lqr/inc -I ../imcalib/Algorithm/rl/inc -I ../imcalib/Algorithm/estimation/inc -I ../imcalib/Algorithm/detection/inc -I ../imcalib/Algorithm/process/inc -I ../imcalib/Algorithm/compensation/inc -I ../imcalib/task/inc -I ../imcalib/task/control/inc -I ../imcalib/task/control/system_identification/inc -I ../imcalib/task/service/inc-I.\RTE\_CtrBoard-H7_ALL-ID:\keil\keil_pack\ARM\CMSIS\6.1.0\CMSIS\Core\Include-D__UVISION_VERSION="541" -DSTM32H723xx -D_RTE_ -DUSE_HAL_DRIVER -DSTM32H723xx -DUSE_PWR_EXTERNAL_SOURCE_SUPPLY-o ctrboard-h7_all\rc_command.o --omf_browse ctrboard-h7_all\rc_command.crf --depend ctrboard-h7_all\rc_command.d)
 I (../imcalib/task/service/inc/rc_command.h)(0x6AE88DD8)
 I (../imcalib/common/inc/rc_types.h)(0x6B04850C)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdint.h)(0x5E8E3CC2)
-I (../imcalib/config/machine_config.h)(0x6B0B6F85)
+I (../imcalib/config/machine_config.h)(0x6B0CCB0F)
 I (../imcalib/Algorithm/lqr/inc/motion_guard.h)(0x6AF15780)
 I (D:\keil\keil_core\ARM\armcc_5\include\stdbool.h)(0x5E8E3CC2)
 I (../imcalib/Algorithm/lqr/inc/lqr_gain_table.h)(0x6AF15B1C)

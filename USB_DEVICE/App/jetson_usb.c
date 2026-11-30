@@ -16,6 +16,7 @@
 #include "dma_cache.h"
 #include "math_utils.h"
 #include "task.h"
+#include "usart.h"
 
 #if MACHINE_LATENCY_CAPTURE_ENABLE
 #error Jetson control requires the JRL2 USB transport
@@ -225,6 +226,51 @@ static uint8_t tx[BatchSize * (JRL_HEADER + JRL_TELEMETRY_BYTES + 4)
     + sizeof(motor_ack)]
     __attribute__((aligned(DMA_CACHE_LINE_SIZE)));
 
+/* UART4 DMA buffers in AXI SRAM; all task senders serialize through this slot. */
+static uint8_t uart4_tx[sizeof(tx)] __attribute__((aligned(DMA_CACHE_LINE_SIZE)));
+static uint8_t uart4_rx[4096] __attribute__((aligned(DMA_CACHE_LINE_SIZE)));
+static DMA_HandleTypeDef uart4_rx_dma;
+static uint16_t uart4_rx_pos;
+static uint32_t uart4_last_poll_ms;
+volatile uint32_t jetson_uart_rx_restarts, jetson_uart_rx_overruns;
+
+uint8_t Jetson_Uart_Try_Send(const uint8_t *data, uint16_t length)
+{
+    HAL_StatusTypeDef status = HAL_BUSY;
+    if (!data || !length || length > sizeof(uart4_tx)) { return 0u; }
+    taskENTER_CRITICAL();
+    if (huart4.gState == HAL_UART_STATE_READY)
+    {
+        memcpy(uart4_tx, data, length);
+        Dma_Cache_Clean_Tx(uart4_tx, length);
+        status = HAL_UART_Transmit_DMA(&huart4, uart4_tx, length);
+    }
+    taskEXIT_CRITICAL();
+    return (uint8_t)(status == HAL_OK);
+}
+
+static uint8_t Jetson_Uart_Rx_Start(void)
+{
+    uart4_rx_dma.Instance = DMA1_Stream0;
+    uart4_rx_dma.Init.Request = DMA_REQUEST_UART4_RX;
+    uart4_rx_dma.Init.Direction = DMA_PERIPH_TO_MEMORY;
+    uart4_rx_dma.Init.PeriphInc = DMA_PINC_DISABLE;
+    uart4_rx_dma.Init.MemInc = DMA_MINC_ENABLE;
+    uart4_rx_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+    uart4_rx_dma.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+    uart4_rx_dma.Init.Mode = DMA_CIRCULAR;
+    uart4_rx_dma.Init.Priority = DMA_PRIORITY_HIGH;
+    uart4_rx_dma.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    if (HAL_DMA_Init(&uart4_rx_dma) != HAL_OK) { return 0u; }
+    __HAL_LINKDMA(&huart4, hdmarx, uart4_rx_dma);
+    uart4_rx_pos = 0u;
+    Dma_Cache_Invalidate_Rx(uart4_rx, sizeof(uart4_rx));
+    if (HAL_UART_Receive_DMA(&huart4, uart4_rx, sizeof(uart4_rx)) != HAL_OK) { return 0u; }
+    __HAL_DMA_DISABLE_IT(&uart4_rx_dma, DMA_IT_HT | DMA_IT_TC);
+    uart4_last_poll_ms = HAL_GetTick();
+    return 1u;
+}
+
 /* Called in the same critical section that publishes the corresponding action. */
 void Jetson_Usb_Record_Action_Observation(const float obs[RL_OBS_SIZE], uint8_t warmup)
 {
@@ -292,7 +338,7 @@ static void Encode_Floats(uint8_t **out, const float *values, unsigned count)
     }
 }
 
-enum { RxSize = 512, PendingCount = 16 };
+enum { RxSize = 4096, PendingCount = 16 };
 static uint8_t rx[RxSize];
 static volatile uint32_t rx_head, rx_tail;
 static jrl_parser_t parser;
@@ -442,6 +488,48 @@ void Jetson_Usb_Receive_From_ISR(const uint8_t *data, uint32_t length)
     __DMB();
     rx_head += length;
     Jetson_Usb_Notify_From_ISR();
+}
+
+/* Drain circular DMA into the existing JRL parser queue; a delayed poll can
+ * overrun the ring, so discard its contents rather than parse stale bytes. */
+static void Jetson_Uart_Rx_Poll(void)
+{
+    const uint32_t now = HAL_GetTick();
+    if (huart4.RxState != HAL_UART_STATE_BUSY_RX)
+    {
+        ++jetson_uart_rx_restarts;
+        (void)HAL_UART_AbortReceive(&huart4);
+        rx_tail = rx_head;
+        memset(&parser, 0, sizeof(parser));
+        (void)Jetson_Uart_Rx_Start();
+        return;
+    }
+    const uint16_t pos = (uint16_t)((sizeof(uart4_rx) - __HAL_DMA_GET_COUNTER(&uart4_rx_dma)) % sizeof(uart4_rx));
+    uint16_t count = (uint16_t)((pos + sizeof(uart4_rx) - uart4_rx_pos) % sizeof(uart4_rx));
+    if ((uint32_t)(now - uart4_last_poll_ms) >= 16u)
+    {
+        ++jetson_uart_rx_overruns;
+        uart4_rx_pos = pos;
+        rx_tail = rx_head;
+        memset(&parser, 0, sizeof(parser));
+        count = 0u;
+    }
+    uart4_last_poll_ms = now;
+    if (!count) { return; }
+    Dma_Cache_Invalidate_Rx(uart4_rx, sizeof(uart4_rx));
+    if (count > RxSize - (rx_head - rx_tail))
+    {
+        ++jetson_uart_rx_overruns;
+        uart4_rx_pos = pos;
+        rx_tail = rx_head;
+        memset(&parser, 0, sizeof(parser));
+        return;
+    }
+    while (count--)
+    {
+        rx[rx_head++ % RxSize] = uart4_rx[uart4_rx_pos];
+        uart4_rx_pos = (uint16_t)((uart4_rx_pos + 1u) % sizeof(uart4_rx));
+    }
 }
 
 /* 影子反馈沿用现有快照，既保留LQR加零点角，也保留RL连续角。 */
@@ -677,9 +765,10 @@ static unsigned Encode_Sensors(uint8_t *frame, uint32_t now_ms,
 static void Usb_Pump(void)
 {
     Expire_Raw_Subscription(HAL_GetTick());
+    Jetson_Uart_Rx_Poll();
     Receive_Frames();
     External_Encode_PD();
-    if (!CDC_Transmit_Ready_HS()) { return; }
+    if (huart4.gState != HAL_UART_STATE_READY) { return; }
     const uint32_t available = head - tail;
     __DMB();
     const uint32_t count = available < BatchSize ? available : BatchSize;
@@ -801,7 +890,7 @@ static void Usb_Pump(void)
         memcpy(tx + length, motor_ack, ack_length);
         length += ack_length;
     }
-    if (length && CDC_Transmit_HS(tx, (uint16_t)length) == USBD_OK)
+    if (length && Jetson_Uart_Try_Send(tx, (uint16_t)length))
     {
         if (send_sensors)
         {
@@ -830,6 +919,7 @@ void Jetson_Usb_Task(void *argument)
 {
     (void)argument;
     usb_task = xTaskGetCurrentTaskHandle();
+    if (!Jetson_Uart_Rx_Start()) { Error_Handler(); }
     for (;;)
     {
         (void)ulTaskNotifyTake(pdTRUE, 1u);

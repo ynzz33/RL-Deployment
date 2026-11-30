@@ -19,9 +19,6 @@
 #define MACHINE_NORMAL_LEG_CONTROL                  1u  /* 0：原PD；1：NORMAL四态LQR，控制腿长和roll */
 #define MACHINE_ROLL_HEIGHT_OBSERVER_ENABLE         0u /* 4态leso观测器 */
 /* 轴向力补偿，*/
-#define MACHINE_HEIGHT_TRIM_ENABLE                  1u
-#define MACHINE_HEIGHT_TRIM_LOW_N (-70.0f)
-#define MACHINE_HEIGHT_TRIM_HIGH_N (-8.0f)
 
 /* 机器编号 */
 #define MACHINE_ID_BIG_WHEELLEG    0u
@@ -30,6 +27,10 @@
 #define SYSID_GAS_SPRING 1u
 #define SYSID_SWING      2u
 #define SYSID_NO_SPRING_SWEEP 3u
+/* 1: 后台UART4发送辨识记录；0: 不发送辨识记录，LPUART1仍发送6125。 */
+#ifndef SYSID_VOFA_CAPTURE_ENABLE
+#define SYSID_VOFA_CAPTURE_ENABLE 0u
+#endif
 #ifndef SYSID_TEST_MODE
 #define SYSID_TEST_MODE SYSID_GAS_SPRING
 #endif
@@ -203,6 +204,7 @@ typedef struct {
 /* 四态轴向/高度控制；N、m/s² */
 typedef struct {
     float leg_force_min; /* 四态单腿轴向力下限N */
+    float leg_force_max; /* 四态单腿轴向力上限N */
     float length_ref_accel_max; /* NORMAL长度参考加速度上限m/s²，不影响起立/翻身 */
     float roll_height_bias_common_max; /* 观测器平均偏置上限N/腿，不是腿力输出限幅 */
     float roll_height_bias_diff_max; /* 左右偏置之差上限N，不是单腿力输出限幅 */

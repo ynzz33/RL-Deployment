@@ -13,7 +13,7 @@
 
 #define VOFA_MAX_CH 48u /* 固定上限48路，不扩通道。 */
 
-#define VOFA_UART (&huart4)
+#define VOFA_UART (&hlpuart1)
 
 typedef struct {
     uint32_t busy;

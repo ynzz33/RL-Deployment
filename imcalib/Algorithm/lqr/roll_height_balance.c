@@ -68,7 +68,7 @@ static uint8_t Roll_Height_Observe(roll_height_balance_t *state, const float mea
         }
         for (uint8_t j = 0u; j < RH_NU; j++)
         {
-            /* 上拍base_force已含trim/向心及-bias，回到同一名义support输入坐标，避免重复学习已知补偿。 */
+            /* 上拍base_force已含向心及-bias，回到同一名义support输入坐标。 */
             predicted[i] += roll_height_model.B[i][j] * (state->force[j] + machine->lqr.roll_height.support_force[j] - state->lqr.base_force[j]);
         }
         innovation[i] = measurement[i] - predicted[i];
@@ -148,17 +148,9 @@ static uint8_t Roll_Height_Force_Update(roll_height_balance_t *state, float turn
     float common;
     float limited_common;
     float difference;
-    float fraction;
-
-    state->lqr.height_trim = 0.0f;
-    if (MACHINE_HEIGHT_TRIM_ENABLE)
-    {
-        fraction = clampf((state->target[2] - 0.14f) / (0.33f - 0.14f), 0.0f, 1.0f);
-        state->lqr.height_trim = MACHINE_HEIGHT_TRIM_LOW_N + fraction * (MACHINE_HEIGHT_TRIM_HIGH_N - MACHINE_HEIGHT_TRIM_LOW_N);
-    }
     for (uint8_t i = 0u; i < RH_NU; i++)
     {
-        state->lqr.base_force[i] = machine->lqr.roll_height.support_force[i] + state->lqr.height_trim + (i == 0u ? -turn_ff : turn_ff) - state->observer.bias[i];
+        state->lqr.base_force[i] = machine->lqr.roll_height.support_force[i] + (i == 0u ? -turn_ff : turn_ff) - state->observer.bias[i];
         value = state->lqr.base_force[i];
         for (uint8_t j = 0u; j < RH_NX; j++)
         {
@@ -190,6 +182,11 @@ static uint8_t Roll_Height_Force_Update(roll_height_balance_t *state, float turn
     if (!isfinite(state->force[0]) || !isfinite(state->force[1]) || !isfinite(state->lqr.common_shift))
     {
         return 0u;
+    }
+    /* 共模调整后限制单腿轴向请求；触及上限时左右差值可能改变。 */
+    for (uint8_t i = 0u; i < RH_NU; i++)
+    {
+        state->force[i] = clampf(state->force[i], machine->lqr.roll_height.leg_force_min, machine->lqr.roll_height.leg_force_max);
     }
     return 1u;
 }

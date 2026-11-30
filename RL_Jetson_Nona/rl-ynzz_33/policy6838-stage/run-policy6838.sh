@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd /home/imca/rl-ynzz_33/shadow-policy4000PD200
-port="/dev/serial/by-id/${1:?pass the STM32 USB by-id name}"
+port="/dev/serial/by-id/${1:?pass the CH340 UART4 by-id name}"
 unit=$(systemd-escape --template=jetson-rl-usb-record@.service "${port##*/}")
 logs=/home/imca/rl-ynzz_33/logs/shadow
 prefix=policy6838PD200

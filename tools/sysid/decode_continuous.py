@@ -40,24 +40,32 @@ for side in ['left','right']:
     HEADER += [side+'_'+name for name in ['length_m','error_mm','swing_rad','length_speed_m_s','swing_speed_rad_s','axial_N','swing_Nm']]
 HEADER += ['sequence_gap_before']
 
+def header_for_layout(layout):
+    """Return column names for the selected historical wire layout."""
+    header = list(HEADER)
+    if layout in (6119, 6132):
+        header[26:30] = ['speed_level_index', 'swing_speed_target_rad_s', 'swing_travel_rad', 'tested_side']
+    if layout in (6120, 6121, 6131, 6132, 6133):
+        header[34:36] = ['left_integral_force_N', 'right_integral_force_N']
+    if layout in (6121, 6133):
+        header[26:28] = ['half_sweep_index', 'length_speed_target_m_s']
+    if layout in (6131, 6132, 6133):
+        header[25] = 'sysid_flags'
+    return header
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('source',type=Path);p.add_argument('output',type=Path);p.add_argument('--layout',type=int,choices=[6118,6119,6120,6121],default=6118);args=p.parse_args()
-    count=bad_geometry=0;previous=None
+    p=argparse.ArgumentParser();p.add_argument('source',type=Path);p.add_argument('output',type=Path);p.add_argument('--layout',type=int,choices=[6118,6119,6120,6121,6131,6132,6133],default=6118);args=p.parse_args()
+    count=bad_geometry=total_gaps=0;previous=None
     with args.output.open('x',encoding='utf-8-sig',newline='') as f:
-        header=list(HEADER)
-        if args.layout==6119:
-            header[26:30]=['speed_level_index','swing_speed_target_rad_s','swing_travel_rad','tested_side']
-        if args.layout in (6120,6121):
-            header[34:36]=['left_integral_force_N','right_integral_force_N']
-        if args.layout==6121:
-            header[26:28]=["half_sweep_index","length_speed_target_m_s"]
-        w=csv.writer(f);w.writerow(header)
+        w=csv.writer(f);w.writerow(header_for_layout(args.layout))
         for v in frames(args.source.read_bytes(),args.layout):
             try:extra=derive(v,0)+derive(v,1)
             except (ValueError,ZeroDivisionError):extra=[float('nan')]*14;bad_geometry+=1
-            if args.layout==6119:
+            if args.layout in (6119,6132):
                 extra[1]=extra[8]=float('nan')  # no length target in old swing identification
             gap=0 if previous is None else max(0,(int(v[3])-previous)%(1<<24)-1);previous=int(v[3])
+            total_gaps += gap
             w.writerow(list(v)+[v[30]/1000]+extra+[gap]);count+=1
-    print('CRC-valid rows:',count,'geometry-invalid rows:',bad_geometry,'columns:',len(HEADER))
+    print('layout:',args.layout,'CRC-valid rows:',count,'sequence gaps:',total_gaps,
+          'geometry-invalid rows:',bad_geometry,'columns:',len(HEADER))
 if __name__=='__main__':main()

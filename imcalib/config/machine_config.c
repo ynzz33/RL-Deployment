@@ -79,7 +79,7 @@ static const machine_cfg_t machine_big = {
     /* IMU安装映射；只迁移，不改标定 */
     .lqr = {
         /* 向心前馈：mass kg、track/height_offset m、gain倍率 */
-        .turn_comp = {25.544f, 0.42551f , 0.07113f, 0.2f},
+        .turn_comp = {14.6060617f, 0.42551f , 0.07113f, 0.2f},
         .motion_guard = {MACHINE_MOTION_GUARD_ENABLE, 0.70f, 3.0f}, /* 试用包线；放宽rad/s² */
         /* 十态姿态参考rad及yaw反馈开关 */
         .reference = {
@@ -102,18 +102,19 @@ static const machine_cfg_t machine_big = {
         }, /* 状态低通，顺序见结构体 */
         /* 四态：轴向力/偏置N，参考加速度m/s² */
         .roll_height = {
-            .leg_force_min = -10.0f,
+            .leg_force_min = -180.0f,
+            .leg_force_max = 180.0f,
             .length_ref_accel_max = 1.0f,
             .roll_height_bias_common_max = 150.0f,
             .roll_height_bias_diff_max = 40.0f,
-            .support_force = {25.544f * 9.81f * 0.5f, 25.544f * 9.81f * 0.5f},
+            .support_force = {0.0f, 0.0f}, /* 暂不叠加静态支撑前馈 N */
         }, /* 四态轴向/高度控制；N、m/s² */
 
         /* 原PD：左右腿长度输出N，roll差动力N，Kd原换算口径不变 */
         .pd = {
             .leg_len = {
-            { .kp = 20000.0f, .ki = 40000.0f, .kd = 75000.0f, .max_output = 5000.0f, .integral_limit = 0.0f }, /* 左腿辨识Ki: N/(m*s) */
-            { .kp = 20000.0f, .ki = 40000.0f, .kd = 75000.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
+            { .kp = 20000.0f, .ki = 0000.0f, .kd = 75000.0f, .max_output = 5000.0f, .integral_limit = 0.0f }, /* 左腿辨识Ki: N/(m*s) */
+            { .kp = 20000.0f, .ki = 0000.0f, .kd = 75000.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
         },
             .roll = { .kp = 600.0f, .ki = 0.0f, .kd = 100.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
         }, /* 原腿长/roll PD；参数口径保持 */
@@ -161,9 +162,9 @@ static const machine_cfg_t machine_big = {
     /* 遥控：死区为DR16计数，速度m/s、偏航rad/s、腿长m */
     .imu = {
         .eul_src   = {0,1, 2},
-        .eul_sign  = {-1, 1, 1},
+        .eul_sign  = {1, -1, 1},
         .gyr_src   = {1,0, 2},
-        .gyr_sign  = {-1, 1, 1},
+        .gyr_sign  = {1, -1, 1},
         .acc_src   = {1,0, 2},
         .acc_sign  = {-1, -1, -1},
         .quat_src  = {1, 0, 2},
@@ -222,7 +223,7 @@ static const machine_cfg_t machine_big = {
         .dm_trq_clamp = MACHINE_DM_OUTPUT_LIMIT_NM,
         .dm_sign = {{1, 1}, {1, 1}, {-1, -1}, {-1, -1}},
         .dm_bus = {1, 1, 1, 1},
-        .dm_zero = {0.476998f, 1.974491f,0.476998f, 1.974491f },
+        .dm_zero = {0.4611f, 2.0451f, 0.4611f, 2.0451f},
     }, /* 髋驱动：MIT刻度、限矩、总线和标定；不改物理值 */
     /* 机构：杆长/工作范围m，角偏置rad */
     .leg = {
