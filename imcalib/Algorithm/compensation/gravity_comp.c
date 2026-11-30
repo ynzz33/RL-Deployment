@@ -31,7 +31,7 @@ static uint8_t Gravity_Comp_Lookup(const machine_gravity_cfg_t *cfg,
     return 0u;
 }
 
-/* 查腿长对应质心，再用mass*g*radius*sin(world_angle-offset)求自重摆矩N·m。 */
+/* 查腿长对应质心，再用mass*g*radius*sin(world_angle+offset)求自重摆矩N·m。 */
 uint8_t Gravity_Comp_Compute(const machine_gravity_cfg_t *cfg,
     float length, float world_angle, gravity_leg_result_t *result)
 {
@@ -44,7 +44,7 @@ uint8_t Gravity_Comp_Compute(const machine_gravity_cfg_t *cfg,
         return 0u;
     }
     calculated.world_angle = remainderf(world_angle, LEG_2PI);
-    calculated.torque = cfg->mass * cfg->gravity * calculated.radius * sinf(calculated.world_angle - calculated.offset);
+    calculated.torque = cfg->mass * cfg->gravity * calculated.radius * sinf(calculated.world_angle + calculated.offset);
     if (!isfinite(calculated.torque))
     {
         return 0u;

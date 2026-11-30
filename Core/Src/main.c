@@ -24,11 +24,12 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
+#include "bdma.h"
 #include "dma.h"
 #include "fdcan.h"
+#include "usart.h"
 #include "spi.h"
 #include "tim.h"
-#include "usart.h"
 #include "usb_device.h"
 #include "gpio.h"
 
@@ -181,22 +182,20 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
-  MX_TIM12_Init();
+  MX_BDMA_Init();
   MX_SPI1_Init();
-  MX_SPI6_Init();
   MX_SPI2_Init();
   MX_TIM3_Init();
-  MX_USART1_UART_Init();
-  MX_UART7_Init();
   MX_FDCAN1_Init();
   MX_FDCAN2_Init();
   MX_FDCAN3_Init();
   MX_TIM1_Init();
   MX_TIM2_Init();
-  MX_UART9_Init();
   MX_TIM6_Init();
-  MX_UART8_Init();
-  MX_USART10_UART_Init();
+  MX_UART5_Init();
+  MX_USART2_UART_Init();
+  MX_LPUART1_UART_Init();
+  MX_UART4_Init();
   /* USER CODE BEGIN 2 */
   /* 外设句柄已生成：先更新机型时序，再启用各协议的接收缓存/回调。 */
   FDCAN_Config();
@@ -207,8 +206,7 @@ int main(void)
   // IMU_Init();       // BMI088 板载IMU (SPI2) —— 暂不使用
   Dji_Init();       // DJI电机 CAN回调注册
   Dm_Init();        // DM电机 CAN回调注册
-  /* 设置这两路24V控制GPIO为现有初始电平；不以GPIO电平代替电机协议使能状态。 */
-  HAL_GPIO_WritePin(GPIOC, POWER_24V_2_Pin|POWER_24V_1_Pin, GPIO_PIN_RESET);
+
   /* USER CODE END 2 */
 
   /* Call init function for freertos objects (in cmsis_os2.c) */
@@ -244,7 +242,7 @@ void SystemClock_Config(void)
 
   /** Supply configuration update enable
   */
-  HAL_PWREx_ConfigSupply(PWR_LDO_SUPPLY);
+  HAL_PWREx_ConfigSupply(PWR_EXTERNAL_SOURCE_SUPPLY);
 
   /** Configure the main internal regulator output voltage
   */

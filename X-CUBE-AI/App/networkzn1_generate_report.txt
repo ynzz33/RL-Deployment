@@ -1,35 +1,33 @@
 ST Edge AI Core v2.2.0-20266 2adc00962
-Created date          : 2026-11-14 15:32:25
-Parameters            : generate --target stm32h7 --name networkzn1 -m C:/Users/ynz/Desktop/policy3000PD200.onnx --compression none --verbosity 1 -O time --workspace C:/Users/ynz/AppData/Local/Temp/mxAI_workspace525969472070015007021854903600897 --output C:/Users/ynz/.stm32cubemx/networkzn1_output
+Created date          : 2026-11-29 14:39:57
+Parameters            : generate --model C:/Users/ynz/Desktop/wheelleg_rl_2026/wheelleg_RL_2026-26_wheelleg/exports/2027_wheelleg/20261129_model4000_cubeai/policy.onnx --target stm32 --name networkzn1 --c-api legacy --output C:/Users/ynz/.codex/tmp/cube2027 --workspace C:/Users/ynz/.codex/tmp/cube2027-work --no-inputs-allocation --no-outputs-allocation
 
 Exec/report summary (generate)
----------------------------------------------------------------------------------------------------------
-model file         :   C:\Users\ynz\Desktop\policy3000PD200.onnx                                         
-type               :   onnx                                                                              
-c_name             :   networkzn1                                                                        
-compression        :   none                                                                              
-options            :   allocate-inputs, allocate-outputs                                                 
-optimization       :   time                                                                              
-target/series      :   stm32h7                                                                           
-workspace dir      :   C:\Users\ynz\AppData\Local\Temp\mxAI_workspace525969472070015007021854903600897   
-output dir         :   C:\Users\ynz\.stm32cubemx\networkzn1_output                                       
-model_fmt          :   float                                                                             
-model_name         :   policy3000PD200                                                                   
-model_hash         :   0xa77fe3b228a92ef98074cae30ed7107e                                                
-params #           :   38,825 items (151.66 KiB)                                                         
----------------------------------------------------------------------------------------------------------
-input 1/2          :   'obs', f32(1x25), 100 Bytes, activations                                          
-input 2/2          :   'obs_history', f32(1x125), 500 Bytes, activations                                 
-inputs (total)     :   600 Bytes                                                                         
-output 1/1         :   'actions', f32(1x6), 24 Bytes, activations                                        
-macc               :   43,401                                                                            
-weights (ro)       :   155,300 B (151.66 KiB) (1 segment)                                                
-activations (rw)   :   1,112 B (1.09 KiB) (1 segment) *                                                  
-ram (total)        :   1,112 B (1.09 KiB) = 1,112 + 0 + 0                                                
----------------------------------------------------------------------------------------------------------
-(*) 'input'/'output' buffers are allocated in the activations buffer
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+model file         :   C:\Users\ynz\Desktop\wheelleg_rl_2026\wheelleg_RL_2026-26_wheelleg\exports\2027_wheelleg\20261129_model4000_cubeai\policy.onnx   
+type               :   onnx                                                                                                                             
+c_name             :   networkzn1                                                                                                                       
+compression        :   lossless                                                                                                                         
+optimization       :   balanced                                                                                                                         
+target/series      :   stm32                                                                                                                            
+workspace dir      :   C:\Users\ynz\.codex\tmp\cube2027-work                                                                                            
+output dir         :   C:\Users\ynz\.codex\tmp\cube2027                                                                                                 
+model_fmt          :   float                                                                                                                            
+model_name         :   policy                                                                                                                           
+model_hash         :   0x35cc4bb6d8e3e4b1849aa7d2bcd5c9f6                                                                                               
+params #           :   38,825 items (151.66 KiB)                                                                                                        
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+input 1/2          :   'obs', f32(1x25), 100 Bytes, user                                                                                                
+input 2/2          :   'obs_history', f32(1x125), 500 Bytes, user                                                                                       
+inputs (total)     :   600 Bytes                                                                                                                        
+output 1/1         :   'actions', f32(1x6), 24 Bytes, user                                                                                              
+macc               :   43,401                                                                                                                           
+weights (ro)       :   155,300 B (151.66 KiB) (1 segment)                                                                                               
+activations (rw)   :   768 B (768 B) (1 segment)                                                                                                        
+ram (total)        :   1,392 B (1.36 KiB) = 768 + 600 + 24                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------
 
-Model name - policy3000PD200
+Model name - policy
 ------ ---------------------------------------------------- --------------- --------------- -------- -------------------------------- --- --------------- ------------------ ------------------- 
 m_id   layer (type,original)                                oshape          param/size          macc                     connected to   | c_size          c_macc             c_type              
 ------ ---------------------------------------------------- --------------- --------------- -------- -------------------------------- --- --------------- ------------------ ------------------- 
@@ -98,17 +96,17 @@ m_id   layer (type,original)                                oshape          para
                                                                                                                        actor_6_weight   | 
                                                                                                                          actor_6_bias   | 
 ------ ---------------------------------------------------- --------------- --------------- -------- -------------------------------- --- --------------- ------------------ ------------------- 
-model/c-model: macc=43,817/43,401 -416(-0.9%) weights=155,300/155,300  activations=--/1,112 io=--/0
+model/c-model: macc=43,817/43,401 -416(-0.9%) weights=155,300/155,300  activations=--/768 io=--/624
 
 
 
 Generated C-graph summary
 ------------------------------------------------------------------------------------------------------------------------
-model name            : policy3000PD200
+model name            : policy
 c-name                : networkzn1
 c-node #              : 13
 c-array #             : 29
-activations size      : 1112 (1 segment)
+activations size      : 768 (1 segment)
 weights size          : 155300 (1 segment)
 macc                  : 43401
 inputs                : ['obs_output', 'obs_history_output']
@@ -143,10 +141,10 @@ c_id   name (*_array)                             item/size     domain/mem-pool 
 22     _encoder_encoder_4_Gemm_output_0_output    3/12          activations/**default**   float                   
 23     _encoder_encoder_4_Gemm_output_0_weights   192/768       weights/weights           const float             
 24     actions_bias                               6/24          weights/weights           const float             
-25     actions_output                             6/24          activations/**default**   float         /output   
+25     actions_output                             6/24          user/                     float         /output   
 26     actions_weights                            192/768       weights/weights           const float             
-27     obs_history_output                         125/500       activations/**default**   float         /input    
-28     obs_output                                 25/100        activations/**default**   float         /input    
+27     obs_history_output                         125/500       user/                     float         /input    
+28     obs_output                                 25/100        user/                     float         /input    
 ------ ------------------------------------------ ------------- ------------------------- ------------- --------- 
 
 C-Layers (13)
@@ -255,24 +253,24 @@ m_id   name                                c_macc                    c_rom      
 10     _actor_encoder_1_1_Elu_output_0     |                  1.6%   |                  0.0%   [9]    
 12     _actor_encoder_1_2_Elu_output_0     |                  0.8%   |                  0.0%   [11]   
 ------ ----------------------------------- ------------------------- ------------------------- ------ 
-macc=43,401 weights=155,300 act=1,112 ram_io=0
+macc=43,401 weights=155,300 act=768 ram_io=624
  
  Requested memory size by section - "stm32h7" target
  ------------------------------ ------- --------- ------- ------- 
  module                            text    rodata    data     bss 
  ------------------------------ ------- --------- ------- ------- 
  NetworkRuntime1020_CM7_GCC.a     8,312         0       0       0 
- networkzn1.o                       832       204   3,604     240 
+ networkzn1.o                       788       204   3,604     240 
  networkzn1_data.o                   48        16      88       0 
- lib (toolchain)*                   324       328       0       0 
+ lib (toolchain)*                   318       328       0       0 
  ------------------------------ ------- --------- ------- ------- 
- RT total**                       9,516       548   3,692     240 
+ RT total**                       9,466       548   3,692     240 
  ------------------------------ ------- --------- ------- ------- 
  weights                              0   155,304       0       0 
- activations                          0         0       0   1,112 
- io                                   0         0       0       0 
+ activations                          0         0       0     768 
+ io                                   0         0       0     624 
  ------------------------------ ------- --------- ------- ------- 
- TOTAL                            9,516   155,852   3,692   1,352 
+ TOTAL                            9,466   155,852   3,692   1,632 
  ------------------------------ ------- --------- ------- ------- 
  *  toolchain objects (libm/libgcc*)
  ** RT AI runtime objects (kernels+infrastructure)
@@ -281,19 +279,19 @@ macc=43,401 weights=155,300 act=1,112 ram_io=0
   --------------------------------------------------
                FLASH (ro)     %*   RAM (rw)       % 
   --------------------------------------------------
-  RT total         13,756   8.1%      3,932   78.0% 
+  RT total         13,706   8.1%      3,932   73.9% 
   --------------------------------------------------
-  TOTAL           169,060             5,044         
+  TOTAL           169,010             5,324         
   --------------------------------------------------
   *  rt/total
 
 
 Generated files (7)
----------------------------------------------------------------------- 
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1_data_params.h   
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1_data_params.c   
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1_data.h          
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1_data.c          
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1_config.h        
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1.h               
-C:\Users\ynz\.stm32cubemx\networkzn1_output\networkzn1.c               
+----------------------------------------------------------- 
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1_data_params.h   
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1_data_params.c   
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1_data.h          
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1_data.c          
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1_config.h        
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1.h               
+C:\Users\ynz\.codex\tmp\cube2027\networkzn1.c               

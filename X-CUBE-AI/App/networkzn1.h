@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    networkzn1.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-11-14T15:32:23+0800
+  * @date    2026-11-29T14:39:55+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -23,12 +23,12 @@
 
 /******************************************************************************/
 #define AI_NETWORKZN1_MODEL_NAME          "networkzn1"
-#define AI_NETWORKZN1_ORIGIN_MODEL_NAME   "policy3000pd200"
+#define AI_NETWORKZN1_ORIGIN_MODEL_NAME   "policy"
 
 /******************************************************************************/
 #define AI_NETWORKZN1_ACTIVATIONS_ALIGNMENT   (4)
-#define AI_NETWORKZN1_INPUTS_IN_ACTIVATIONS   (4)
-#define AI_NETWORKZN1_OUTPUTS_IN_ACTIVATIONS  (4)
+
+
 
 /******************************************************************************/
 #define AI_NETWORKZN1_IN_NUM        (2)

@@ -63,6 +63,7 @@ extern dm_motor_feedback_t dm_motor_feedback[DM_MOTOR_NUM];
 
 void Dm_Init(void);
 void Dm_Parse(void);
+bool Dm_Torque_Frame_Allowed(FDCAN_HandleTypeDef *handle, uint32_t id, const uint8_t *data, uint8_t len);
 bool Dm_Is_Online(uint8_t index);
 bool Dm_Is_Enabled(uint8_t index);
 bool Dm_Has_Fault(uint8_t index);

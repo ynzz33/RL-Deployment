@@ -34,6 +34,27 @@ const dm_motor_config_t dm_motor_config[DM_MOTOR_NUM] = {
 
 /* 反馈值 */
 dm_motor_feedback_t dm_motor_feedback[DM_MOTOR_NUM];
+/* 驱动错误码8~E连续100ms才确认；正常帧打断计时，不累计零散故障。 */
+#define DM_FAULT_CONFIRM_MS 100u
+static uint32_t fault_start_tick[DM_MOTOR_NUM];
+static uint8_t fault_pending[DM_MOTOR_NUM];
+static uint8_t last_confirmed_enabled[DM_MOTOR_NUM];
+
+static void Dm_Fault_State_Update(uint8_t index, uint8_t state, uint32_t received_tick)
+{
+    if (state >= 0x08u && state <= 0x0Eu)
+    {
+        if (!fault_pending[index]) { fault_pending[index] = 1u; fault_start_tick[index] = received_tick; }
+    }
+    else
+    {
+        fault_pending[index] = 0u;
+        last_confirmed_enabled[index] = (uint8_t)(state == 1u);
+    }
+}
+
+
+
 
 /* MIT解码 */
 float Dm_Uint_To_Float(uint16_t value, float min, float max, uint8_t bits)
@@ -124,6 +145,7 @@ void Dm_Parse(void)
         uint8_t raw_data[8];
         uint32_t primask;
         uint64_t rx_ns;
+        uint32_t received_tick;
 
         if (!feedback->raw_pending)
         {
@@ -134,10 +156,12 @@ void Dm_Parse(void)
         __disable_irq();
         memcpy(raw_data, (const void *)feedback->raw_data, sizeof(raw_data));
         rx_ns = feedback->last_rx_ns;
+        received_tick = feedback->last_rx_tick;
         feedback->raw_pending = 0u;
         __set_PRIMASK(primask);
 
         feedback->err_raw    = raw_data[0] >> 4;
+        Dm_Fault_State_Update(i, feedback->err_raw, received_tick);
         feedback->motor_id   = raw_data[0] & 0x0Fu;
         feedback->angle_raw  = ((uint16_t)raw_data[1] << 8) | raw_data[2];
         feedback->vel_raw    = ((uint16_t)raw_data[3] << 4) | (raw_data[4] >> 4);
@@ -177,7 +201,9 @@ bool Dm_Is_Enabled(uint8_t index)
         return false;
     }
     /* 离线时 err_raw 是旧值, 状态未知, 不当作使能 */
-    return Dm_Is_Online(index) && dm_motor_feedback[index].err_raw == 1u;
+    if (!Dm_Is_Online(index)) { return false; }
+    if (dm_motor_feedback[index].err_raw == 1u) { return true; }
+    return fault_pending[index] && !Dm_Has_Fault(index) && last_confirmed_enabled[index];
 }
 
 /* 查故障 */
@@ -190,7 +216,8 @@ bool Dm_Has_Fault(uint8_t index)
         return false;
     }
     err = dm_motor_feedback[index].err_raw;
-    return err >= 0x08u && err <= 0x0Eu;
+    return err >= 0x08u && err <= 0x0Eu && fault_pending[index] &&
+           (uint32_t)(HAL_GetTick() - fault_start_tick[index]) >= DM_FAULT_CONFIRM_MS;
 }
 
 /* 状态命令重发 */
@@ -224,6 +251,28 @@ void Dm_Disable_Watchdog(void)
     static uint32_t last_disable_tick[DM_MOTOR_NUM];
 
     Dm_Command_Watchdog(1u, DM_CMD_DISABLE, last_disable_tick);
+}
+
+bool Dm_Torque_Frame_Allowed(FDCAN_HandleTypeDef *handle, uint32_t id, const uint8_t *data, uint8_t len)
+{
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
+    {
+        if (handle != Can_Bus_Handle(machine->hip.dm_bus[i]) || id != dm_motor_config[i].control_id) { continue; }
+        if (!data || len != 8u) { return false; }
+        uint8_t command = 1u;
+        for (uint8_t j=0u; j<7u; ++j) { if (data[j] != 0xffu) { command=0u; } }
+        if (command)
+        {
+            return data[7]==DM_CMD_CLEAR_ERROR || data[7]==DM_CMD_ENABLE || data[7]==DM_CMD_DISABLE || data[7]==DM_CMD_SET_ZERO;
+        }
+        const uint16_t kp = (uint16_t)(((uint16_t)(data[3]&0x0fu)<<8)|data[4]);
+        const uint16_t kd = (uint16_t)(((uint16_t)data[5]<<4)|(data[6]>>4));
+        const uint16_t trq = (uint16_t)(((uint16_t)(data[6]&0x0fu)<<8)|data[7]);
+        /* 当前架构仅发送纯力矩：非零内置KP/KD可能绕开力矩前馈限制，拒绝。 */
+        const float decoded = Dm_Uint_To_Float(trq,-machine->hip.dm_trq_max,machine->hip.dm_trq_max,12u);
+        return kp==0u && kd==0u && isfinite(decoded) && fabsf(decoded)<=40.0f + machine->hip.dm_trq_max / 4095.0f;
+    }
+    return true;
 }
 
 /* 发MIT */

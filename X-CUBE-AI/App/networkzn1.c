@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    networkzn1.c
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-11-14T15:32:23+0800
+  * @date    2026-11-29T14:39:55+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -35,14 +35,14 @@
 #define AI_NET_OBJ_INSTANCE g_networkzn1
  
 #undef AI_NETWORKZN1_MODEL_SIGNATURE
-#define AI_NETWORKZN1_MODEL_SIGNATURE     "0xa77fe3b228a92ef98074cae30ed7107e"
+#define AI_NETWORKZN1_MODEL_SIGNATURE     "0x35cc4bb6d8e3e4b1849aa7d2bcd5c9f6"
 
 #ifndef AI_TOOLS_REVISION_ID
 #define AI_TOOLS_REVISION_ID     ""
 #endif
 
 #undef AI_TOOLS_DATE_TIME
-#define AI_TOOLS_DATE_TIME   "2026-11-14T15:32:23+0800"
+#define AI_TOOLS_DATE_TIME   "2026-11-29T14:39:55+0800"
 
 #undef AI_TOOLS_COMPILE_TIME
 #define AI_TOOLS_COMPILE_TIME    __DATE__ " " __TIME__
@@ -658,11 +658,11 @@ AI_NETWORK_OBJ_DECLARE(
     AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 155300, 1, 1),
     155300, NULL, NULL),
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 1112, 1, 1),
-    1112, NULL, NULL),
+    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 768, 1, 1),
+    768, NULL, NULL),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_NETWORKZN1_IN_NUM, &obs_output, &obs_history_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_NETWORKZN1_OUT_NUM, &actions_output),
-  &_encoder_encoder_0_Gemm_output_0_layer, 0xffb7bea3, NULL)
+  &_encoder_encoder_0_Gemm_output_0_layer, 0x9d66da08, NULL)
 
 #else
 
@@ -677,12 +677,12 @@ AI_NETWORK_OBJ_DECLARE(
   AI_BUFFER_ARRAY_OBJ_INIT_STATIC(
   	AI_FLAG_NONE, 1,
     AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-      AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 1112, 1, 1),
-      1112, NULL, NULL)
+      AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 768, 1, 1),
+      768, NULL, NULL)
   ),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_NETWORKZN1_IN_NUM, &obs_output, &obs_history_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_NETWORKZN1_OUT_NUM, &actions_output),
-  &_encoder_encoder_0_Gemm_output_0_layer, 0xffb7bea3, NULL)
+  &_encoder_encoder_0_Gemm_output_0_layer, 0x9d66da08, NULL)
 
 #endif	/*(AI_TOOLS_API_VERSION < AI_TOOLS_API_VERSION_1_5)*/
 
@@ -698,36 +698,30 @@ ai_bool networkzn1_configure_activations(
   if (ai_platform_get_activations_map(g_networkzn1_activations_map, 1, params)) {
     /* Updating activations (byte) offsets */
     
-    obs_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
-    obs_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
-    obs_history_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 100);
-    obs_history_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 100);
-    _encoder_encoder_0_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 600);
-    _encoder_encoder_0_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 600);
-    _encoder_encoder_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 600);
-    _encoder_encoder_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 600);
-    _encoder_encoder_2_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 100);
-    _encoder_encoder_2_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 100);
-    _encoder_encoder_1_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 356);
-    _encoder_encoder_1_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 356);
-    _encoder_encoder_4_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 100);
-    _encoder_encoder_4_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 100);
-    _Concat_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 112);
-    _Concat_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 112);
-    _actor_actor_0_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 224);
-    _actor_actor_0_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 224);
-    _actor_encoder_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 224);
-    _actor_encoder_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 224);
-    _actor_actor_2_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 736);
-    _actor_actor_2_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 736);
-    _actor_encoder_1_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
-    _actor_encoder_1_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
-    _actor_actor_4_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 256);
-    _actor_actor_4_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 256);
-    _actor_encoder_1_2_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
-    _actor_encoder_1_2_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
-    actions_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 128);
-    actions_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 128);
+    _encoder_encoder_0_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _encoder_encoder_0_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _encoder_encoder_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _encoder_encoder_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _encoder_encoder_2_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 512);
+    _encoder_encoder_2_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 512);
+    _encoder_encoder_1_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _encoder_encoder_1_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _encoder_encoder_4_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _encoder_encoder_4_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _Concat_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _Concat_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _actor_actor_0_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _actor_actor_0_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _actor_encoder_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _actor_encoder_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _actor_actor_2_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _actor_actor_2_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _actor_encoder_1_1_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _actor_encoder_1_1_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 256);
+    _actor_actor_4_Gemm_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _actor_actor_4_Gemm_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 0);
+    _actor_encoder_1_2_Elu_output_0_output_array.data = AI_PTR(g_networkzn1_activations_map[0] + 128);
+    _actor_encoder_1_2_Elu_output_0_output_array.data_start = AI_PTR(g_networkzn1_activations_map[0] + 128);
     return true;
   }
   AI_ERROR_TRAP(net_ctx, INIT_FAILED, NETWORK_ACTIVATIONS);
@@ -835,7 +829,7 @@ ai_bool ai_networkzn1_get_info(
       .params            = AI_STRUCT_INIT,
       .activations       = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0xffb7bea3,
+      .signature         = 0x9d66da08,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;
@@ -883,7 +877,7 @@ ai_bool ai_networkzn1_get_report(
       .map_weights       = AI_STRUCT_INIT,
       .map_activations   = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0xffb7bea3,
+      .signature         = 0x9d66da08,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;

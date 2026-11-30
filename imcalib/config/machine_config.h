@@ -9,7 +9,7 @@
 #include "motion_guard.h"
 #include <stdint.h>
 #ifndef MACHINE_JETSON_SHADOW_CAPTURE_ENABLE
-#define MACHINE_JETSON_SHADOW_CAPTURE_ENABLE 1u /* 影子联调，只采集和对照。 */
+#define MACHINE_JETSON_SHADOW_CAPTURE_ENABLE 0u /* 影子联调，只采集和对照。 */
 #endif
 #define MACHINE_LATENCY_CAPTURE_ENABLE              0u /* 完整时序采集；0编译移除测点/缓冲/新增IRQ。 */
 #define MACHINE_MOTION_GUARD_ENABLE                 1u /* 0：原偏航参考；1：大机NORMAL防翻参考约束，改后重新编译烧录 */
@@ -34,9 +34,9 @@
 /* 固定大机控制节拍及总线参数。 */
 #define MACHINE_TIM6_PERIOD       999u    /* 1 kHz */
 #define MACHINE_TICK_DT           0.001f
-#define MACHINE_RL_CTRL_DIV       5u      /* 1ms基准拍，RL实体PD/反馈采样/正常下发：200Hz */
+#define MACHINE_RL_CTRL_DIV       2u      /* 2027模型PD 500Hz */
 #define MACHINE_POLICY_DIV        10u     /* 100Hz策略，每个策略周期对应两个RL控制子步 */
-#define MACHINE_DM_OFFLINE_MS     50u
+#define MACHINE_DM_OFFLINE_MS     100u
 #define MACHINE_FDCAN13_DATA_PRESCALER  1u
 #define MACHINE_FDCAN13_DATA_SEG1       4u
 #define MACHINE_FDCAN13_DATA_SEG2       1u
@@ -45,7 +45,7 @@
 #define MACHINE_LQR_DT            MACHINE_TICK_DT
 #define MACHINE_RL_CTRL_DT        (MACHINE_TICK_DT * (float)MACHINE_RL_CTRL_DIV)
 /* 训练XML直立目标换算：轮接地半径减髋轴相对base_link高度，非实机标定。 */
-#define MACHINE_RL_LEG_TO_HEIGHT  (0.06f - 0.02352f)
+#define MACHINE_RL_LEG_TO_HEIGHT  (0.06f - 0.050355855f)
 #define MACHINE_POLICY_DT         (MACHINE_TICK_DT * (float)MACHINE_POLICY_DIV)
 
 

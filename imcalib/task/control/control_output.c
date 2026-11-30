@@ -49,6 +49,11 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
     {
         memset(&applied, 0, sizeof(applied));
     }
+    /* 四髋所有策略最终下发统一限制40 Nm。 */
+    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i)
+    {
+        applied.dm[i] = fminf(40.0f, fmaxf(-40.0f, applied.dm[i]));
+    }
     taskENTER_CRITICAL();
     for (uint8_t i = 0u; i < DM_MOTOR_NUM; i++)
     {

@@ -30,6 +30,7 @@ virtualFolder:
                 - path: Core/Src/main.c
                 - path: Core/Src/gpio.c
                 - path: Core/Src/freertos.c
+                - path: Core/Src/bdma.c
                 - path: Core/Src/dma.c
                 - path: Core/Src/fdcan.c
                 - path: Core/Src/spi.c
@@ -141,7 +142,7 @@ targets:
       defineList:
         - USE_HAL_DRIVER
         - STM32H723xx
-        - USE_PWR_LDO_SUPPLY
+        - USE_PWR_EXTERNAL_SOURCE_SUPPLY
         - ARM_MATH_CM7
       incList:
         - Core/Inc

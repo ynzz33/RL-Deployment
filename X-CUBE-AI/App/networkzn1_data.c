@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    networkzn1_data.c
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-11-14T15:32:23+0800
+  * @date    2026-11-29T14:39:55+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -21,8 +21,8 @@
 AI_API_DECLARE_BEGIN
 ai_buffer g_networkzn1_data_map_activations[AI_NETWORKZN1_DATA_ACTIVATIONS_COUNT] = {
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 1112, 1, 1),
-    1112, NULL, NULL),    /* heap_overlay_pool */
+    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 768, 1, 1),
+    768, NULL, NULL),    /* heap_overlay_pool */
   };
 ai_buffer g_networkzn1_data_map_weights[AI_NETWORKZN1_DATA_WEIGHTS_COUNT] = {
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,

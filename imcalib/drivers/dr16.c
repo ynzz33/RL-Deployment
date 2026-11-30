@@ -59,7 +59,7 @@ static void DR16_Parse(const uint8_t *buf, uint64_t received_ns)
 /* 初始化 */
 void DR16_Init(void)
 {
-    UART_Rx_Init(&dbus_rx, &huart9, &hdma_uart9_rx, DBUS_BUF_SIZE);
+    UART_Rx_Init(&dbus_rx, &huart2, &hdma_usart2_rx, DBUS_BUF_SIZE);
 }
 
 /* 接收处理 */

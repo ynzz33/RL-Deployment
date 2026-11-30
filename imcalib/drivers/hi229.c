@@ -27,11 +27,11 @@ static uint16_t HI229_Crc16(uint16_t crc, const uint8_t *data, uint16_t len)
 }
 
 /* ============================================================================
- * 初始化 — UART7 + DMA + IDLE 接收
+ * 初始化 — UART5 + DMA + IDLE 接收
  * ==========================================================================*/
 void HI229_Init(void)
 {
-    UART_Rx_Init(&hi229_rx, &huart7, &hdma_uart7_rx, HI229_BUF_SIZE);
+    UART_Rx_Init(&hi229_rx, &huart5, &hdma_uart5_rx, HI229_BUF_SIZE);
 }
 
 /* ============================================================================

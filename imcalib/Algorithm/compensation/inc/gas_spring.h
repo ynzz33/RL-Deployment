@@ -10,7 +10,7 @@
 #include "leg_solver.h"
 
 #ifndef GAS_SPRING_COMP_ENABLE
-#define GAS_SPRING_COMP_ENABLE 1
+#define GAS_SPRING_COMP_ENABLE 0
 #endif
 
 float Gas_Spring_Force(float L0);
