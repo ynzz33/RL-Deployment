@@ -28,7 +28,10 @@ int main(int argc, char** argv) {
     int count = receiver.discover(error);
     if (count < 0 || index >= count) { std::cerr << "设备不可用: " << error << '\n'; return 1; }
     receiver.show_devices();
-    if (!receiver.start({static_cast<int>(index)}, error)) { std::cerr << error << '\n'; return 1; }
+    if (!receiver.start({static_cast<int>(index)}, error, direct::DmCanReceiver::ChannelProfile::DjiClassicCompatible)) {
+        std::cerr << error << '\n';
+        return 1;
+    }
     std::signal(SIGINT, stop); std::signal(SIGTERM, stop);
     uint64_t matched = 0, invalid = 0, id201=0, id202=0;
     const auto start=std::chrono::steady_clock::now();

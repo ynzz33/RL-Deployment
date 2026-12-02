@@ -34,8 +34,8 @@ int main(int argc,char** argv) {
     long id=0,current=0,duration=0;
     if(argc!=5 || !dji_test::number(argv[1],16,id) || (id!=0x201 && id!=0x202) ||
        !dji_test::number(argv[2],10,current) || current==0 || current < -16384 || current > 16384 ||
-       !dji_test::number(argv[3],10,duration) || duration<=0 || duration>20000) {
-        std::cerr<<"用法: dji_current_experiment 反馈ID(201/202) 电流raw(-16384..16384，非0) 时长ms(1..20000) 新日志.csv\n"; return 2;
+       !dji_test::number(argv[3],10,duration) || duration<=0 || duration>30000) {
+        std::cerr<<"用法: dji_current_experiment 反馈ID(201/202) 电流raw(-16384..16384，非0) 时长ms(1..30000) 新日志.csv\n"; return 2;
     }
     dji_test::Csv log(argv[4]); if(!log.good()) { std::cerr<<"无法独占创建日志\n"; return 2; }
     target=unsigned(id); std::signal(SIGINT,stop); std::signal(SIGTERM,stop);

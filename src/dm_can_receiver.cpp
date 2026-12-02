@@ -64,7 +64,7 @@ int DmCanReceiver::discover(std::string& error) {
     return impl_->count;
 }
 void DmCanReceiver::show_devices() const { if (impl_->context) dmcan_show_all_devices(impl_->context); }
-bool DmCanReceiver::start(const std::vector<int>& indices, std::string& error) {
+bool DmCanReceiver::start(const std::vector<int>& indices, std::string& error, ChannelProfile profile) {
     if (!impl_->context || indices.empty() || !impl_->devices.empty()) { error = "必须先扫描，且不能重复启动"; return false; }
     for (int index : indices) {
         if (index < 0 || index >= impl_->count || std::count(indices.begin(), indices.end(), index) != 1) { error = "无效或重复设备索引"; return false; }
@@ -83,7 +83,14 @@ bool DmCanReceiver::start(const std::vector<int>& indices, std::string& error) {
         if (!dmcan_device_get_channel_baudrate(device, 0, &info)) { error = "设备 " + std::to_string(index) + " 无法读取波特率，未启用通道"; close(); return false; }
         std::ostringstream out;
         out << "设备 " << index << " CANFD=" << info.canfd << " 仲裁=" << info.can_baudrate << " 数据=" << info.canfd_baudrate << " 采样点=" << info.can_sp << '/' << info.canfd_sp;
-        if (!info.canfd || info.can_baudrate != 1000000 || info.canfd_baudrate != 4000000) { error = out.str() + "；不是1M/4M，未修改配置"; close(); return false; }
+        const bool compatible_mode = info.canfd ? info.canfd_baudrate == 4000000
+                                                : profile == ChannelProfile::DjiClassicCompatible;
+        if (info.can_baudrate != 1000000 || !compatible_mode) {
+            error = out.str() + (profile == ChannelProfile::DjiClassicCompatible
+                ? "；需要经典 CAN 1M 或 CAN FD 1M/4M" : "；需要 CAN FD 1M/4M");
+            close();
+            return false;
+        }
         if (!dmcan_device_enable_channel(device, 0)) { error = out.str() + "；通道启用失败"; close(); return false; }
         DmCanDeviceInfo confirmed{};
         confirmed.index = index; confirmed.arbitration_bps = info.can_baudrate; confirmed.data_bps = info.canfd_baudrate;

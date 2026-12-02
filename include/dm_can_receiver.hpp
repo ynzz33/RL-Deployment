@@ -21,6 +21,7 @@ struct DmCanStats { uint64_t callbacks = 0, errors = 0, queue_drops = 0, invalid
 struct DmCanDeviceInfo { int index = 0; uint32_t arbitration_bps = 0, data_bps = 0; float arbitration_sample = 0, data_sample = 0; };
 class DmCanReceiver {
 public:
+    enum class ChannelProfile { Fd1M4M, DjiClassicCompatible };
     DmCanReceiver();
     ~DmCanReceiver();
     DmCanReceiver(const DmCanReceiver&) = delete;
@@ -28,8 +29,9 @@ public:
     // 扫描单路设备，不启用CAN通道；SDK列表打印设备身份。
     int discover(std::string& error);
     void show_devices() const;
-    // 仅当设备现有配置为 1M/4M CAN FD 时启用接收；不写配置。
-    bool start(const std::vector<int>& indices, std::string& error);
+    // 默认要求 1M/4M CAN FD；DJI 观察也允许 1M 经典 CAN。仅读取配置。
+    bool start(const std::vector<int>& indices, std::string& error,
+               ChannelProfile profile = ChannelProfile::Fd1M4M);
     std::vector<DmCanDeviceInfo> device_info() const;
     std::vector<DmCanFrame> take_frames();
     DmCanStats stats() const;

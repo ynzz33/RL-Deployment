@@ -60,5 +60,19 @@ try {
     $rows=@(Import-Csv receive.csv)
     Require ($rows.Count -gt 0 -and @($rows | Where-Object kind -ne R).Count -eq 0) '反馈工具日志异常'
     Write-Output 'PASS receive-only'
+    $env:DJI_MOCK_CLASSIC='1'
+    try {
+        & .\dji_logger_mock.exe 0 0 classic.csv 300 > classic.console.txt 2>&1
+        Require ($LASTEXITCODE -eq 0) '经典 CAN 1M 接收失败'
+        $rows=@(Import-Csv classic.csv)
+        Require ($rows.Count -gt 0 -and @($rows | Where-Object { $_.kind -ne 'R' -or $_.can_id -ne '513' -or $_.rpm -ne '-100' }).Count -eq 0) '经典 CAN 反馈内容错误'
+        Write-Output 'PASS receive-classic-1m'
+        $env:DJI_MOCK_RATE_FAIL='1'
+        try {
+            & .\dji_logger_mock.exe 0 0 classic-500k.csv 300 > classic-500k.console.txt 2>&1
+            Require ($LASTEXITCODE -eq 1 -and @(Import-Csv classic-500k.csv).Count -eq 0) '未拒绝经典 CAN 500k 配置'
+            Write-Output 'PASS reject-classic-500k'
+        } finally { Remove-Item Env:DJI_MOCK_RATE_FAIL }
+    } finally { Remove-Item Env:DJI_MOCK_CLASSIC }
     Write-Output "模拟测试完成，日志目录：$OutputRoot"
 } finally { Pop-Location }

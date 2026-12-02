@@ -24,7 +24,10 @@ void dmcan_show_all_devices(dmcan_context*) { std::cout<<"MOCK SDK, no hardware\
 bool dmcan_device_get(dmcan_context*,dmcan_device_handle** d,int i) { *d=&device; return i==0; }
 bool dmcan_device_open(dmcan_device_handle*) { return !env("DJI_MOCK_OPEN_FAIL"); }
 bool dmcan_device_get_channel_baudrate(dmcan_device_handle*,uint8_t,dmcan_channel_can_info_t* cfg) {
-    cfg->canfd=true; cfg->can_baudrate=env("DJI_MOCK_RATE_FAIL")?500000:1000000; cfg->canfd_baudrate=4000000; return true;
+    cfg->canfd = !env("DJI_MOCK_CLASSIC");
+    cfg->can_baudrate = env("DJI_MOCK_RATE_FAIL") ? 500000 : 1000000;
+    cfg->canfd_baudrate = cfg->canfd ? 4000000 : 0;
+    return true;
 }
 void dmcan_device_hook_recv_callback(dmcan_device_handle*,dev_recv_callback cb) { receive=cb; }
 void dmcan_device_hook_err_callback(dmcan_device_handle*,dev_err_callback cb) { error=cb; }
