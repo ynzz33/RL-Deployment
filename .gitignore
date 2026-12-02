@@ -1,0 +1,16 @@
+# Local builds and generated artifacts
+build*/
+/out/
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+
+# Local device recordings and editor state
+/data/
+/logs/
+/.vscode/
+__pycache__/
+*.pyc
