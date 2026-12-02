@@ -1,0 +1,129 @@
+#include "control_loop.hpp"
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+#include <system_error>
+#include <thread>
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
+#endif
+
+namespace direct::control {
+namespace {
+using Clock = std::chrono::steady_clock;
+int64_t ns(Clock::time_point time) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+}
+class SchedulingScope {
+public:
+    explicit SchedulingScope(LoopScheduling config) {
+        if (config.cpu < -1 || config.fifo_priority < 0 || config.fifo_priority > 99)
+            throw std::invalid_argument("Invalid CPU or FIFO priority");
+#ifdef __linux__
+        if (config.cpu >= 0) {
+            if (config.cpu >= CPU_SETSIZE) throw std::invalid_argument("CPU index exceeds affinity set");
+            int error = pthread_getaffinity_np(pthread_self(), sizeof(old_affinity_), &old_affinity_);
+            if (error) throw std::system_error(error, std::generic_category(), "read thread affinity");
+            if (!CPU_ISSET(config.cpu, &old_affinity_)) throw std::invalid_argument("CPU is outside the allowed affinity");
+            cpu_set_t target;
+            CPU_ZERO(&target); CPU_SET(config.cpu, &target);
+            error = pthread_setaffinity_np(pthread_self(), sizeof(target), &target);
+            if (error) throw std::system_error(error, std::generic_category(), "set thread affinity");
+            affinity_changed_ = true;
+        }
+        if (config.fifo_priority > 0) {
+            int error = pthread_getschedparam(pthread_self(), &old_policy_, &old_priority_);
+            if (!error) {
+                sched_param priority{};
+                priority.sched_priority = config.fifo_priority;
+                error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority);
+            }
+            if (error) {
+                if (affinity_changed_) pthread_setaffinity_np(pthread_self(), sizeof(old_affinity_), &old_affinity_);
+                throw std::system_error(error, std::generic_category(), "set FIFO priority");
+            }
+            priority_changed_ = true;
+        }
+#else
+        if (config.cpu >= 0 || config.fifo_priority > 0) throw std::runtime_error("Affinity/FIFO setup requires Linux");
+#endif
+    }
+    ~SchedulingScope() {
+#ifdef __linux__
+        if (priority_changed_) pthread_setschedparam(pthread_self(), old_policy_, &old_priority_);
+        if (affinity_changed_) pthread_setaffinity_np(pthread_self(), sizeof(old_affinity_), &old_affinity_);
+#endif
+    }
+private:
+#ifdef __linux__
+    cpu_set_t old_affinity_{};
+    sched_param old_priority_{};
+    int old_policy_ = 0;
+    bool affinity_changed_ = false, priority_changed_ = false;
+#endif
+};
+}
+LoopStats ControlLoop::run(FeedbackProvider& source, MotorSender& sender, std::atomic<bool>& stop,
+                           PolicyWorker* policy, const RecordSink& record, LoopScheduling scheduling) {
+    SchedulingScope scope(scheduling);
+    core_.reset();
+    LoopStats stats{};
+    bool attempted_output = false;
+    auto next = Clock::now();
+    constexpr auto period = std::chrono::microseconds(1000);
+    const auto withdraw = [&] {
+        core_.notify_stop();
+        if (attempted_output) {
+            TickResult zero{};
+            zero.now_ns = ns(Clock::now());
+            zero.dispatch = true;
+            zero.disable_requested = true;
+            zero.status = core_.fault_reason();
+            zero.fault_latched = true;
+            const auto output = motors_.apply(zero, sender);
+            stats.exit_zero_attempts = output.zero_attempts;
+            stats.exit_zero_accepted = output.zero_accepted;
+            stats.exit_disable_attempts = output.disable_attempts;
+            stats.exit_disable_accepted = output.disable_accepted;
+            if (record) {
+                try { record({{}, zero, output}); } catch (...) { ++stats.record_errors; }
+            }
+        }
+        core_.reset(); // Invalidates any in-flight policy result.
+    };
+    try {
+        while (!stop.load(std::memory_order_relaxed)) {
+            const auto start = Clock::now();
+            ControlInput input{};
+            if (!source.read(ns(start), input)) break;
+            if (stop.load(std::memory_order_acquire)) break;
+            input.feedback.now_ns = ns(Clock::now());
+            if (policy) {
+                if (auto result = policy->take_result()) core_.accept_policy(*result, input.feedback.now_ns);
+            }
+            const auto result = core_.tick(input.feedback, input.request);
+            if (stop.load(std::memory_order_acquire)) break;
+            attempted_output |= result.dispatch;
+            const auto output = motors_.apply(result, sender, &stop);
+            if (output.fault_latched) core_.notify_transport_fault();
+            if (output.interrupted) core_.notify_stop();
+            if (result.policy_requested && policy && !stop.load(std::memory_order_acquire)) policy->submit(result.policy);
+            if (record) record({input.feedback, result, output}); // Sink must enqueue only.
+            ++stats.iterations;
+            next += period;
+            const auto finish = Clock::now();
+            if (finish > next) {
+                ++stats.late_cycles;
+                stats.maximum_lateness_ns = std::max(stats.maximum_lateness_ns, ns(finish) - ns(next));
+                const auto missed = (finish - next) / period + 1;
+                stats.missed_slots += static_cast<uint64_t>(missed);
+                next += period * missed; // Skip missed deadlines; no burst of catch-up commands.
+            }
+            std::this_thread::sleep_until(next);
+        }
+    } catch (...) { withdraw(); throw; }
+    withdraw();
+    return stats;
+}
+}

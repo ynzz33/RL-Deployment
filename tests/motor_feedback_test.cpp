@@ -38,7 +38,7 @@ int main() {
     f=hip(0x11,1010000000,0,8); require(decoder.feed(f), "DM fault sample");
     require(decoder.hips()[0].enabled(1109999999) && !decoder.hips()[0].fault_confirmed(1109999999), "pending fault behavior");
     require(decoder.hips()[0].fault_confirmed(1110000000) && !decoder.hips()[0].enabled(1110000000), "100ms fault boundary");
-    require(!decoder.hips()[0].online(1110000001), "100ms online boundary");
+    require(decoder.hips()[0].online(1210000000) && !decoder.hips()[0].online(1210000001), "200ms online boundary");
     f=hip(0x11,1120000000,0,1); require(decoder.feed(f) && !decoder.hips()[0].fault_confirmed(1120000000), "fault reset");
     decoder.reset();
     require(decoder.feed(hip(0x11,2000000000,65534,1)) && decoder.feed(hip(0x11,2001000000,2,1)), "DM wrap samples");

@@ -2,6 +2,8 @@
 
 先读 [README](README.md) 和 [CMake 构建入口](CMakeLists.txt)，再按任务读取对应的头文件、实现或测试。
 
+整体架构与后续实施统一按 [Jetson 直连整体架构与实施计划](Jetson直连整体架构与实施计划.md) 推进，其中的待确认参数在对应阶段明确。
+
 本分支属于同一个 `RL-Deployment` 部署仓库，采用独立历史，只保留 Jetson 直连内容。不要重新引入 H7 固件工程、CubeMX/Keil 配置或旧的 H7 影子对照依赖。
 
 设备参数快照在 `src/motor_profile.cpp`；移动目录不构成调整零点、极性、量程或设备映射的授权。达妙 SDK 为外部依赖，配置通过 `DM_SDK_ROOT` 提供。

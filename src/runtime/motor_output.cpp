@@ -1,0 +1,108 @@
+#include "motor_output.hpp"
+#include "control/math.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace direct::control {
+namespace {
+constexpr auto hip_ids = ChassisCalibration::hip_control_id;
+constexpr std::array<unsigned, 2> wheel_slots{1, 0}; // L=0x202, R=0x201.
+constexpr float hip_limit = ChassisCalibration::hip_torque_max;
+uint16_t torque_code(float value) {
+    const float bounded = clip(value, hip_limit);
+    return static_cast<uint16_t>((bounded + hip_limit) / (2.0f * hip_limit) * 4095.0f);
+}
+bool finite_command(const TorqueCommand& torque) {
+    return finite(torque.hips) && finite(torque.wheels);
+}
+}
+std::array<MotorFrame, 5> MotorOutput::encode(const TorqueCommand& adopted, const ChassisConfig& config) {
+    TorqueCommand value{};
+    if (adopted.valid && finite_command(adopted)) value = adopted;
+    std::array<MotorFrame, 5> frames{};
+    for (unsigned i = 0; i < 4; ++i) {
+        auto& frame = frames[i];
+        frame.bus = BusRole::Hips;
+        frame.id = hip_ids[i];
+        const auto code = torque_code(value.hips[i] * float(config.hip_output_sign[i]));
+        // Preserve the old torque-only MIT packing: p=4095, v=4095, kp=kd=0.
+        frame.data = {0x0f, 0xff, 0xff, 0xf0, 0, 0, uint8_t(code >> 8), uint8_t(code)};
+    }
+    auto& wheels = frames[4];
+    wheels.bus = BusRole::Wheels;
+    wheels.id = 0x200;
+    const float per_raw = (0.30f * 20.0f) / 16384.0f * (config.wheel_reduction / 19.2f);
+    for (unsigned i = 0; i < 2; ++i) {
+        const float torque = clip(value.wheels[i], config.wheel_torque_limit);
+        const float signed_torque = torque * float(config.wheel_output_sign[i]);
+        const int raw = static_cast<int>(clip(signed_torque / per_raw, 16384.0f));
+        const auto code = static_cast<uint16_t>(static_cast<int16_t>(raw));
+        wheels.data[wheel_slots[i] * 2] = uint8_t(code >> 8);
+        wheels.data[wheel_slots[i] * 2 + 1] = uint8_t(code);
+    }
+    return frames;
+}
+OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, const std::atomic<bool>* stop) {
+    OutputRecord record{};
+    record.now_ns = tick.now_ns;
+    record.requested = tick.candidate;
+    const auto stopped = [&] { return stop && stop->load(std::memory_order_acquire); };
+    const auto state_command = [](unsigned hip, uint8_t code) {
+        MotorFrame frame{};
+        frame.id = hip_ids[hip];
+        frame.data.fill(0xff);
+        frame.data[7] = code;
+        return frame;
+    };
+    const auto withdraw = [&] {
+        record.withdrawn = true;
+        const auto zero = encode({}, config_);
+        for (const auto& frame : zero) {
+            ++record.zero_attempts;
+            if (sender.send(frame)) ++record.zero_accepted;
+            else fault_ = true;
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            ++record.disable_attempts;
+            if (sender.send(state_command(i, 0xfd))) ++record.disable_accepted;
+            else fault_ = true;
+        }
+    };
+    record.interrupted = stopped();
+    record.dispatched = tick.dispatch || tick.enable_requested || tick.disable_requested || record.interrupted;
+    if (!record.dispatched) { record.fault_latched = fault_; return record; }
+    if (fault_ || record.interrupted || tick.disable_requested) {
+        withdraw();
+        record.fault_latched = fault_;
+        return record;
+    }
+    if (tick.enable_requested) {
+        for (unsigned i = 0; i < 4; ++i) {
+            if (stopped()) { record.interrupted = true; break; }
+            ++record.enable_attempts;
+            if (sender.send(state_command(i, 0xfc))) ++record.enable_accepted;
+            else { fault_ = true; break; }
+        }
+        if (fault_ || record.interrupted) withdraw();
+        record.fault_latched = fault_;
+        return record;
+    }
+    if (tick.permit && tick.candidate.valid && finite_command(tick.candidate) && !fault_ && !record.interrupted) {
+        record.applied = tick.candidate;
+        for (float& v : record.applied.hips) v = clip(v, hip_limit);
+        for (float& v : record.applied.wheels) v = clip(v, config_.wheel_torque_limit);
+    }
+    record.frames = encode(record.applied, config_);
+    for (unsigned i = 0; i < record.frames.size(); ++i) {
+        if (stopped()) { record.interrupted = true; break; }
+        record.attempted[i] = true;
+        record.accepted[i] = sender.send(record.frames[i]);
+        if (!record.accepted[i]) { fault_ = true; break; }
+    }
+    if (fault_ || record.interrupted) {
+        withdraw();
+    }
+    record.fault_latched = fault_;
+    return record;
+}
+}

@@ -45,6 +45,6 @@ private:
     std::array<HipFeedback, 4> hips_{};
     std::array<WheelFeedback, 2> wheels_{};
 };
-// 仅在编译时链接 H7 machine_config.c；读取现有配置，不维护第二套标定值。
+// 本工程内的旧车标定快照，位于 src/motor_profile.cpp；不链接 H7 工程。
 MotorProfile old_car_h7_profile();
 }

@@ -1,0 +1,64 @@
+#pragma once
+#include "hi229.hpp"
+#include "motor_feedback.hpp"
+#include "robot/config/chassis_config.hpp"
+#include <array>
+#include <cstdint>
+
+namespace direct::control {
+enum class Mode { Idle, Lqr, Rl };
+// Robot joint coordinates: hips LF/LB/RF/RB, then wheels L/R.
+struct FeedbackFrame {
+    int64_t now_ns = 0;
+    std::array<float, 4> hip_position{}, hip_velocity{}, hip_torque{};
+    std::array<float, 2> wheel_velocity{};
+    std::array<int64_t, 6> motor_received_ns{-1, -1, -1, -1, -1, -1};
+    ImuSample imu{};
+    int64_t imu_received_ns = -1;
+    int64_t remote_received_ns = -1;
+    bool remote_valid = false;
+    bool hip_fault_confirmed = false;
+    bool motors_valid = false, hips_enabled = false, imu_valid = false;
+};
+struct ControlRequest {
+    Mode mode = Mode::Idle;
+    float velocity = 0, yaw_rate = 0;
+    float leg_length = ChassisConfig{}.initial_leg_length;
+    bool operator_enabled = false, output_permitted = false, normal_balance = false;
+    bool spin = false;
+};
+struct TorqueCommand {
+    std::array<float, 4> hips{};
+    std::array<float, 2> wheels{};
+    bool valid = false;
+};
+struct PolicyInput {
+    std::array<float, observation_size> observation{};
+    std::array<float, history_size> history{};
+    uint64_t generation = 0, sequence = 0;
+    int64_t requested_ns = 0;
+};
+struct PolicyResult {
+    PolicyInput input{};
+    std::array<float, action_size> action{};
+    bool valid = false;
+};
+enum class Status { Idle, Running, InvalidFeedback, InvalidRequest, WaitingPolicy,
+    CalculationFailed, PostureRequired, TimeDiscontinuity, RlFailed,
+    ImuTimeout, RemoteTimeout, DmTimeout, DjiTimeout, WaitingEnable,
+    EnableLost, MotorFault, Stopped, TransportFault,
+    PolicyTimeout, PermissionRevoked };
+struct TickResult {
+    int64_t now_ns = 0;
+    uint64_t tick = 0, generation = 0;
+    Mode mode = Mode::Idle;
+    Status status = Status::Idle;
+    TorqueCommand candidate{};
+    bool dispatch = false, permit = false, policy_requested = false;
+    bool enable_requested = false, disable_requested = false, fault_latched = false;
+    PolicyInput policy{};
+};
+FeedbackFrame decoded_feedback(int64_t now, const std::array<HipFeedback, 4>& hips,
+    const std::array<WheelFeedback, 2>& wheels, const ImuSample& imu, int64_t imu_time, bool imu_online,
+    int64_t remote_time = -1, bool remote_online = false);
+}

@@ -1,15 +1,16 @@
 #include "motor_feedback.hpp"
+#include "robot_calibration.hpp"
 #include <cmath>
 #include <limits>
 
 namespace direct {
 namespace {
-constexpr int64_t kOfflineNs = 100000000;
+constexpr int64_t kOfflineNs = 200000000;
 constexpr int64_t kFaultConfirmNs = 100000000;
 // 报文表对应 H7 的 dm.c / dji.c；H7 修改 ID 时必须同步核对。
-constexpr uint32_t kHipFeedbackIds[] = {0x11, 0x13, 0x12, 0x14};
-constexpr uint32_t kHipControlIds[] = {0x01, 0x03, 0x02, 0x04};
-constexpr uint32_t kWheelFeedbackIds[] = {0x202, 0x201};
+constexpr auto kHipFeedbackIds = ChassisCalibration::hip_feedback_id;
+constexpr auto kHipControlIds = ChassisCalibration::hip_control_id;
+constexpr auto kWheelFeedbackIds = ChassisCalibration::wheel_feedback_id;
 uint16_t be16(const uint8_t* p) { return uint16_t(uint16_t(p[0]) << 8 | p[1]); }
 int16_t signed16(uint16_t value) {
     return static_cast<int16_t>(value < 0x8000u ? int32_t(value) : int32_t(value) - 65536);
