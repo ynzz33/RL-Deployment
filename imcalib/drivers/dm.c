@@ -34,6 +34,14 @@ const dm_motor_config_t dm_motor_config[DM_MOTOR_NUM] = {
 
 /* 反馈值 */
 dm_motor_feedback_t dm_motor_feedback[DM_MOTOR_NUM];
+static dm_torque_trace_t torque_trace[DM_MOTOR_NUM];
+static uint8_t torque_trace_enabled;
+void Dm_Torque_Trace_Enable(uint8_t enabled) { torque_trace_enabled=enabled; }
+void Dm_Torque_Trace_Read(dm_torque_trace_t out[DM_MOTOR_NUM])
+{
+    uint32_t mask=__get_PRIMASK(); __disable_irq();
+    memcpy(out,torque_trace,sizeof(torque_trace)); __set_PRIMASK(mask);
+}
 /* 驱动错误码8~E连续100ms才确认；正常帧打断计时，不累计零散故障。 */
 #define DM_FAULT_CONFIRM_MS 100u
 static uint32_t fault_start_tick[DM_MOTOR_NUM];
@@ -311,7 +319,17 @@ HAL_StatusTypeDef Dm_Mit_Control(uint8_t index, uint16_t angle_raw,
     data[6] = (uint8_t)((kd_raw << 4) | (trq_raw >> 8));
     data[7] = (uint8_t)trq_raw;
 
-    return Can_Bus_Transmit(Can_Bus_Handle(machine->hip.dm_bus[index]), config->control_id, data, sizeof(data));
+    if(!torque_trace_enabled)
+        return Can_Bus_Transmit(Can_Bus_Handle(machine->hip.dm_bus[index]), config->control_id, data, sizeof(data));
+    {
+        const uint64_t begin=Mono_Ns_Get();
+        const HAL_StatusTypeDef status=Can_Bus_Transmit(Can_Bus_Handle(machine->hip.dm_bus[index]), config->control_id, data, sizeof(data));
+        const uint64_t end=Mono_Ns_Get();
+        uint32_t mask=__get_PRIMASK(); __disable_irq();
+        torque_trace[index].begin_ns=begin; torque_trace[index].end_ns=end;
+        torque_trace[index].status=(uint8_t)status; __set_PRIMASK(mask);
+        return status;
+    }
 }
 
 /* 发命令 */

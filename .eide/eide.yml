@@ -118,7 +118,6 @@ virtualFolder:
       files:
         - path: imcalib/Algorithm/detection/stair_detection.c
         - path: imcalib/Algorithm/process/stair_process.c
-        - path: imcalib/Algorithm/process/joint_sysid.c
         - path: imcalib/Algorithm/lqr/motion_guard.c
         - path: imcalib/task/control/control_detection.c
         - path: imcalib/Algorithm/process/air_process.c

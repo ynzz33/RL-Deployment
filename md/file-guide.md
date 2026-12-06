@@ -17,7 +17,7 @@ RL策略由Jetson推理，H7负责反馈/观测、动作校验、板端执行和
 
 Jetson工具在tools/jetson，部署入口在RL_Jetson_Nona；不要默认读模型日志或整套部署文档。JRL2实控日志与旧H7LAT/H7OUT专用采集不能混用。
 
-VOFA入口[vofa_debug.c](../imcalib/task/service/vofa_debug.c)，布局版本/通道以当前启用赋值为准，旧文档曾记录5013。排查先核零基索引、单位和实际烧录版本；不把此车数据按新车6117解读。SYSID在[对应模块](../imcalib/task/control/system_identification/joint_sysid.c)，旧车与新车不是同一测试实现。
+VOFA入口[vofa_debug.c](../imcalib/task/service/vofa_debug.c)，布局版本/通道以当前启用赋值为准，旧文档曾记录5013。排查先核零基索引、单位和实际烧录版本；不把此车数据按新车6117解读。旧摆速SYSID模块已删除，当前辨识为[PACE2悬空位置扫频](../imcalib/task/control/system_identification/pace2_suspended.c)，入口左中右上，规则见[PACE2接入说明](../../交接以及jetson/旧车PACE2辨识接入.md)。
 
 ## 构建与验证边界
 
@@ -31,7 +31,7 @@ EIDE入口[.eide/eide.yml](../.eide/eide.yml)，Keil入口[uvprojx](../MDK-ARM/C
 
 ## 两车通信与范围约定
 
-DM/DJI及CAN RX/TX离线看门狗统一100ms；CAN恢复实现两车一致。SYSID发送失败仅诊断；所有策略的CAN恢复态均不因健康告警直接撤力，髋/轮电机总线确认DEAD保留CAN故障；反馈间隙5~100ms保持最近有效请求。最大目标腿长0.33m，实际腿长超范围不单独撤力。USB临时枚举/发送计数已移除。
+旧车DM反馈离线门槛为200ms，DJI及CAN RX/TX看门狗仍为100ms；CAN恢复实现两车一致。全策略CAN恢复态均不因健康告警直接撤力，髋/轮电机总线确认DEAD保留CAN故障，共用判定位于control_fault.c。PACE2沿用200ms反馈过期口径，逐拍记录实际反馈龄；发送失败锁止并保留失败段。最大目标腿长0.33m仅为控制命令范围；几何解算、PACE2和导出不设置该实测腿长上限门控。可解且其他独立保护成立时，不因实际腿长大于0.33m否定几何或撤力；不使用未经实机确认的训练XML膝角范围作为PACE2启动或撤力门控，保留数学有效性、0.14m下界及其他独立保护。USB临时枚举/发送计数已移除。
 
 DM驱动状态码8~E须连续100ms才确认为故障，正常帧立即清计时；待确认期间只沿用此前已确认使能，未使能电机不冒充使能。下档/离线条件不延长。新机日志valid_mask的bit8~23保留LF/LR/RF/RR各4位原始状态码，不改变低位有效/稳定标志。
 

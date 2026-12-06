@@ -30,6 +30,7 @@ static void Motor_State_Update(motor_state_t *next)
         next->dm.trq_nm[i] = feedback->trq_nm;
         next->dm.parsed_rx_ns[i] = feedback->parsed_rx_ns;
         next->dm.online[i] = (uint8_t)Dm_Is_Online(i);
+        next->dm.error[i] = feedback->err_raw;
         next->valid &= (uint8_t)(next->dm.online[i] && !Dm_Has_Fault(i));
     }
     for (uint8_t i = 0u; i < DJI_MOTOR_NUM; i++)

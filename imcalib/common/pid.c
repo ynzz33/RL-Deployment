@@ -32,6 +32,16 @@ void abs_limit(float *value, float abs_max)
     if (*value < -abs_max) *value = -abs_max;
 }
 
+void PID_PD_Velocity_Update(robot_pid_t *pd, float measured, float target, float velocity)
+{
+    pd->err[NOW] = target - measured;
+    pd->vel_err = -velocity;
+    pd->pout = pd->p * pd->err[NOW];
+    pd->dout = pd->d * pd->vel_err;
+    pd->position_mode_output = pd->pout + pd->dout;
+    abs_limit(&pd->position_mode_output, pd->MaxOutput);
+}
+
 /* 软化死区 */
 float Deadband_Soften(float err, float deadband)
 {

@@ -1485,9 +1485,19 @@
               <FilePath>../imcalib/Algorithm/process/stair_process.c</FilePath>
             </File>
             <File>
-              <FileName>joint_sysid.c</FileName>
+              <FileName>control_fault.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../imcalib/task/control/system_identification/joint_sysid.c</FilePath>
+              <FilePath>../imcalib/task/control/control_fault.c</FilePath>
+            </File>
+            <File>
+              <FileName>pace2_suspended.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../imcalib/task/control/system_identification/pace2_suspended.c</FilePath>
+            </File>
+            <File>
+              <FileName>pace2_process.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../imcalib/Algorithm/process/pace2_process.c</FilePath>
             </File>
             <File>
               <FileName>air_process.c</FileName>

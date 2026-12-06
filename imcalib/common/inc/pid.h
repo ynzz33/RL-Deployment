@@ -45,6 +45,8 @@ void PID_struct_init(robot_pid_t *pid, uint8_t mode, float maxout,
                      float intergral_limit, float kp, float ki, float kd);
 float pid_calc(robot_pid_t *pid, float measured, float target, float delta_time);
 void PID_History_Set(robot_pid_t *pid, float error);
+/* P用位置误差，D用实测速度；原腿长PD共用实现，不积分、不差分目标。 */
+void PID_PD_Velocity_Update(robot_pid_t *pd, float measured, float target, float velocity);
 float Deadband_Soften(float err, float deadband);
 void abs_limit(float *value, float abs_max);
 

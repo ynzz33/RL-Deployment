@@ -9,7 +9,7 @@ public:
     Phase phase = Walk;
 private:
     bool at_top_ = true;
-    uint64_t begin_ = 0, landed_ = 0, last_ = 0, off_ = 0, on_ = 0;
+    uint64_t begin_ = 0, landed_ = 0, last_ = 0, off_ = 0;
     uint32_t reset_ = 0;
     bool seeded_ = false;
     std::array<float,125> history_{};
@@ -20,31 +20,30 @@ public:
         const bool unloaded = force < 35.0f, loaded = force > 35.0f;
         if (!seeded_ || reset != reset_ || now <= last_ || now-last_ > 100000u) {
             phase = selected ? Armed : Walk;
-            at_top_ = top; seeded_ = false; begin_ = landed_ = off_ = on_ = 0;
+            at_top_ = top; seeded_ = false; begin_ = landed_ = off_ = 0;
         }
         reset_ = reset; last_ = now;
         if (!selected) {
-            phase = Walk; at_top_ = top; off_ = on_ = 0;
+            phase = Walk; at_top_ = top; off_ = 0;
             return false;
         }
         if (phase == Walk) phase = Armed;
         if (phase == Armed && top && !at_top_ && valid && loaded) {
-            phase = Takeoff; begin_ = now; off_ = on_ = 0;
+            phase = Takeoff; begin_ = now; off_ = 0;
         }
         at_top_ = top;
         // 支持力估计由H7发布；跳跃计时独立于传统AIR的200ms离地判据。
         if (phase == Takeoff) {
             if (valid && unloaded) {
                 if (!off_) off_ = now;
-                if (now-off_ >= 30000u) { phase = Flight; on_ = 0; }
+                if (now-off_ >= 30000u) phase = Flight;
             } else off_ = 0;
         } else if (phase == Flight) {
-            if (valid && loaded) {
-                if (!on_) on_ = now;
-                if (now-on_ >= 50000u) { phase = Landing; landed_ = now; }
-            } else on_ = 0;
+            // 首个有效支持力>35N的策略拍即锁定落地，缓冲只计时一次。
+            if (valid && loaded) { phase = Landing; landed_ = now; }
         } else if (phase == Landing) {
-            if (!valid || !loaded) { phase = Flight; on_ = landed_ = 0; }
+            // 落地后的低支持力不撤销确认；失效反馈仍按原故障语义处理。
+            if (!valid) phase = Fault;
             else if (now-landed_ >= 80000u) phase = Armed;
         }
         // 训练配置max_jump_ticks=140，每策略拍10ms；超时不冒充落地。

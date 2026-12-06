@@ -60,6 +60,10 @@ typedef struct {
 
 extern const dm_motor_config_t dm_motor_config[DM_MOTOR_NUM];
 extern dm_motor_feedback_t dm_motor_feedback[DM_MOTOR_NUM];
+typedef struct { uint64_t begin_ns, end_ns; uint8_t status; } dm_torque_trace_t;
+/* 最近一次MIT力矩调用起止及HAL提交结果，不是电机执行/总线完成回执。 */
+void Dm_Torque_Trace_Read(dm_torque_trace_t out[DM_MOTOR_NUM]);
+void Dm_Torque_Trace_Enable(uint8_t enabled);
 
 void Dm_Init(void);
 void Dm_Parse(void);

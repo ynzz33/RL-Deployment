@@ -54,17 +54,6 @@ void Leg_Balance_Reset(leg_balance_t *lb)
     Roll_Height_Reset(&lb->roll_height);
 }
 
-/* P响应位置误差，D直接使用实际速度；不积分、不差分给定或误差。 */
-static void Leg_PD_Update(robot_pid_t *pd, float measured, float target, float velocity)
-{
-    pd->err[NOW] = target - measured;
-    pd->vel_err = -velocity;
-    pd->pout = pd->p * pd->err[NOW];
-    pd->dout = pd->d * pd->vel_err;
-    pd->position_mode_output = pd->pout + pd->dout;
-    abs_limit(&pd->position_mode_output, pd->MaxOutput);
-}
-
 /*
  * 先把本腿F/Tp用雅可比映射成两髋基础力矩，再统一组合弹簧/重力并限幅。
  * 补偿前F/Tp记录在lb，输出电机力矩已包含补偿；两种量不能直接混作同一受力值。
@@ -219,9 +208,9 @@ uint8_t Leg_Balance_Compute(leg_balance_t *lb, const lqr_state_t *st,
         else
         {
             Roll_Height_Reset(&lb->roll_height);
-            Leg_PD_Update(&lb->leg_len[0], length[0], target[0], leg_l->output.d_virtual_leg_length);
-            Leg_PD_Update(&lb->leg_len[1], length[1], target[1], leg_r->output.d_virtual_leg_length);
-            Leg_PD_Update(&lb->roll, st->roll, 0.0f, st->roll_rate);
+            PID_PD_Velocity_Update(&lb->leg_len[0], length[0], target[0], leg_l->output.d_virtual_leg_length);
+            PID_PD_Velocity_Update(&lb->leg_len[1], length[1], target[1], leg_r->output.d_virtual_leg_length);
+            PID_PD_Velocity_Update(&lb->roll, st->roll, 0.0f, st->roll_rate);
             F[0] = lb->leg_len[0].position_mode_output + lb->roll.position_mode_output + machine->lqr.roll_height.support_force[0] - lb->turn_ff;
             F[1] = lb->leg_len[1].position_mode_output - lb->roll.position_mode_output + machine->lqr.roll_height.support_force[1] + lb->turn_ff;
         }

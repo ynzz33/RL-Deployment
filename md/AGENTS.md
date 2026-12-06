@@ -1,6 +1,6 @@
 # 轮腿工程公共规则
 
-先读[共享流程](AI任务工作流程.md)，再读当前工程总览。当前工程为H7_RL时读[file-guide](file-guide.md)；新车读[新车总览](../../H7_NewCar_SysID/md/file-guide.md)。不要默认读取另一车或全部历史。
+先读[共享流程](../../AI任务工作流程.md)，再读当前工程总览。当前工程为H7_RL时读[file-guide](file-guide.md)；新车读[新车总览](../../RL-Deployment-新车/md/file-guide.md)。不要默认读取另一车或全部历史。
 
 ## 固定四髋力矩红线（新旧车共同）
 

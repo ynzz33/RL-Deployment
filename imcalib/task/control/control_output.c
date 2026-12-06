@@ -4,7 +4,7 @@
  */
 #include "control_output.h"
 #include "control_torque_gate.h"
-#include "joint_sysid.h"
+#include "control_fault.h"
 #include "robot_state.h"
 #include "latency_state.h"
 #include "output_capture.h"
@@ -12,6 +12,7 @@
 #include "dm.h"
 #include "dji.h"
 #include "air_detection.h"
+#include "pace2_suspended.h"
 #include <math.h>
 #include <string.h>
 
@@ -29,7 +30,7 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
 
     applied = *torque;
     zero_output = Control_Torque_Gate(&applied, frame, strategy,
-                                      Joint_Sysid_Qualified_Fault(ctrl_fault, strategy),
+                                      Control_Qualified_Fault(ctrl_fault, strategy),
                                       torque_output_enabled,
                                       rl_control.recovery.phase == RL_RECOVERY_NORMAL);
     taskENTER_CRITICAL();
@@ -45,10 +46,7 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
     {
         output_debug_dm_sent = (uint8_t)(Dm_Send_Zero() == HAL_OK);
         output_debug_dji_sent = (uint8_t)(Dji_All_Stop() == HAL_OK);
-        if (strategy == CTRL_STRATEGY_JOINT_SYSID)
-        {
-            Joint_Sysid_Record(frame, torque, &applied);
-        }
+        if (Pace2_Record_Pending()) { Pace2_Record(frame, &applied); }
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     record.end_ns=Mono_Ns_Get();record.id=trace_dispatch_sequence;record.fault=ctrl_fault;record.strategy=(uint8_t)strategy;record.machine=MACHINE_ID_BIG_WHEELLEG;record.wheel_online=frame->trace_wheel_online;
     record.flags=(uint16_t)((zero_output?2u:0u)|(output_debug_dm_sent?4u:0u)|(output_debug_dji_sent?8u:0u)|(torque_output_enabled?16u:0u)|(frame->drive_permit?32u:0u));
@@ -60,10 +58,7 @@ void Control_Output_Apply(const control_frame_t *frame, ctrl_strategy_t strategy
     }
     output_debug_dm_sent = (uint8_t)(Dm_Send_Torque(applied.dm) == HAL_OK);
     output_debug_dji_sent = (uint8_t)(Dji_Send_Wheel_Torque(applied.dji[DJI_MOTOR_WHEEL_LFT], applied.dji[DJI_MOTOR_WHEEL_RGT]) == HAL_OK);
-    if (strategy == CTRL_STRATEGY_JOINT_SYSID)
-    {
-        Joint_Sysid_Record(frame, torque, &applied);
-    }
+    if (Pace2_Record_Pending()) { Pace2_Record(frame, &applied); }
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     record.end_ns=Mono_Ns_Get();record.id=trace_dispatch_sequence;record.fault=ctrl_fault;record.strategy=(uint8_t)strategy;record.machine=MACHINE_ID_BIG_WHEELLEG;record.wheel_online=frame->trace_wheel_online;
     record.flags=(uint16_t)((zero_output?2u:0u)|(output_debug_dm_sent?4u:0u)|(output_debug_dji_sent?8u:0u)|(torque_output_enabled?16u:0u)|(frame->drive_permit?32u:0u));

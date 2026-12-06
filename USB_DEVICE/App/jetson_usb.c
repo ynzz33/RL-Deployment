@@ -9,7 +9,7 @@
 #include "control_condition.h"
 #include "air_detection.h"
 #include "robot_state.h"
-#include "joint_sysid.h"
+#include "control_fault.h"
 #include "mono_ns.h"
 #include "usbd_cdc_if.h"
 #include "dma_cache.h"
@@ -77,49 +77,40 @@ typedef struct {
 static telemetry_sample_t queue[QueueSize];
 static volatile uint32_t head, tail;
 static uint32_t sequence, drops;
+
+typedef struct { pace2_sample_t sample; uint32_t sequence, drops; } pace2_queued_t;
+static pace2_queued_t pace2_queue[QueueSize];
+static volatile uint32_t pace2_head, pace2_tail;
+static uint32_t pace2_sequence, pace2_drops;
+uint32_t Jetson_Usb_Pace2_Drops(void) { return pace2_drops; }
+void Jetson_Usb_Record_Pace2(const pace2_sample_t *sample)
+{
+    ++pace2_sequence;
+    if(pace2_head-pace2_tail==QueueSize) { ++pace2_drops; return; }
+    pace2_queued_t *slot=&pace2_queue[pace2_head%QueueSize];
+    slot->sample=*sample; slot->sequence=pace2_sequence; slot->drops=pace2_drops;
+    __DMB(); ++pace2_head;
+}
 typedef struct {
     uint64_t time_us;
     uint32_t trial, sequence;
     uint32_t status[6];
-    uint8_t type;
     float values[JRL_STAIR_FLOATS];
 } diagnostic_sample_t;
-static diagnostic_sample_t swing_queue[QueueSize];
-static volatile uint32_t swing_head, swing_tail;
-static uint32_t swing_sequence, swing_drops;
+static diagnostic_sample_t stair_queue[QueueSize];
+static volatile uint32_t stair_head, stair_tail;
 static uint32_t stair_sequence, stair_drops;
-
-void Jetson_Usb_Record_Swing(uint32_t trial, const uint32_t status[6], const float values[JRL_SWING_FLOATS])
-{
-    ++swing_sequence;
-    if (swing_head - swing_tail == QueueSize)
-    {
-        ++swing_drops;
-        return;
-    }
-    diagnostic_sample_t *sample = &swing_queue[swing_head % QueueSize];
-    sample->type = JRL_SWING_SAMPLE;
-    sample->trial = trial;
-    sample->sequence = swing_sequence;
-    sample->time_us = Mono_Ns_Get() / 1000u;
-    memcpy(sample->status, status, sizeof(sample->status));
-    sample->status[1] = swing_drops;
-    memcpy(sample->values, values, JRL_SWING_FLOATS * sizeof(float));
-    __DMB();
-    ++swing_head;
-}
 
 /* 台阶字段随现有USB遥测采样连续记录，台阶状态仅用于标注。 */
 static void Record_Stair(const control_frame_t *input, uint8_t dispatched)
 {
     ++stair_sequence;
-    if (swing_head - swing_tail == QueueSize)
+    if (stair_head - stair_tail == QueueSize)
     {
         ++stair_drops;
         return;
     }
-    diagnostic_sample_t *sample = &swing_queue[swing_head % QueueSize];
-    sample->type = JRL_STAIR_SAMPLE;
+    diagnostic_sample_t *sample = &stair_queue[stair_head % QueueSize];
     sample->time_us = Mono_Ns_Get() / 1000u;
     sample->trial = stair_process.sequence;
     sample->sequence = stair_sequence;
@@ -157,7 +148,7 @@ static void Record_Stair(const control_frame_t *input, uint8_t dispatched)
     *v++ = input->rc.yaw_rate_target;
     *v = input->rc.leg_length_target;
     __DMB();
-    ++swing_head;
+    ++stair_head;
 }
 static float action_obs[RL_OBS_SIZE];
 static uint32_t obs_sequence, obs_ms;
@@ -218,6 +209,7 @@ static uint8_t tx[BatchSize * (JRL_HEADER + JRL_TELEMETRY_BYTES + 4)
     + JRL_HEADER + JRL_EXTERNAL_RESTART_BYTES + 4
     + BatchSize * (JRL_HEADER + JRL_STAIR_SAMPLE_BYTES + 4)
     + BatchSize * (JRL_HEADER + JRL_PD_TRACE_BYTES + 4)
+    + BatchSize * (JRL_HEADER + PACE2_PAYLOAD_BYTES + 4)
     + sizeof(probe_reply)
     + RawBatchSize * (JRL_HEADER + JRL_RAW_EVENT_PREFIX + RawCanBytes + 4)
     + JRL_HEADER + JRL_SENSOR_SAMPLE_BYTES + 4
@@ -386,7 +378,7 @@ static uint8_t External_Accept(const jetson_request_t *sent, const uint8_t *payl
         (!accepted_input_us || accepted_reset != sent->reset_generation || sent->input_ready_us > accepted_input_us) &&
         rc_command.online && rc_command.mode.rc_enable && rc_command.mode.engage &&
         rc_command.mode.strategy == CTRL_STRATEGY_RL && rl_control.recovery.phase == RL_RECOVERY_NORMAL &&
-        Joint_Sysid_Qualified_Fault(ctrl_fault, CTRL_STRATEGY_RL) == FAULT_NONE && Jetson_Usb_External_Action_Allowed());
+        Control_Qualified_Fault(ctrl_fault, CTRL_STRATEGY_RL) == FAULT_NONE && Jetson_Usb_External_Action_Allowed());
     if (valid)
     {
         memcpy(action_state.a, action, sizeof(action));
@@ -715,6 +707,30 @@ static void Usb_Pump(void)
     if (outgoing_ready) { length += Encode_Input(tx + length, &outgoing); }
     memcpy(tx + length, pd_report, pd_report_length);
     length += pd_report_length;
+    const uint32_t pace2_available=pace2_head-pace2_tail;
+    __DMB();
+    const uint32_t pace2_count=pace2_available<BatchSize ? pace2_available:BatchSize;
+    for(uint32_t i=0u;i<pace2_count;i++) {
+        const pace2_queued_t *slot=&pace2_queue[(pace2_tail+i)%QueueSize];
+        const pace2_sample_t *s=&slot->sample;
+        uint8_t *frame=tx+length,*p=frame+JRL_HEADER;
+        jrl_header(frame,JRL_PACE2_SAMPLE,PACE2_PAYLOAD_BYTES,0u,s->trial,slot->sequence,s->control_ns/1000u);
+        const uint32_t words[8]={PACE2_LAYOUT_ID,s->segment,s->elapsed_us,s->flags,s->fault,s->reason,s->saturated,slot->drops};
+        for(unsigned j=0;j<8;j++) jrl_p32(p+4*j,words[j]);
+        p[32]=s->phase;p[33]=s->dataset;p[34]=s->band;p[35]=s->axis;
+        jrl_p32(p+36,s->dt_us);jrl_p64(p+40,s->control_ns);
+        for(unsigned j=0;j<4;j++) {
+            jrl_p64(p+48+8*j,s->rx_ns[j]);jrl_p64(p+80+8*j,s->tx_begin_ns[j]);jrl_p64(p+112+8*j,s->tx_end_ns[j]);
+            p[144+j]=s->tx_status[j];p[148+j]=s->error[j];p[312+j]=(uint8_t)s->sign[j];
+        }
+        uint8_t *v=p+152;
+        Encode_Floats(&v,s->target,4);Encode_Floats(&v,s->q,4);Encode_Floats(&v,s->dq,4);
+        Encode_Floats(&v,s->raw_nm,4);Encode_Floats(&v,s->request_nm,4);Encode_Floats(&v,s->feedback_nm,4);
+        Encode_Floats(&v,s->wheel_nm,2);Encode_Floats(&v,s->geometry,4);Encode_Floats(&v,s->length_reference,2);Encode_Floats(&v,s->auxiliary_nm,4);
+        jrl_pf32(p+296,s->kp);jrl_pf32(p+300,s->kd);jrl_p32(p+304,2000u);jrl_pf32(p+308,MACHINE_DM_OUTPUT_LIMIT_NM);
+        jrl_p32(p+316,s->completed_mask);v=p+320;Encode_Floats(&v,s->quat,4);
+        length+=jrl_finish(frame);
+    }
     for (uint32_t i = 0; i < count; ++i)
     {
         const telemetry_sample_t *s = &queue[(tail + i) % QueueSize];
@@ -747,15 +763,14 @@ static void Usb_Pump(void)
             length += jrl_finish(frame);
         }
     }
-    const uint32_t swing_available = swing_head - swing_tail;
-    const uint32_t swing_count = swing_available < BatchSize ? swing_available : BatchSize;
+    const uint32_t stair_available = stair_head - stair_tail;
+    const uint32_t stair_count = stair_available < BatchSize ? stair_available : BatchSize;
     __DMB();
-    for (uint32_t i = 0; i < swing_count; ++i)
+    for (uint32_t i = 0; i < stair_count; ++i)
     {
-        const diagnostic_sample_t *sample = &swing_queue[(swing_tail + i) % QueueSize];
+        const diagnostic_sample_t *sample = &stair_queue[(stair_tail + i) % QueueSize];
         uint8_t *frame = tx + length;
-        const uint8_t stair = sample->type == JRL_STAIR_SAMPLE;
-        jrl_header(frame, sample->type, stair ? JRL_STAIR_SAMPLE_BYTES : JRL_SWING_SAMPLE_BYTES, 0u,
+        jrl_header(frame, JRL_STAIR_SAMPLE, JRL_STAIR_SAMPLE_BYTES, 0u,
                    sample->trial, sample->sequence, sample->time_us);
         uint8_t *payload = frame + JRL_HEADER;
         for (unsigned j = 0; j < 6; ++j)
@@ -763,7 +778,7 @@ static void Usb_Pump(void)
             jrl_p32(payload, sample->status[j]);
             payload += 4;
         }
-        Encode_Floats(&payload, sample->values, stair ? JRL_STAIR_FLOATS : JRL_SWING_FLOATS);
+        Encode_Floats(&payload, sample->values, JRL_STAIR_FLOATS);
         length += jrl_finish(frame);
     }
     if (probe_reply_ready)
@@ -820,7 +835,8 @@ static void Usb_Pump(void)
         pd_report_length = 0u;
         __DMB();
         tail += count;
-        swing_tail += swing_count;
+        pace2_tail += pace2_count;
+        stair_tail += stair_count;
         raw_tail += raw_count;
     }
 }

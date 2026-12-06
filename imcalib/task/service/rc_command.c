@@ -28,6 +28,7 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     cmd->mode.rc_enable = 0u;
     cmd->mode.engage = 0u;
     cmd->jump_sticks_active = 0u;
+    cmd->pace2_forward_active = 0u;
     if (!rc->online)
     {
         cmd->velocity_target = 0.0f;
@@ -45,6 +46,7 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     cmd->s2 = rc->s2;
     /* 左杆纵轴前推，右杆横轴左推。 */
     cmd->jump_sticks_active = (uint8_t)(rc->ch3 >= 330 && rc->ch0 <= -330);
+    cmd->pace2_forward_active = (uint8_t)(rc->ch3 >= 330);
 #if MACHINE_LATENCY_CAPTURE_ENABLE
     cmd->received_ns = rc->received_ns;
 #endif
@@ -56,8 +58,8 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     case DR16_SW_MID:
         if (cmd->s2 == DR16_SW_UP)
         {
-            cmd->mode.rc_enable = (uint8_t)(GAS_SPRING_COMP_ENABLE && machine->compensation.spring != NULL && machine->compensation.gravity != NULL);
-            cmd->mode.strategy = cmd->mode.rc_enable ? CTRL_STRATEGY_COMPENSATION : CTRL_STRATEGY_DISABLE;
+            cmd->mode.rc_enable = 1u;
+            cmd->mode.strategy = CTRL_STRATEGY_PACE2;
             cmd->mode.engage = 1u;
         }
         else

@@ -28,7 +28,7 @@
 
 /* 大机机械腿长范围，单位m。 */
 #define MACHINE_BIG_LEG_LEN_MIN   0.14f
-#define MACHINE_BIG_LEG_LEN_MAX   0.33f
+#define MACHINE_BIG_LEG_LEN_MAX   0.33f  /* 控制目标上限；禁止用于否定/截断实测几何。 */
 
 /* 电机数量 (须与 dm.c / dji.c 的枚举一致) */
 #define MACHINE_LEG_NUM           4u
@@ -39,7 +39,7 @@
 #define MACHINE_TICK_DT           0.001f
 #define MACHINE_RL_CTRL_DIV       5u      /* 1ms基准拍，RL实体PD/反馈采样/正常下发：200Hz */
 #define MACHINE_POLICY_DIV        10u     /* 100Hz策略，每个策略周期对应两个RL控制子步 */
-#define MACHINE_DM_OFFLINE_MS     100u
+#define MACHINE_DM_OFFLINE_MS     200u    /* 达妙髋反馈离线门槛；驱动故障确认期限单独定义。 */
 #define MACHINE_FDCAN13_DATA_PRESCALER  1u
 #define MACHINE_FDCAN13_DATA_SEG1       4u
 #define MACHINE_FDCAN13_DATA_SEG2       1u
