@@ -1,0 +1,116 @@
+#include "live_input.hpp"
+#include "control/math.hpp"
+#include "feedback_deadlines.hpp"
+
+namespace direct::control {
+namespace {
+float axis(int value, int deadband) {
+    return std::abs(value) > deadband ? float(value) / 660.0f : 0.0f;
+}
+}
+LiveInput::LiveInput(const ChassisConfig& config)
+    : config_(config), motors_([&]{auto p=old_car_h7_profile();for(auto& w:p.wheels)w.gear_ratio=config.wheel_reduction;return p;}(), 0, 1), leg_length_(config.rc.len_init) {}
+void LiveInput::motor(const DmCanFrame& frame) {
+    if (frame.channel != 0 || frame.extended || frame.remote || frame.length != 8) return;
+    if (frame.device_index == 1 && frame.can_fd) return; // C620 uses classic frames.
+    if (frame.device_index == 0) for (unsigned i=0;i<4;++i) {
+        if ((frame.id==ChassisCalibration::hip_control_id[i] || frame.id==ChassisCalibration::hip_feedback_id[i]) &&
+            frame.host_monotonic_ns < enable_since_[i]) return;
+    }
+    const auto confirmed_fault = [&](const auto& hips) {
+        return std::any_of(hips.begin(),hips.end(),[&](const HipFeedback& hip){
+            return hip.fault_confirmed(frame.host_monotonic_ns);
+        });
+    };
+    // Check before and after consuming a valid frame: a later healthy report
+    // in the same I/O batch must not erase a fault already held long enough.
+    const bool previous_fault = confirmed_fault(motors_.hips());
+    if (motors_.feed(frame)) {
+        ++motor_frames_;
+        motor_fault_latched_ |= previous_fault || confirmed_fault(motors_.hips());
+    }
+}
+void LiveInput::hip_enable_requested(uint32_t control_id,int64_t requested_ns) {
+    for (unsigned i=0;i<4;++i) if(ChassisCalibration::hip_control_id[i]==control_id) enable_since_[i]=requested_ns;
+}
+void LiveInput::imu(const ImuSample& sample, int64_t received) {
+    if (received < 0 || received < imu_ns_ || !finite(sample.quaternion) ||
+        !finite(sample.euler_deg) || !finite(sample.gyro_deg_s) || !finite(sample.acc_g)) return;
+    float norm = 0;
+    for (float q : sample.quaternion) norm += q * q;
+    if (!std::isfinite(norm) || norm < 1e-6f) return;
+    // Repeated sensor packets must not keep an old orientation alive.
+    if (imu_valid_ && sample.sensor_ms == imu_.sensor_ms) return;
+    imu_ = sample;
+    imu_ns_ = received;
+    imu_valid_ = true;
+}
+void LiveInput::remote(const Dr16Sample& sample, int64_t received) {
+    if (received < 0 || received < remote_ns_ || sample.s1 < 1 || sample.s1 > 3 ||
+        sample.s2 < 1 || sample.s2 > 3 || std::abs(sample.wheel) > 660) return;
+    for (int channel : sample.channels) if (std::abs(channel) > 660) return;
+    // Explicit operator release re-seeds multi-turn continuity. Do this only on
+    // the edge, then require new motor feedback before any subsequent entry.
+    if (sample.s1 == 2 && (!remote_valid_ || remote_.s1 != 2)) {
+        motors_.reset(); enable_since_.fill(-1); motor_fault_latched_ = false;
+    }
+    remote_ = sample;
+    remote_ns_ = received;
+    remote_valid_ = true;
+    if (sample.s1 == 2) released_since_start_ = true; // Real post-start DOWN packet.
+}
+void LiveInput::invalidate_transport() { transport_valid_ = false; motors_.mark_discontinuity(); }
+void LiveInput::invalidate_imu() { imu_valid_ = false; }
+void LiveInput::invalidate_remote() { remote_valid_ = false; released_since_start_ = false; }
+FeedbackFrame LiveInput::snapshot(int64_t now) const {
+    auto frame = decoded_feedback(now, motors_.hips(), motors_.wheels(), imu_, imu_ns_, imu_valid_, remote_ns_, remote_valid_);
+    frame.motors_valid &= transport_valid_;
+    frame.transport_fault = !transport_valid_;
+    frame.hip_fault_confirmed |= motor_fault_latched_;
+    return frame;
+}
+Status LiveInput::output_status(int64_t now, bool enable_request) const {
+    const auto frame = snapshot(now);
+    const auto deadline = feedback_deadline_status(frame, config_, !enable_request);
+    if (deadline != Status::Running) return deadline;
+    if (frame.hip_fault_confirmed) return Status::MotorFault;
+    if (!enable_request && !frame.hips_enabled) return Status::EnableLost;
+    if (!enable_request && !frame.motors_valid) return Status::InvalidFeedback;
+    return Status::Running;
+}
+ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_confirmed) {
+    ControlRequest command{};
+    command.leg_length = leg_length_;
+    command.normal_balance = normal_confirmed;
+    const bool online = remote_valid_ && now >= remote_ns_ && now - remote_ns_ <= config_.remote_timeout_ns;
+    float dt = 0;
+    if (request_ns_ >= 0 && now > request_ns_) dt = float(now - request_ns_) * 1e-9f;
+    request_ns_ = now;
+    if (!rc_verified || !released_since_start_ || remote_ns_ < 0) return command;
+    const auto& rc = remote_;
+    // Preserve old-car DR16 semantics for supported LQR and walking-RL modes.
+    // PACE2 is excluded; its switch position remains idle.
+    if (rc.s1 == 3 && rc.s2 != 1) {
+        command.mode = Mode::Lqr;
+        command.operator_enabled = rc.s2 == 3;
+    } else if (rc.s1 == 1) {
+        command.mode = Mode::Rl;
+        command.operator_enabled = true;
+        command.spin = rc.s2 == 2;
+        command.jump_policy_standby=rc.s2==1;
+    }
+    command.jump=rc.channels[3]>=330&&rc.channels[0]<=-330;
+    command.output_permitted = transport_valid_ && command.operator_enabled;
+    const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
+    command.velocity = vx * (vx>=0?config_.rc.vel_max:config_.rc.vel_max_rev);
+    command.yaw_rate = -axis(rc.channels[2], config_.rc.deadband_yaw) * config_.rc.yaw_max;
+    if (command.spin) { command.velocity = 0; command.yaw_rate = 15; }
+    if (online) {
+        leg_length_ = std::clamp(leg_length_ + axis(rc.wheel, config_.rc.deadband_len) * config_.rc.len_rate * dt * 0.3f,
+                                 config_.min_leg_length, config_.max_leg_length);
+    }
+    if (!command.operator_enabled) leg_length_ = config_.rc.len_init;
+    command.leg_length = leg_length_;
+    return command;
+}
+}

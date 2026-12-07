@@ -30,6 +30,9 @@ bool special(const MotorFrame& frame, uint8_t code) {
     return frame.bus == BusRole::Hips && frame.data[7] == code &&
         std::all_of(frame.data.begin(), frame.data.begin() + 7, [](uint8_t b) { return b == 0xff; });
 }
+void settle(ChassisControl& core){
+    for(unsigned i=0;i<60;++i)core.tick(feedback(start-60000000+int64_t(i)*1000000),request());
+}
 bool nonzero(const MotorFrame& frame) {
     if (special(frame, 0xfc) || special(frame, 0xfd)) return false;
     if (frame.bus == BusRole::Hips) return (((unsigned(frame.data[6]) & 15) << 8) | frame.data[7]) != 2047;
@@ -40,6 +43,8 @@ struct Sender : MotorSender {
     int fail_at = -1, stop_at = -1;
     std::atomic<bool>* stop = nullptr;
     bool failed = false;
+    Status rejected_status = Status::TransportFault;
+    Status failure_status() const noexcept override { return rejected_status; }
     unsigned nonzero_after_fault = 0, nonzero_after_stop = 0, enable_after_stop = 0;
     bool send(const MotorFrame& frame) noexcept override {
         if (failed && nonzero(frame)) ++nonzero_after_fault;
@@ -55,25 +60,23 @@ struct Sender : MotorSender {
     }
 };
 void timeouts() {
-    for (unsigned source = 0; source < 4; ++source) {
-        ChassisControl core;
+    for (unsigned source = 0; source < 8; ++source) {
+        ChassisControl core;settle(core);
         check(core.tick(feedback(start), request()).permit, "initial control entry");
         for (int64_t age : {deadline - 1, deadline}) {
             auto in = feedback(start + age);
             if (source == 0) in.imu_received_ns = start;
             if (source == 1) in.remote_received_ns = start;
-            if (source == 2) in.motor_received_ns[0] = start;
-            if (source == 3) in.motor_received_ns[4] = start;
+            if (source >= 2) in.motor_received_ns[source-2] = start;
             check(core.tick(in, request()).permit, "confirmed deadline inclusive boundary");
         }
         auto in = feedback(start + deadline + 1);
         if (source == 0) in.imu_received_ns = start;
         if (source == 1) in.remote_received_ns = start;
-        if (source == 2) in.motor_received_ns[0] = start;
-        if (source == 3) in.motor_received_ns[4] = start;
+        if (source >= 2) in.motor_received_ns[source-2] = start;
         const auto result = core.tick(in, request());
-        const Status expected[] = {Status::ImuTimeout, Status::RemoteTimeout, Status::DmTimeout, Status::DjiTimeout};
-        check(result.status == expected[source] && result.fault_latched && !result.permit &&
+        const Status expected = source==0?Status::ImuTimeout:source==1?Status::RemoteTimeout:source<6?Status::DmTimeout:Status::DjiTimeout;
+        check(result.status == expected && result.fault_latched && !result.permit &&
               !result.candidate.valid && result.disable_requested, "over-deadline source withdraws even if online flag stayed true");
         check(!core.tick(feedback(start + deadline + 2), request()).permit, "fresh data alone cannot rearm");
     }
@@ -108,7 +111,8 @@ void dm_lifecycle() {
     for (unsigned i = 0; i < 4; ++i) in.motor_received_ns[i] = start;
     check(!core.tick(in, request()).permit, "old pre-request enabled cache cannot confirm arming");
     const int64_t active = start + 902000000;
-    check(core.tick(feedback(active), request()).permit, "new enabled feedback activates control");
+    check(core.tick(feedback(active), request()).status==Status::WaitingObservation, "new enabled feedback starts public observer confirmation");
+    for(unsigned i=1;i<=60;++i){auto sample=feedback(active+int64_t(i)*1000000);for(unsigned j=0;j<4;++j)sample.motor_received_ns[j]=active;core.tick(sample,request());}
     in = feedback(active + deadline);
     for (unsigned i = 0; i < 4; ++i) in.motor_received_ns[i] = active;
     check(core.tick(in, request()).permit, "DM deadline starts only after control entry");
@@ -117,7 +121,7 @@ void dm_lifecycle() {
     check(core.tick(in, request()).status == Status::DmTimeout, "active DM no-response deadline");
 }
 void fault_rearm() {
-    ChassisControl core;
+    ChassisControl core;settle(core);
     check(core.tick(feedback(start), request()).permit, "fault test entry");
     auto bad = feedback(start + 1000000);
     bad.motors_valid = false;
@@ -137,15 +141,18 @@ void fault_rearm() {
     auto unchanged_packet = feedback(start + 5500000);
     unchanged_packet.remote_received_ns = start + 5000000;
     check(!core.tick(unchanged_packet, request()).permit, "same RC packet cannot represent off and new on");
-    check(core.tick(feedback(start + 6000000), request()).permit, "fresh RC off/on and healthy inputs rearm explicitly");
+    auto rearmed=core.tick(feedback(start + 6000000), request());
+    check(!rearmed.fault_latched,"fresh RC off/on explicitly acknowledges the fault");
+    for(unsigned i=1;i<=60&&!rearmed.permit;++i)rearmed=core.tick(feedback(start+6000000+int64_t(i)*1000000),request());
+    check(rearmed.permit,"rearmed control waits for renewed public observation before output");
     core.notify_transport_fault();
-    check(!core.tick(feedback(start + 7000000), request()).permit, "transport fault cannot auto-recover");
+    check(!core.tick(feedback(start + 70000000), request()).permit, "transport fault cannot auto-recover");
 }
 void rl_terminal_latch() {
     ChassisControl core;
     TickResult result{};
     int64_t now = start;
-    for (unsigned i = 0; i < core.config().rl.terminal_ticks; ++i, now += 1000000) {
+    for (int64_t i = 0; i <= core.config().rl.terminal_timeout_ns/1000000; ++i, now += 1000000) {
         auto in = feedback(now); in.imu.quaternion = {0, 1, 0, 0};
         result = core.tick(in, request(Mode::Rl));
         if (result.policy_requested) check(core.accept_policy({result.policy, {}, true}, now), "keep inference current during terminal test");
@@ -190,6 +197,16 @@ void transport_and_stop() {
     const auto failed_zero = withdrawing.apply(disabled, zero_failure);
     check(failed_zero.fault_latched && failed_zero.zero_accepted == 4 && failed_zero.disable_accepted == 4,
           "failed zero remains a fault while disable requests are still attempted");
+    MotorOutput late_output;
+    Sender expired;expired.fail_at=0;expired.rejected_status=Status::ImuTimeout;
+    const auto late=late_output.apply(tick,expired);
+    check(late.fault_status==Status::ImuTimeout && late.fault_latched && expired.nonzero_after_fault==0,
+          "send-boundary deadline rejection preserves the real source fault");
+    ChassisControl late_core;
+    late_core.tick(feedback(start),request());
+    late_core.notify_output_failure(late.fault_status);
+    check(late_core.tick(feedback(start+1000000),request()).status==Status::ImuTimeout,
+          "new input does not automatically clear a final-send deadline fault");
     stop = false;
     Sender enabling; enabling.stop = &stop; enabling.stop_at = 0;
     TickResult arm{}; arm.enable_requested = true;
@@ -209,6 +226,61 @@ void transport_and_stop() {
     const auto stats = loop.run(source, read_stop, stop);
     check(stats.iterations == 0 && read_stop.frames.empty(), "stop during source read prevents the whole new dispatch");
 }
+void arming_exit_withdrawal() {
+    struct Source : FeedbackProvider {
+        bool first=true;
+        bool read(int64_t now,ControlInput& input) override {
+            if(!first)return false;
+            first=false;
+            input.feedback=feedback(now);
+            input.feedback.hips_enabled=input.feedback.motors_valid=false;
+            for(unsigned i=0;i<4;++i)input.feedback.motor_received_ns[i]=-1;
+            input.request=request();
+            return true;
+        }
+    } source;
+    std::atomic<bool> stop{false};Sender sender;ControlLoop loop;
+    const auto stats=loop.run(source,sender,stop);
+    check(sender.frames.size()==13 && stats.exit_zero_attempts==5 && stats.exit_disable_attempts==4,
+          "exit after enable-only submission still withdraws all outputs");
+    for(unsigned i=0;i<4;++i)check(special(sender.frames[i],0xfc),"arming-only run initially sends four enables");
+    for(unsigned i=9;i<13;++i)check(special(sender.frames[i],0xfd),"arming-only exit sends four disables");
+}
+void stale_enable_confirmation() {
+    ChassisControl core;
+    auto in=feedback(start);
+    in.hips_enabled=in.motors_valid=false;
+    for(unsigned i=0;i<4;++i)in.motor_received_ns[i]=-1;
+    check(core.tick(in,request()).enable_requested,"arming before delayed acknowledgement");
+    in=feedback(start+deadline+2000000);
+    for(unsigned i=0;i<4;++i)in.motor_received_ns[i]=start+1000000;
+    const auto result=core.tick(in,request());
+    check(!result.permit&&!result.candidate.valid&&result.status==Status::WaitingEnable,
+          "enabled report older than 200ms cannot activate DM or reset feedback age");
+}
+void premature_rearm() {
+    for(unsigned cause=0;cause<3;++cause){
+    ChassisControl core;settle(core);
+    check(core.tick(feedback(start),request()).permit,"premature rearm initial entry");
+    auto bad=feedback(start+1000000);bad.imu_valid=false;
+    check(core.tick(bad,request()).fault_latched,"IMU fault latched");
+    auto off=request();off.operator_enabled=false;
+    core.tick(feedback(start+2000000),off);
+    bad=feedback(start+3000000);auto premature=request();
+    if(cause==0)bad.imu_valid=false;
+    if(cause==1)premature.output_permitted=false;
+    if(cause==2)premature.leg_length=-1;
+    check(!core.tick(bad,premature).permit,"engage while fault persists must fail");
+    const auto recovered=core.tick(feedback(start+4000000),request());
+    check(!recovered.permit&&recovered.fault_latched,
+          "healthy data after a premature off/on must not automatically rearm");
+    core.tick(feedback(start+5000000),off);
+    auto explicit_rearm=core.tick(feedback(start+6000000),request());
+    check(!explicit_rearm.fault_latched,"new healthy off/on explicitly acknowledges the fault");
+    for(unsigned i=1;i<=60&&!explicit_rearm.permit;++i)explicit_rearm=core.tick(feedback(start+6000000+int64_t(i)*1000000),request());
+    check(explicit_rearm.permit,"new healthy off/on and public observation restore output");
+    }
+}
 }
 int main() {
     try {
@@ -217,5 +289,8 @@ int main() {
         fault_rearm(); std::cout << "PASS explicit RC rearm and preserved faults\n";
         rl_terminal_latch(); std::cout << "PASS RL terminal latch cannot be bypassed\n";
         transport_and_stop(); std::cout << "PASS partial submission and stop preemption\n";
+        arming_exit_withdrawal(); std::cout << "PASS withdrawal after enable-only startup\n";
+        stale_enable_confirmation(); std::cout << "PASS stale enable acknowledgement rejection\n";
+        premature_rearm(); std::cout << "PASS unhealthy off/on cannot queue an automatic rearm\n";
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

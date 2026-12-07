@@ -1,0 +1,5 @@
+{
+  "source": "C:\\Users\\ynz\\Desktop\\RL-Deployment\\RL-Deployment-旧车\\RL_Jetson_Nona\\rl-ynzz_33\\policy6838-stage\\deployment\\jetson_rl\\src\\jump_switch.hpp",
+  "sha256": "78ee47fdb043f8b592ad675c1413802c5e5fa4a09faeb374eb51395b7f207a00",
+  "change": "same selector, owned config, direct safety owner; no model weights copied"
+}

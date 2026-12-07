@@ -4,22 +4,25 @@
 
 namespace direct::control {
 ChassisControl::ChassisControl(const ChassisConfig& config)
-    : config_(config), estimator_(config), lqr_(config), rl_(config), safety_(config) {
+    : config_(config), estimator_(config), lqr_(config), rl_(config), jump_switch_(config.rl.jump_policy), safety_(config) {
     if (config.upper_length <= 0 || config.lower_length <= 0 || config.wheel_reduction <= 0 ||
         config.min_leg_length <= 0 || config.max_leg_length < config.min_leg_length || config.rl.action_timeout_ns <= 0 ||
         config.imu_timeout_ns <= 0 || config.remote_timeout_ns <= 0 || config.active_dm_timeout_ns <= 0 ||
-        config.dji_timeout_ns <= 0)
+        config.dji_timeout_ns <= 0 || config.rl.ready_timeout_ns<=0 || config.rl.terminal_timeout_ns<=0)
         throw std::invalid_argument("Invalid chassis geometry or timing configuration");
     reset();
 }
 void ChassisControl::clear_session() {
     ++generation_;
-    tick_ = fallen_ticks_ = 0;
+    tick_ = 0;
+    fallen_since_ns_=ready_lost_ns_=-1;
     active_ = Mode::Idle;
     lqr_.reset(); rl_.reset();
     held_ = {};
     action_ = {};
+    action_profile_=PolicyProfile::Walk;
     pending_ = action_ready_ = action_unused_ = rl_failed_ = false;
+    jump_switch_=JumpPolicySwitch(config_.rl.jump_policy);
 }
 void ChassisControl::reset() {
     clear_session();
@@ -28,23 +31,38 @@ void ChassisControl::reset() {
     safety_.restart_session();
 }
 void ChassisControl::notify_transport_fault() { safety_.trip(Status::TransportFault); clear_session(); }
+void ChassisControl::notify_output_failure(Status reason) {
+    if (reason == Status::Running || reason == Status::Idle) reason = Status::TransportFault;
+    safety_.trip(reason);
+    clear_session();
+}
 void ChassisControl::notify_stop() { safety_.trip(Status::Stopped); clear_session(); }
 bool ChassisControl::accept_policy(const PolicyResult& result, int64_t now) {
     const auto& input = result.input;
     if (active_ != Mode::Rl || !pending_ || input.generation != generation_ ||
-        input.sequence != pending_input_.sequence || input.requested_ns != pending_input_.requested_ns ||
+        input.sequence != pending_input_.sequence || input.requested_ns != pending_input_.requested_ns || input.profile != pending_input_.profile ||
         now < input.requested_ns || now - input.requested_ns >= config_.rl.action_timeout_ns) return false;
     pending_ = false;
-    if (!result.valid || !finite(result.action)) return false;
+    if (!result.valid || !finite(result.action)) {
+        // A failed inference publishes no action. Withdraw the held candidate,
+        // then apply the independent continuous-unavailability deadline.
+        action_ready_=action_unused_=false;held_={};
+        if(ready_lost_ns_<0)ready_lost_ns_=now;
+        return false;
+    }
     for (unsigned i = 0; i < action_size; ++i) action_[i] = clip(result.action[i], config_.rl.action_clip);
     action_ns_ = input.requested_ns;
+    action_profile_=input.profile;
     action_ready_ = action_unused_ = true;
+    ready_lost_ns_=-1;
     return true;
 }
 void ChassisControl::run_rl(const FeedbackFrame& in, const EstimatedFeedback& state,
                            const ControlRequest& request, TickResult& out) {
-    fallen_ticks_ = state.imu.gravity[2] > config_.rl.terminal_gravity_z ? fallen_ticks_ + 1 : 0;
-    rl_failed_ |= fallen_ticks_ >= config_.rl.terminal_ticks;
+    if(state.imu.gravity[2]>config_.rl.terminal_gravity_z){
+        if(fallen_since_ns_<0)fallen_since_ns_=in.now_ns;
+        rl_failed_|=in.now_ns-fallen_since_ns_>=config_.rl.terminal_timeout_ns;
+    }else fallen_since_ns_=-1;
     if (rl_failed_) {
         held_ = {};
         pending_ = action_ready_ = false;
@@ -69,6 +87,20 @@ void ChassisControl::run_rl(const FeedbackFrame& in, const EstimatedFeedback& st
             out.status = Status::CalculationFailed;
             return;
         }
+        const auto& process=lqr_.diagnostics();
+        const float force=0.5f*(process.support_force[0]+process.support_force[1]);
+        const uint32_t flags=(request.jump_policy_standby?1u:0u)|(request.jump?2u:0u)|(process.air_valid?4u:0u);
+        const bool jumping=jump_switch_.update(flags,uint32_t(generation_),uint64_t(in.now_ns/1000),force);
+        JumpPolicyInput flat{};
+        std::copy(pending_input_.observation.begin(),pending_input_.observation.end(),flat.begin());
+        std::copy(pending_input_.history.begin(),pending_input_.history.end(),flat.begin()+observation_size);
+        const auto jump_input=jump_switch_.input(flat);
+        pending_input_.profile=jumping?PolicyProfile::Jump:PolicyProfile::Walk;
+        if(jump_switch_.phase==JumpPolicySwitch::Fault||(jumping&&!config_.rl.jump_model_available)){
+            out.status=jump_switch_.phase==JumpPolicySwitch::Fault?Status::RlFailed:Status::PolicyUnavailable;
+            held_={};out.dispatch=true;return;
+        }
+        if(jumping){std::copy_n(jump_input.begin(),observation_size,pending_input_.observation.begin());std::copy_n(jump_input.begin()+observation_size,history_size,pending_input_.history.begin());}
         if (warmup) {
             action_ = {};
             rl_.action_adopted(action_);
@@ -82,7 +114,14 @@ void ChassisControl::run_rl(const FeedbackFrame& in, const EstimatedFeedback& st
             out.policy = pending_input_;
         }
     }
-    if (!action_ready_ || in.now_ns - action_ns_ >= config_.rl.action_timeout_ns) {
+    if (!action_ready_) {
+        if(ready_lost_ns_<0)ready_lost_ns_=in.now_ns;
+        out.dispatch=true;held_={};out.permit=false;
+        out.status=in.now_ns-ready_lost_ns_>=config_.rl.ready_timeout_ns?Status::PolicyTimeout:Status::WaitingPolicy;
+        return;
+    }
+    ready_lost_ns_=-1;
+    if (in.now_ns - action_ns_ >= config_.rl.action_timeout_ns) {
         out.dispatch = pd_due || held_.valid;
         held_ = {};
         out.status = Status::PolicyTimeout;
@@ -95,15 +134,21 @@ void ChassisControl::run_rl(const FeedbackFrame& in, const EstimatedFeedback& st
         out.dispatch = true;
     }
     out.candidate = held_;
+    out.policy_profile=action_profile_;
 }
 TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& request) {
     TickResult out{};
     out.now_ns = in.now_ns;
     out.mode = request.mode;
+    out.command=request;
     const bool had_output = held_.valid;
     const bool time_ok = in.now_ns >= 0 && (last_ns_ < 0 || in.now_ns > last_ns_);
     last_ns_ = in.now_ns;
     const auto& state = estimator_.update(in);
+    // Observation follows current base input health; the independent safety
+    // latch still prevents computing/adopting output until explicit rearm.
+    lqr_.observe(in,state,request,time_ok&&request.output_permitted);
+    out.process=lqr_.diagnostics();
     const bool request_ok = std::isfinite(request.velocity) && std::isfinite(request.yaw_rate) &&
         std::isfinite(request.leg_length) && request.leg_length >= config_.min_leg_length &&
         request.leg_length <= config_.max_leg_length &&
@@ -111,7 +156,7 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     Status failure = Status::Running;
     if (!time_ok) failure = Status::TimeDiscontinuity;
     else if (!request_ok) failure = Status::InvalidRequest;
-    else if (request.mode == Mode::Lqr && request.operator_enabled && request.output_permitted && !request.normal_balance)
+    else if (request.mode == Mode::Lqr && request.operator_enabled && request.output_permitted && !request.normal_balance && !config_.ground_recovery)
         failure = Status::PostureRequired;
     SafetyDecision safety{};
     if (failure != Status::Running) {
@@ -139,11 +184,16 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     out.permit = true;
     if (request.mode == Mode::Lqr) {
         held_ = lqr_.step(in, state, request);
+        out.process=lqr_.diagnostics();
+        out.leg_length_reset=lqr_.take_length_reset();
         out.candidate = held_;
         out.dispatch = true;
-        if (!held_.valid) out.status = Status::CalculationFailed;
+        if (!held_.valid) {
+            out.status = lqr_.waiting()?Status::WaitingObservation:Status::CalculationFailed;
+            if(lqr_.waiting())out.permit=false;
+        }
     } else run_rl(in, state, request, out);
-    if (out.status == Status::CalculationFailed || out.status == Status::RlFailed || out.status == Status::PolicyTimeout) {
+    if (out.status == Status::CalculationFailed || out.status == Status::RlFailed || out.status == Status::PolicyTimeout || out.status==Status::PolicyUnavailable) {
         safety_.trip(out.status);
         const auto fault = safety_.decision();
         clear_session();

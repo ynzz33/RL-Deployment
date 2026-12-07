@@ -3,7 +3,6 @@
 #include "runtime/policy_worker.hpp"
 #include "runtime/control_loop.hpp"
 #include "diagnostics/async_recorder.hpp"
-#include "control_reference_vectors.hpp"
 #include "robot/estimation/kinematics/leg_solver.h"
 #include <chrono>
 #include <cmath>
@@ -34,7 +33,7 @@ FeedbackFrame feedback(int tick) {
 ControlRequest request(Mode mode) {
     ControlRequest out{};
     out.mode = mode;
-    out.leg_length = ChassisConfig{}.initial_leg_length;
+    out.leg_length = ChassisConfig{}.rc.len_init;
     out.operator_enabled = out.output_permitted = out.normal_balance = true;
     return out;
 }
@@ -107,22 +106,17 @@ void encoding() {
     require(sender.sent.empty(), "non-dispatch tick does not send");
 }
 void lqr_lifecycle() {
-    ChassisControl first, independent;
-    require(first.tick(feedback(0), {}).status == Status::Idle, "default request remains idle");
-    first.reset();
-    const auto command = request(Mode::Lqr);
-    auto tick = first.tick(feedback(0), command);
-    require(tick.candidate.valid && tick.dispatch, "native LQR complete normal path");
-    const auto initial = tick.candidate;
-    for (int i = 1; i < 80; ++i) require(first.tick(feedback(i), command).candidate.valid, "LQR consecutive iterations");
-    const auto another = independent.tick(feedback(0), command);
-    require(another.candidate.hips == initial.hips && another.candidate.wheels == initial.wheels, "controller instances have independent state");
-    first.reset();
-    require(first.tick(feedback(0), command).candidate.hips == initial.hips, "LQR reset deterministic");
-    auto bad = feedback(1);
-    bad.imu.quaternion = {};
-    tick = first.tick(bad, command);
-    require(!tick.permit && !tick.candidate.valid && tick.dispatch, "invalid quaternion withdraws LQR");
+    ChassisControl first,independent;const auto command=request(Mode::Lqr);
+    TickResult initial{},another{};
+    for(int i=0;i<50;++i){initial=first.tick(feedback(i),command);another=independent.tick(feedback(i),command);
+        if(i<49)require(initial.status==Status::WaitingObservation&&!initial.candidate.valid&&!initial.fault_latched,"initial public support confirmation");
+    }
+    require(initial.candidate.valid&&initial.dispatch,"full board normal path after observation");
+    require(another.candidate.hips==initial.candidate.hips&&another.candidate.wheels==initial.candidate.wheels,"independent model states");
+    for(int i=50;i<80;++i)require(first.tick(feedback(i),command).candidate.valid,"LQR consecutive iterations");
+    first.reset();require(first.tick(feedback(0),command).candidate.hips==initial.candidate.hips,"LQR numerical reset deterministic");
+    auto bad=feedback(1);bad.imu.quaternion={};const auto result=first.tick(bad,command);
+    require(!result.permit&&!result.candidate.valid&&result.dispatch,"invalid quaternion withdraws LQR");
 }
 void rl_lifecycle() {
     ChassisControl core;
@@ -190,7 +184,7 @@ void scheduled_loop() {
     std::atomic<bool> stop{false};
     std::atomic<unsigned> records{0};
     AsyncRecorder recorder([&](const ControlRecord& record) {
-        require(record.control.candidate.valid || record.control.status == Status::WaitingEnable || record.control.disable_requested,
+        require(record.control.candidate.valid || record.control.status == Status::WaitingEnable || record.control.status == Status::WaitingObservation || record.control.disable_requested,
                 "background log receives normal/enable-confirmation records");
         ++records;
     });
@@ -207,32 +201,8 @@ void scheduled_loop() {
             raw(sender.sent[sender.sent.size() - 5], 1) == 0 && sender.sent.back().data[7] == 0xfd,
             "source end submits six-motor zero and four DM disable requests");
 }
-void numerical_reference() {
-    FeedbackEstimator estimator;
-    LqrController controller;
-    unsigned next = 0;
-    for (int i = 0; i < 400; ++i) {
-        auto in = feedback(i);
-        in.hip_velocity = {0.01f, -0.02f, 0.03f, -0.01f};
-        in.wheel_velocity = {0.1f, 0.12f};
-        in.imu.gyro_deg_s = {0.1f, -0.2f, 0.3f};
-        in.imu.euler_deg = {0.2f, 0.3f, 1.0f};
-        auto command = request(Mode::Lqr);
-        command.leg_length = 0.22f;
-        command.velocity = i < 80 ? 0 : 0.1f;
-        command.yaw_rate = i < 180 ? 0 : 0.1f;
-        const auto torque = controller.step(in, estimator.update(in), command);
-        require(torque.valid, "normal LQR numerical reference run");
-        if (next < reference::normal.size() && reference::normal[next].tick == i) {
-            const auto& expected = reference::normal[next++].torque;
-            for (unsigned j = 0; j < 4; ++j)
-                require(std::abs(torque.hips[j] - expected[j]) < 0.0001f, "hip output vs stored 99ca4bd numerical reference");
-            for (unsigned j = 0; j < 2; ++j)
-                require(std::abs(torque.wheels[j] - expected[j + 4]) < 0.0001f, "wheel output vs stored 99ca4bd numerical reference");
-        }
-    }
-    require(next == reference::normal.size(), "all reference checkpoints consumed");
-}
+// Exact current-board numerical comparisons live in board_parity_test.cpp.
+
 }
 int main() {
     try {
@@ -242,6 +212,5 @@ int main() {
         rl_lifecycle(); std::cout << "PASS RL observation/history/PD scheduling and withdrawal\n";
         worker(); std::cout << "PASS asynchronous inference handoff\n";
         scheduled_loop(); std::cout << "PASS scheduled loop and background recorder\n";
-        numerical_reference(); std::cout << "PASS 400-tick stored numerical reference\n";
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

@@ -6,7 +6,8 @@ if(NOT result EQUAL 0)
 endif()
 execute_process(COMMAND "${PROGRAM}" --replay "${example}/frames.csv" --output "${example}/output.csv"
     --actions "${example}/actions.csv" RESULT_VARIABLE result OUTPUT_VARIABLE report)
-if(NOT result EQUAL 0 OR NOT report MATCHES "replay_rows=400 valid_candidates=350 policy_requests=24")
+# Full board behavior includes 49 initial samples of public support confirmation.
+if(NOT result EQUAL 0 OR NOT report MATCHES "replay_rows=400 valid_candidates=301 policy_requests=24")
     message(FATAL_ERROR "Replay failed: ${report}")
 endif()
 file(SHA256 "${example}/output.csv" before)
@@ -18,6 +19,6 @@ if(result EQUAL 0 OR NOT before STREQUAL after)
 endif()
 execute_process(COMMAND "${PROGRAM}" --replay "${example}/frames.csv" --output "${example}/missing-policy.csv"
     RESULT_VARIABLE result OUTPUT_VARIABLE report)
-if(NOT result EQUAL 0 OR NOT report MATCHES "valid_candidates=200")
+if(NOT result EQUAL 0 OR NOT report MATCHES "valid_candidates=151")
     message(FATAL_ERROR "Missing inference must expire instead of reusing actions indefinitely")
 endif()

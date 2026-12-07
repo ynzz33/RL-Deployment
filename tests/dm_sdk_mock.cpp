@@ -15,6 +15,7 @@ static dev_recv_callback recv_callback = nullptr;
 static int mock_count = 1;
 
 extern "C" {
+bool dmcan_device_send_can(dmcan_device_handle*,uint8_t,uint32_t,bool,bool,bool,bool,uint8_t,uint8_t*) { return false; }
 void dmcan_context_create(dmcan_context** ctx) { *ctx = &context; }
 void dmcan_context_destroy(dmcan_context*) {}
 int dmcan_find_devices_with_type(dmcan_context*, dmcan_device_type_t) { mock_count=std::getenv("DM_MOCK_TWO") ? 2 : 1; return mock_count; }

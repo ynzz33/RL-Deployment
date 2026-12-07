@@ -38,6 +38,7 @@ public:
     // 若上游丢帧或通信错误，连续角仅供观察，不能认定圈数准确。
     void mark_discontinuity();
     void reset();
+    void reset_hips() { hips_ = {}; }
 private:
     MotorProfile profile_;
     int hip_device_, wheel_device_;

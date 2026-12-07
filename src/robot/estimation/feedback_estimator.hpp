@@ -25,8 +25,8 @@ struct EstimatedFeedback {
 class FeedbackEstimator {
 public:
     explicit FeedbackEstimator(const ChassisConfig& config = {}) : config_(config) {
-        for (unsigned axis : config.imu_axes) if (axis >= 3) throw std::invalid_argument("Invalid IMU axis");
-        for (unsigned axis : config.euler_axes) if (axis >= 3) throw std::invalid_argument("Invalid Euler axis");
+        for(const auto* axes:{config.imu.quat_src,config.imu.gyr_src,config.imu.acc_src,config.imu.eul_src})
+            for(unsigned i=0;i<3;++i)if(axes[i]>=3)throw std::invalid_argument("Invalid IMU axis");
     }
     const EstimatedFeedback& update(const FeedbackFrame& input);
     void reset() { state_ = {}; last_imu_ns_ = -1; }

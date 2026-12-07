@@ -12,6 +12,7 @@ public:
     virtual ~FeedbackProvider() = default;
     // Called by the control owner. false ends the run; timestamps are monotonic ns.
     virtual bool read(int64_t now_ns, ControlInput& input) = 0;
+    virtual void reset_leg_length(float) {}
 };
 struct LoopScheduling {
     int cpu = -1;          // -1 retains the calling thread's affinity.
@@ -24,10 +25,17 @@ struct LoopStats {
     unsigned exit_disable_attempts = 0, exit_disable_accepted = 0;
     uint64_t record_errors = 0;
 };
+struct TransportCounters {
+    bool valid=false;
+    uint64_t can_callbacks=0,can_invalid=0,can_errors=0,can_queue_drops=0;
+    uint64_t imu_frames=0,imu_crc_errors=0,imu_invalid=0;
+    uint64_t foreign_control_frames=0,format_rejected=0,serial_errors=0;
+};
 struct ControlRecord {
     FeedbackFrame feedback{};
     TickResult control{};
     OutputRecord output{};
+    TransportCounters transport{};
 };
 class ControlLoop {
 public:

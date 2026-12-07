@@ -46,6 +46,10 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
     OutputRecord record{};
     record.now_ns = tick.now_ns;
     record.requested = tick.candidate;
+    const auto failed = [&] {
+        if (!fault_) fault_status_ = sender.failure_status();
+        fault_ = true;
+    };
     const auto stopped = [&] { return stop && stop->load(std::memory_order_acquire); };
     const auto state_command = [](unsigned hip, uint8_t code) {
         MotorFrame frame{};
@@ -60,20 +64,21 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
         for (const auto& frame : zero) {
             ++record.zero_attempts;
             if (sender.send(frame)) ++record.zero_accepted;
-            else fault_ = true;
+            else failed();
         }
         for (unsigned i = 0; i < 4; ++i) {
             ++record.disable_attempts;
             if (sender.send(state_command(i, 0xfd))) ++record.disable_accepted;
-            else fault_ = true;
+            else failed();
         }
     };
     record.interrupted = stopped();
     record.dispatched = tick.dispatch || tick.enable_requested || tick.disable_requested || record.interrupted;
-    if (!record.dispatched) { record.fault_latched = fault_; return record; }
+    if (!record.dispatched) { record.fault_latched = fault_; record.fault_status = fault_status_; return record; }
     if (fault_ || record.interrupted || tick.disable_requested) {
         withdraw();
         record.fault_latched = fault_;
+        record.fault_status = fault_status_;
         return record;
     }
     if (tick.enable_requested) {
@@ -81,10 +86,11 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
             if (stopped()) { record.interrupted = true; break; }
             ++record.enable_attempts;
             if (sender.send(state_command(i, 0xfc))) ++record.enable_accepted;
-            else { fault_ = true; break; }
+            else { failed(); break; }
         }
         if (fault_ || record.interrupted) withdraw();
         record.fault_latched = fault_;
+        record.fault_status = fault_status_;
         return record;
     }
     if (tick.permit && tick.candidate.valid && finite_command(tick.candidate) && !fault_ && !record.interrupted) {
@@ -97,12 +103,13 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
         if (stopped()) { record.interrupted = true; break; }
         record.attempted[i] = true;
         record.accepted[i] = sender.send(record.frames[i]);
-        if (!record.accepted[i]) { fault_ = true; break; }
+        if (!record.accepted[i]) { failed(); break; }
     }
     if (fault_ || record.interrupted) {
         withdraw();
     }
     record.fault_latched = fault_;
+    record.fault_status = fault_status_;
     return record;
 }
 }

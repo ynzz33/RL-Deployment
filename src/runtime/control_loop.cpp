@@ -103,10 +103,12 @@ LoopStats ControlLoop::run(FeedbackProvider& source, MotorSender& sender, std::a
                 if (auto result = policy->take_result()) core_.accept_policy(*result, input.feedback.now_ns);
             }
             const auto result = core_.tick(input.feedback, input.request);
+            if(result.leg_length_reset)source.reset_leg_length(*result.leg_length_reset);
             if (stop.load(std::memory_order_acquire)) break;
-            attempted_output |= result.dispatch;
+            attempted_output |= result.dispatch || result.enable_requested || result.disable_requested;
             const auto output = motors_.apply(result, sender, &stop);
-            if (output.fault_latched) core_.notify_transport_fault();
+            core_.notify_output_result(output);
+            if (output.fault_latched) core_.notify_output_failure(output.fault_status);
             if (output.interrupted) core_.notify_stop();
             if (result.policy_requested && policy && !stop.load(std::memory_order_acquire)) policy->submit(result.policy);
             if (record) record({input.feedback, result, output}); // Sink must enqueue only.

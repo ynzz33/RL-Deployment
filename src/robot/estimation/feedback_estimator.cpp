@@ -9,9 +9,9 @@ ImuState transform_imu(const ImuSample& raw, const ChassisConfig& config) {
     if (!finite(raw.quaternion) || !finite(raw.euler_deg) || !finite(raw.gyro_deg_s) || !finite(raw.acc_g)) return out;
     out.quaternion[0] = raw.quaternion[0];
     for (unsigned i = 0; i < 3; ++i) {
-        out.quaternion[i + 1] = float(config.quaternion_sign[i]) * raw.quaternion[config.imu_axes[i] + 1];
-        out.gyro[i] = float(config.gyro_sign[i]) * raw.gyro_deg_s[config.imu_axes[i]] * (pi / 180);
-        out.acceleration[i] = float(config.accel_sign[i]) * raw.acc_g[config.imu_axes[i]];
+        out.quaternion[i + 1] = float(config.imu.quat_sign[i]) * raw.quaternion[config.imu.quat_src[i] + 1];
+        out.gyro[i] = float(config.imu.gyr_sign[i]) * raw.gyro_deg_s[config.imu.gyr_src[i]] * (pi / 180);
+        out.acceleration[i] = float(config.imu.acc_sign[i]) * raw.acc_g[config.imu.acc_src[i]];
     }
     float norm = 0;
     for (float q : out.quaternion) norm += q * q;
@@ -21,9 +21,10 @@ ImuState transform_imu(const ImuSample& raw, const ChassisConfig& config) {
     const auto& q = out.quaternion;
     out.gravity = {2 * (q[0] * q[2] - q[1] * q[3]), -2 * (q[0] * q[1] + q[2] * q[3]),
                    2 * (q[1] * q[1] + q[2] * q[2]) - 1};
-    out.pitch = float(config.euler_sign[0]) * raw.euler_deg[config.euler_axes[0]] * (pi / 180);
-    out.roll = float(config.euler_sign[1]) * raw.euler_deg[config.euler_axes[1]] * (pi / 180);
-    out.yaw = float(config.euler_sign[2]) * raw.euler_deg[config.euler_axes[2]] * (pi / 180);
+    // Source enum 1 is physical pitch; enum 0 is physical roll.
+    out.pitch = float(config.imu.eul_sign[1]) * raw.euler_deg[config.imu.eul_src[1]] * (pi / 180);
+    out.roll = float(config.imu.eul_sign[0]) * raw.euler_deg[config.imu.eul_src[0]] * (pi / 180);
+    out.yaw = float(config.imu.eul_sign[2]) * raw.euler_deg[config.imu.eul_src[2]] * (pi / 180);
     const float r00 = 1 - 2 * (q[2] * q[2] + q[3] * q[3]);
     const float r01 = 2 * (q[1] * q[2] - q[0] * q[3]);
     const float r02 = 2 * (q[1] * q[3] + q[0] * q[2]);
@@ -78,6 +79,7 @@ FeedbackFrame decoded_feedback(int64_t now, const std::array<HipFeedback, 4>& hi
         out.hip_position[i] = hips[i].continuous_rad;
         out.hip_velocity[i] = hips[i].velocity_rad_s;
         out.hip_torque[i] = hips[i].torque_nm;
+        out.hip_status[i]=hips[i].status_raw;
         out.motor_received_ns[i] = hips[i].received_ns;
         out.motors_valid &= hips[i].seen && hips[i].continuity_valid;
         out.hip_fault_confirmed |= hips[i].fault_confirmed(now);

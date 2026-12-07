@@ -1,6 +1,7 @@
 #pragma once
 #include "robot/estimation/feedback_estimator.hpp"
 #include "control/math.hpp"
+#include <memory>
 
 namespace direct::control {
 using GainMatrix = std::array<std::array<float, 10>, 4>;
@@ -22,19 +23,20 @@ private:
     std::array<std::array<float, 2>, 2> covariance_{};
     bool initialized_ = false;
 };
+class BoardController;struct BoardDiagnostics;struct OutputRecord;
 class LqrController {
 public:
-    explicit LqrController(const ChassisConfig& config = {}) : config_(config) {}
+    explicit LqrController(const ChassisConfig& config = {});
+    ~LqrController();
     TorqueCommand step(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&);
     void reset();
-    const LqrState& state() const { return state_; }
+    const LqrState& state() const;
+    const BoardDiagnostics& diagnostics()const;
+    bool waiting()const;
+    void observe(const FeedbackFrame&,const EstimatedFeedback&,const ControlRequest&,bool drive_permitted);
+    void submission(const OutputRecord&);
+    std::optional<float> take_length_reset();
 private:
-    ChassisConfig config_;
-    LqrState state_{};
-    VelocityObserver velocity_;
-    LowPass pitch_rate_, yaw_rate_, roll_rate_, height_rate_;
-    std::array<float, 2> evaluated_length_{-1, -1}, reference_rate_{};
-    float position_ = 0, heading_ = 0, previous_velocity_target_ = 0, yaw_limit_ = 0;
-    bool initialized_ = false, position_armed_ = false;
+    std::unique_ptr<BoardController> implementation_;
 };
 }

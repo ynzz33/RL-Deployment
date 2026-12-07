@@ -1,0 +1,208 @@
+// Scripted feedback, not a dynamics simulation or a hardware effect test.
+#include "runtime/chassis_control.hpp"
+#include "runtime/live_input.hpp"
+#include "control/portable_board/gas_spring.hpp"
+#include "control/portable_board/gravity_comp.hpp"
+#include "control/portable_board/jump_process.hpp"
+#include "control/portable_board/fallen_process.hpp"
+#include "control/portable_board/stair_process.hpp"
+#include <iostream>
+#include <set>
+#include <stdexcept>
+using namespace direct::control;
+namespace {
+constexpr int64_t origin=1000000000;
+void check(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
+FeedbackFrame feedback(unsigned tick,float length=0.23f,float angle=0,float pitch=0,float support=100,float length_rate=0,float angle_rate=0,bool inverted=false){
+    FeedbackFrame f;f.now_ns=f.imu_received_ns=f.remote_received_ns=origin+int64_t(tick)*1000000;f.motor_received_ns.fill(f.now_ns);
+    f.motors_valid=f.hips_enabled=f.imu_valid=f.remote_valid=true;
+    // Independent analytic pose fixture for the coincident-hip test mechanism.
+    // Runtime continues using the existing forward solver/Jacobian.
+    const float centre=pi/2-angle,spread=std::acos((length*length+0.21f*0.21f-0.25f*0.25f)/(2*length*0.21f));
+    for(unsigned side=0;side<2;++side){const auto i=2*side;f.hip_position[i]=centre+spread-pi;f.hip_position[i+1]=centre-spread;
+        auto leg=solve_leg(f.hip_position[i]+pi,f.hip_position[i+1],0,0,0.21f,0.25f);
+        check(leg.valid,"analytic fixture pose invalid");const auto& j=leg.jacobian;const auto determinant=j[0][0]*j[1][1]-j[0][1]*j[1][0];
+        f.hip_velocity[i]=(j[1][1]*length_rate-j[0][1]*angle_rate)/determinant;
+        f.hip_velocity[i+1]=(-j[1][0]*length_rate+j[0][0]*angle_rate)/determinant;
+        gravity_leg_result_t g{};Gravity_Comp_Compute(machine->compensation.gravity,length,angle-pitch,&g);
+        const float axial=(support-0.65f*9.81f)/std::max(0.08f,std::cos(angle-pitch))-Gas_Spring_Force(length);
+        const auto tq=leg.torques(axial,g.torque);for(unsigned k=0;k<2;++k)f.hip_torque[i+k]=std::clamp(tq[k],-40.0f,40.0f);
+    }
+    f.imu.quaternion={std::cos(pitch/2),std::sin(pitch/2),0,0};if(inverted)f.imu.quaternion={0,0,-1,0};
+    f.imu.euler_deg[1]=pitch*180/pi;f.imu.acc_g={0,0,1};return f;
+}
+ControlRequest request(){ControlRequest r;r.mode=Mode::Lqr;r.operator_enabled=r.output_permitted=r.normal_balance=true;r.leg_length=0.23f;return r;}
+void bounded(const TickResult&r){if(r.candidate.valid){for(auto x:r.candidate.hips)check(std::isfinite(x)&&std::abs(x)<=40,"hip bound");for(auto x:r.candidate.wheels)check(std::isfinite(x),"wheel finite");}check(!r.fault_latched,"unexpected safety fault during scripted process");}
+TickResult settle(ChassisControl& core,ControlRequest r,unsigned& tick,float length=0.23f){TickResult out;
+    for(unsigned i=0;i<100;++i)out=core.tick(feedback(tick++,length),r);
+    check(out.permit&&out.candidate.valid&&out.process.route==BoardRoute::Normal,"normal observation/entry failed");return out;
+}
+void normal_and_safety(){ChassisControl core;auto r=request();unsigned tick=0;auto first=core.tick(feedback(tick++),r);
+    check(first.status==Status::WaitingObservation&&!first.candidate.valid&&!first.fault_latched,"public observation must precede normal output");settle(core,r,tick);
+    auto stale=feedback(tick++);stale.motor_received_ns[3]-=200000001;auto fault=core.tick(stale,r);
+    check(fault.fault_latched&&fault.disable_requested&&!fault.candidate.valid,"fourth hip timeout does not withdraw");
+    for(unsigned i=0;i<100;++i)check(!core.tick(feedback(tick++),r).permit,"new healthy data automatically rearmed");
+}
+void recovery(bool inverted){ChassisControl core;auto r=request();float length=0.23f,angle=inverted?0.0f:1.25f;bool seen=false,turned=false,normal=false;std::set<unsigned> phases;
+    for(unsigned tick=0;tick<6000;++tick){
+        const auto out=core.tick(feedback(tick,length,angle,0,100,0,0,inverted&&!turned),r);bounded(out);
+        seen|=out.process.route==BoardRoute::Fallen||out.process.route==BoardRoute::Inverted;phases.insert(out.process.recovery_phase);
+        if(inverted&&out.process.recovery_phase==FALLEN_PROCESS_FLIP)turned=true;
+        if(seen&&out.process.route==BoardRoute::Normal&&out.candidate.valid){normal=true;break;}
+        if(seen&&out.process.length_target[0]>0.01f){length=out.process.length_target[0];angle=out.process.angle_target[0];}
+    }
+    if(!normal){std::cerr<<"recovery inverted="<<inverted<<" phases=";for(auto p:phases)std::cerr<<p<<',';std::cerr<<'\n';}
+    check(seen&&normal,inverted?"inverted recovery did not hand off to normal":"self-rise did not hand off to normal");
+    if(inverted)check(turned,"inverted recovery did not execute FLIP");
+}
+void air_landing(){ChassisControl core;auto r=request();unsigned tick=0;settle(core,r,tick);bool flight=false,landed=false,reset=false;
+    for(unsigned i=0;i<700;++i){const float length=flight?0.19f:0.23f;const float support=flight?100.0f:0.0f;
+        auto out=core.tick(feedback(tick++,length,0,0,support),r);bounded(out);
+        if(out.process.route==BoardRoute::Flight){flight=true;check(out.candidate.wheels[0]==0&&out.candidate.wheels[1]==0,"AIR drives wheels");}
+        if(out.leg_length_reset){r.leg_length=*out.leg_length_reset;reset=true;}
+        if(flight&&out.process.route==BoardRoute::Normal&&out.candidate.valid){landed=true;break;}
+    }check(flight&&landed&&reset&&r.leg_length==0.2f,"AIR/landing/reference reset/handoff failed");
+}
+void jump(){ChassisConfig cfg;cfg.jump.process.confirmed=1;ChassisControl core(cfg);auto r=request();unsigned tick=0;settle(core,r,tick);r.jump=true;
+    std::set<unsigned> phases;TickResult out;float length=0.23f;bool done=false;unsigned flight_ticks=0;
+    for(unsigned i=0;i<1200;++i){float support=100,rate=0;
+        const auto phase=out.process.jump_phase;
+        if(phase==JUMP_PROCESS_CROUCH)length=cfg.jump.process.crouch_len;
+        else if(phase==JUMP_PROCESS_THRUST){length=0.29f;rate=0.4f;support=0;}
+        else if(phase==JUMP_PROCESS_FLIGHT){support=0;length=out.process.length_target[0];if(++flight_ticks>60){length=0.24f;rate=-0.6f;support=100;}}
+        else if(phase==JUMP_PROCESS_LAND||phase==JUMP_PROCESS_HANDOFF)length=cfg.jump.process.land_len;
+        out=core.tick(feedback(tick++,length,0,0,support,rate),r);bounded(out);phases.insert(out.process.jump_phase);
+        if(out.leg_length_reset)r.leg_length=*out.leg_length_reset;
+        if(out.process.jump_reason==JUMP_EXIT_COMPLETE){done=true;r.jump=false;break;}
+    }
+    if(!done){std::cerr<<"jump phases=";for(auto p:phases)std::cerr<<p<<',';std::cerr<<" final reason="<<int(out.process.jump_reason)<<'\n';}
+    check(done&&phases.count(JUMP_PROCESS_THRUST)&&phases.count(JUMP_PROCESS_FLIGHT)&&phases.count(JUMP_PROCESS_LAND)&&phases.count(JUMP_PROCESS_HANDOFF),"jump full pipeline incomplete");
+    auto next=core.tick(feedback(tick++,cfg.jump.process.land_len),r);bounded(next);check(next.process.route==BoardRoute::Normal&&next.candidate.valid,"jump did not return to normal");
+}
+void stair(){ChassisConfig cfg;cfg.jump.process.confirmed=1;ChassisControl core(cfg);auto r=request();r.leg_length=0.31f;unsigned tick=0;settle(core,r,tick,0.31f);bool seen=false,done=false;float length=0.31f,angle=0;std::set<unsigned> phases;TickResult out;
+    for(unsigned i=0;i<3000;++i){float rate=0;if(!seen){angle=i<10?0.0f:-0.03f;rate=i<10?0.0f:-1.5f;}
+        if(seen)r.jump=true; // A blocked gesture must not be queued after stair completion.
+        auto in=feedback(tick++,length,angle,0,100,0,rate);in.wheel_velocity={2,2};out=core.tick(in,r);bounded(out);
+        seen|=out.process.route==BoardRoute::Stair;phases.insert(out.process.stair_phase);
+        if(seen&&out.process.length_target[0]>0.01f){length=out.process.length_target[0];angle=out.process.angle_target[0];}
+        if(seen&&out.process.stair_reason==STAIR_EXIT_COMPLETE&&out.process.route==BoardRoute::Normal&&out.candidate.valid){done=true;break;}
+    }
+    if(!done){std::cerr<<"stair seen="<<seen<<" phases=";for(auto p:phases)std::cerr<<p<<',';std::cerr<<" reason="<<int(out.process.stair_reason)<<'\n';}
+    check(seen&&done&&phases.count(STAIR_PROCESS_SWING)&&phases.count(STAIR_PROCESS_RETRACT),"stair detection/process/delegation/handoff incomplete");
+    auto next=core.tick(feedback(tick++,length,angle),r);check(next.process.jump_phase==JUMP_PROCESS_IDLE,"jump request during stair was queued for later actuation");
+}
+void recovery_budget(){ChassisControl core;auto r=request();bool waiting=false,faulted=false;unsigned tick=0;
+    for(;tick<15000;++tick){const auto out=core.tick(feedback(tick,0.23f,1.25f),r);
+        waiting|=out.process.route==BoardRoute::WithdrawWait;
+        if(out.fault_latched){faulted=true;check(!out.candidate.valid&&out.disable_requested,"exhausted recovery did not withdraw");break;}
+    }
+    check(waiting&&faulted,"stalled recovery ignored finite retry budget");
+    for(unsigned i=0;i<100;++i)check(!core.tick(feedback(++tick),r).permit,"retry-exhaustion fault auto-recovered");
+}
+void rl_jump_profile(){for(bool available:{false,true}){
+    ChassisConfig cfg;cfg.rl.jump_model_available=available;ChassisControl core(cfg);auto r=request();r.mode=Mode::Rl;r.jump_policy_standby=true;bool requested=false,unavailable=false;
+    for(unsigned tick=0;tick<150;++tick){r.jump=tick>=60;auto out=core.tick(feedback(tick),r);
+        if(out.policy_requested){
+            if(out.policy.profile==PolicyProfile::Jump){requested=true;check(std::abs(out.policy.observation[8]-1.1f)<1e-6f,"jump model height conversion");}
+            auto wrong=PolicyResult{out.policy,{},true};wrong.input.profile=out.policy.profile==PolicyProfile::Walk?PolicyProfile::Jump:PolicyProfile::Walk;
+            check(!core.accept_policy(wrong,out.now_ns),"wrong-profile result adopted");
+            check(core.accept_policy({out.policy,{},true},out.now_ns),"selected-profile result refused");
+        }
+        if(out.status==Status::PolicyUnavailable){unavailable=true;check(out.fault_latched&&!out.candidate.valid,"missing jump model did not lock safely");break;}
+    }
+    check(available?requested&&!unavailable:unavailable&&!requested,"RL jump model selection/missing-model protection");
+}}
+void repeated_recovery(){
+    ChassisControl core;auto r=request();unsigned tick=0;
+    for(unsigned episode=0;episode<2;++episode){
+        float length=0.23f,angle=1.25f;bool seen=false,done=false;
+        for(unsigned i=0;i<6000;++i){
+            auto out=core.tick(feedback(tick++,length,angle),r);
+            check(!out.fault_latched,"second fall inherited completed recovery and faulted");
+            seen|=out.process.route==BoardRoute::Fallen;
+            if(seen&&out.process.route==BoardRoute::Normal&&out.candidate.valid){done=true;break;}
+            if(seen&&out.process.length_target[0]>0.01f){length=out.process.length_target[0];angle=out.process.angle_target[0];}
+        }
+        check(seen&&done,"repeated recovery did not complete");
+        for(unsigned i=0;i<100;++i)bounded(core.tick(feedback(tick++,length,angle),r));
+    }
+}
+void wall_clock_terminal(){
+    ChassisControl core;auto r=request();r.mode=Mode::Rl;bool fault=false;
+    for(unsigned elapsed_ms=0;elapsed_ms<=1012;elapsed_ms+=2){
+        auto out=core.tick(feedback(elapsed_ms,0.23f,0,0,100,0,0,true),r);
+        if(out.policy_requested)check(core.accept_policy({out.policy,{},true},out.now_ns),"jitter test policy result");
+        if(out.fault_latched){check(out.status==Status::RlFailed,"jitter test failed for unrelated reason");fault=true;break;}
+    }
+    check(fault,"1010ms RL terminal deadline was stretched by skipped ticks");
+}
+void configured_initial_length(){
+    ChassisConfig cfg;cfg.rc.len_init=0.22f;LiveInput input(cfg);
+    direct::Dr16Sample rc{};rc.s1=2;rc.s2=3;input.remote(rc,origin);
+    check(input.request(origin,true,true).leg_length==cfg.rc.len_init,"rc.len_init not consumed by live input");
+}
+void independent_policy_deadlines(){
+    for(bool unavailable:{false,true}){
+        ChassisConfig cfg;cfg.rl.ready_timeout_ns=unavailable?17000000:200000000;
+        cfg.rl.action_timeout_ns=unavailable?200000000:17000000;
+        ChassisControl core(cfg);auto r=request();r.mode=Mode::Rl;int first_failure=-1;bool waiting=false;
+        for(unsigned tick=0;tick<45;++tick){
+            auto out=core.tick(feedback(tick),r);
+            if(unavailable&&out.policy_requested&&tick==10)
+                check(!core.accept_policy({out.policy,{},false},out.now_ns),"invalid inference must not publish an action");
+            if(out.status==Status::WaitingPolicy){waiting=true;check(!out.candidate.valid&&!out.permit&&!out.fault_latched,"waiting for action must send no force");}
+            if(out.fault_latched){check(out.status==Status::PolicyTimeout,"unexpected policy failure");first_failure=int(tick);break;}
+        }
+        check(first_failure==(unavailable?27:17),"ready/action deadlines are not independent configured clocks");
+        check(!unavailable||waiting,"unavailable action skipped configured waiting interval");
+        check(core.tick(feedback(46),r).fault_latched,"policy deadline fault auto-recovered");
+    }
+}
+void configured_detector_and_imu(){
+    ChassisConfig quick;quick.air.time_on=0.008f;
+    ChassisControl fast(quick),normal;auto r=request();TickResult a,b;
+    for(unsigned tick=0;tick<15;++tick){a=fast.tick(feedback(tick),r);b=normal.tick(feedback(tick),r);}
+    check(a.candidate.valid&&!b.candidate.valid,"configured AIR confirmation or controller parameter isolation failed");
+    ChassisConfig changed;changed.imu.gyr_sign[0]=1;changed.imu.eul_sign[1]=-1;
+    FeedbackEstimator e(changed),base;auto f=feedback(0);f.imu.gyro_deg_s={1,2,3};f.imu.euler_deg[1]=7;
+    const auto modified=e.update(f);const auto ordinary=base.update(f);
+    check(modified.imu.gyro[0]==-ordinary.imu.gyro[0]&&modified.imu.pitch==-ordinary.imu.pitch,"configured IMU mapping not consumed");
+    ChassisConfig small;small.fallen.trigger_angle=0.05f;
+    ChassisControl recovery_core(small);unsigned tick=0;settle(recovery_core,r,tick);bool seen=false;
+    for(unsigned i=0;i<120;++i){auto out=recovery_core.tick(feedback(tick++,0.23f,0.2f),r);seen|=out.process.route==BoardRoute::Fallen;}
+    check(seen,"configured fallen detector not connected to process routing");
+}
+void wall_clock_air(){
+    ChassisControl core;auto r=request();TickResult out;
+    for(unsigned ms=0;ms<=52;ms+=2)out=core.tick(feedback(ms),r);
+    check(out.candidate.valid&&out.process.route==BoardRoute::Normal,"AIR initial support timer stretched by skipped ticks");
+}
+void process_cancel_and_held_jump(){
+    ChassisConfig cfg;cfg.jump.process.confirmed=1;ChassisControl core(cfg);auto r=request();unsigned tick=0;
+    settle(core,r,tick);r.jump=true;
+    auto active=core.tick(feedback(tick++),r);
+    check(active.process.jump_phase==JUMP_PROCESS_CROUCH,"jump cancellation fixture did not start");
+    auto off=r;off.operator_enabled=false;
+    auto stopped=core.tick(feedback(tick++),off);
+    check(stopped.disable_requested&&!stopped.candidate.valid,"operator release did not withdraw active jump");
+    // Re-enter while the gesture is still held: it is not a new jump edge.
+    for(unsigned i=0;i<100;++i){auto out=core.tick(feedback(tick++),r);check(out.process.jump_phase==JUMP_PROCESS_IDLE,"held gesture restarted cancelled jump");}
+    r.jump=false;bounded(core.tick(feedback(tick++),r));r.jump=true;
+    auto fresh=core.tick(feedback(tick++),r);
+    check(fresh.process.jump_phase==JUMP_PROCESS_CROUCH,"fresh post-cancel jump edge refused");
+}
+}
+int main(int argc,char**argv){try{
+    const std::string selected=argc>1?argv[1]:"all";
+    if(selected=="reentry"||selected=="all")repeated_recovery();
+    if(selected=="clock"||selected=="all")wall_clock_terminal();
+    if(selected=="config"||selected=="all")configured_initial_length();
+    if(selected=="deadlines"||selected=="all")independent_policy_deadlines();
+    if(selected=="consumers"||selected=="all")configured_detector_and_imu();
+    if(selected=="air-clock"||selected=="all")wall_clock_air();
+    if(selected=="cancel"||selected=="all")process_cancel_and_held_jump();
+    if(selected!="all")return 0;
+    normal_and_safety();std::cout<<"PASS normal entry and safety latch\n";recovery(false);recovery(true);std::cout<<"PASS ordinary/inverted recovery complete handoff\n";
+    air_landing();std::cout<<"PASS flight/landing/reference reset\n";jump();std::cout<<"PASS jump complete pipeline\n";stair();std::cout<<"PASS stair auto-trigger and complete pipeline\n";
+    recovery_budget();std::cout<<"PASS recovery budget and terminal latch\n";rl_jump_profile();std::cout<<"PASS RL walk/jump profile dispatch and missing-model latch\n";
+}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

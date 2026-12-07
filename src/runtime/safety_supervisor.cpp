@@ -1,19 +1,22 @@
 #include "safety_supervisor.hpp"
+#include "feedback_deadlines.hpp"
 #include <algorithm>
 #include <utility>
 
 namespace direct::control {
 bool SafetySupervisor::fresh(int64_t now, int64_t received, int64_t timeout) const {
-    return received >= 0 && received <= now && now - received <= timeout;
+    return source_fresh(now, received, timeout);
 }
 void SafetySupervisor::trip(Status reason, int64_t now_ns) {
     if (fault_ == Status::Idle) {
         fault_ = reason;
         fault_since_ns_ = now_ns >= 0 ? now_ns : last_now_ns_;
-        release_received_ns_ = -1;
-        release_seen_ = false;
         pending_withdraw_ = true;
     }
+    // A repeated trip also invalidates an earlier release acknowledgement;
+    // restoring a bad request later must not consume an old OFF as authority.
+    release_received_ns_ = -1;
+    release_seen_ = false;
     status_ = fault_;
     arming_since_ = active_since_ = -1;
     enable_requested_ = false;
@@ -29,17 +32,21 @@ SafetyDecision SafetySupervisor::decision() {
         std::exchange(enable_requested_, false), std::exchange(pending_withdraw_, false), fault_ != Status::Idle};
 }
 Status SafetySupervisor::base_health(const FeedbackFrame& in, bool imu_valid) const {
-    if (!in.remote_valid || !fresh(in.now_ns, in.remote_received_ns, config_.remote_timeout_ns)) return Status::RemoteTimeout;
-    if (!in.imu_valid || !fresh(in.now_ns, in.imu_received_ns, config_.imu_timeout_ns)) return Status::ImuTimeout;
+    const auto deadline = feedback_deadline_status(in, config_, false);
+    if (deadline != Status::Running) return deadline;
     if (!imu_valid) return Status::InvalidFeedback;
-    for (unsigned i = 4; i < 6; ++i)
-        if (!fresh(in.now_ns, in.motor_received_ns[i], config_.dji_timeout_ns)) return Status::DjiTimeout;
     if (in.hip_fault_confirmed) return Status::MotorFault;
     return Status::Running;
 }
 SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in, const ControlRequest& request, bool imu_valid) {
     last_now_ns_ = in.now_ns;
     enable_requested_ = false;
+    if (in.transport_fault) { trip(Status::TransportFault); return decision(); }
+    // A disconnected source must not masquerade as an intentional operator release.
+    if (fault_ == Status::Idle && (active_since_ >= 0 || enable_sent_)) {
+        const auto health = base_health(in, imu_valid);
+        if (health != Status::Running) { trip(health); return decision(); }
+    }
     const bool released = !request.operator_enabled || request.mode == Mode::Idle;
     const bool fresh_release = released && in.remote_valid && fresh(in.now_ns, in.remote_received_ns, config_.remote_timeout_ns);
     const bool wanted = !released && request.output_permitted;
@@ -48,8 +55,14 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in, const Control
             release_seen_ = true;
             release_received_ns_ = in.remote_received_ns;
         }
-        if (!release_seen_ || !wanted || in.remote_received_ns <= release_received_ns_ ||
-            base_health(in, imu_valid) != Status::Running) return decision();
+        if (!release_seen_ || released || in.remote_received_ns <= release_received_ns_) return decision();
+        if (!wanted || base_health(in, imu_valid) != Status::Running) {
+            // An ON request made while inputs are still bad is not a pending
+            // authorization to start later when the missing source returns.
+            release_seen_ = false;
+            release_received_ns_ = -1;
+            return decision();
+        }
         fault_ = Status::Idle;
         release_seen_ = false;
         restart_session();
@@ -72,7 +85,8 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in, const Control
         if (arming_since_ < 0) arming_since_ = in.now_ns;
         bool confirmed = in.hips_enabled;
         for (unsigned i = 0; i < 4; ++i)
-            confirmed &= in.motor_received_ns[i] >= arming_since_ && in.motor_received_ns[i] <= in.now_ns;
+            confirmed &= in.motor_received_ns[i] >= arming_since_ &&
+                fresh(in.now_ns, in.motor_received_ns[i], config_.active_dm_timeout_ns);
         if (!confirmed) {
             status_ = Status::WaitingEnable;
             if (!enable_sent_) { enable_requested_ = true; enable_sent_ = true; }
@@ -82,7 +96,7 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in, const Control
     }
     for (unsigned i = 0; i < 4; ++i) {
         const auto last = in.motor_received_ns[i];
-        if (last < 0 || last > in.now_ns || in.now_ns - std::max(active_since_, last) > config_.active_dm_timeout_ns) {
+        if (!fresh(in.now_ns, last, config_.active_dm_timeout_ns)) {
             trip(Status::DmTimeout);
             return decision();
         }

@@ -20,6 +20,7 @@ struct OutputRecord {
     unsigned disable_attempts = 0, disable_accepted = 0;
     bool dispatched = false, fault_latched = false;
     bool interrupted = false, withdrawn = false;
+    Status fault_status = Status::Idle;
 };
 class MotorSender {
 public:
@@ -27,16 +28,18 @@ public:
     // The implementation binds BusRole to a verified device identity.
     // true means local transport acceptance, not remote execution.
     virtual bool send(const MotorFrame& frame) noexcept = 0;
+    virtual Status failure_status() const noexcept { return Status::TransportFault; }
 };
 class MotorOutput {
 public:
     explicit MotorOutput(const ChassisConfig& config = {}) : config_(config) {}
     OutputRecord apply(const TickResult& tick, MotorSender& sender, const std::atomic<bool>* stop = nullptr);
-    void reset_fault() { fault_ = false; }
+    void reset_fault() { fault_ = false; fault_status_ = Status::Idle; }
     bool fault_latched() const { return fault_; }
     static std::array<MotorFrame, 5> encode(const TorqueCommand& adopted, const ChassisConfig& config = {});
 private:
     ChassisConfig config_;
     bool fault_ = false;
+    Status fault_status_ = Status::Idle;
 };
 }

@@ -1,0 +1,254 @@
+#include "board_controller.hpp"
+#include "runtime/motor_output.hpp"
+#include "runtime/feedback_deadlines.hpp"
+#include "control/portable_board/air_detection.hpp"
+#include "control/portable_board/control_condition.hpp"
+#include "control/portable_board/fallen_process.hpp"
+#include "control/portable_board/jump_process.hpp"
+#include "control/portable_board/stair_detection.hpp"
+#include "control/portable_board/stair_process.hpp"
+#include "control/portable_board/leg_balance.hpp"
+#include "control/portable_board/slip.hpp"
+#include "control/portable_board/pitch_world.hpp"
+#include "control/portable_board/parameter_initialization.hpp"
+#include <algorithm>
+#include <cstring>
+namespace direct::control {
+namespace {
+// The imported scalar algorithms publish a few diagnostic globals. TLS plus
+// scoped value ownership preserves original methods without sharing histories
+// between C++ controller instances or adding RTOS critical sections.
+struct Globals {
+    air_detection_t air{};fallen_detection_t fallen{};control_condition_t condition{};
+    fallen_process_ctx_t recovery{};jump_process_t jump{};stair_process_t stair{};
+    stair_detection_t stair_detector{};motion_guard_t guard{};lqr_debug_t debug{};
+    air_param_t air_parameters=Board_Default_air_param();
+    fallen_detection_param_t fallen_parameters=Board_Default_fallen_detection_param();
+    control_condition_param_t condition_parameters=Board_Default_control_condition_param();
+    slip_param_t slip_parameters=Board_Default_slip_param();
+    fallen_process_param_t recovery_parameters=Board_Default_fallen_process_param();
+};
+Globals capture(){Globals g;g.air=air_detection;g.fallen=fallen_detection;g.condition=control_condition;
+    g.recovery=fallen_process_control;g.jump=jump_process;g.stair=stair_process;g.stair_detector=stair_detection;
+    g.guard=motion_guard;g.debug=lqr_debug;g.air_parameters=air_param;g.fallen_parameters=fallen_detection_param;
+    g.condition_parameters=control_condition_param;g.slip_parameters=slip_param;g.recovery_parameters=fallen_process_param;return g;}
+void load(const Globals&g){air_detection=g.air;fallen_detection=g.fallen;control_condition=g.condition;
+    fallen_process_control=g.recovery;jump_process=g.jump;stair_process=g.stair;stair_detection=g.stair_detector;
+    motion_guard=g.guard;lqr_debug=g.debug;air_param=g.air_parameters;fallen_detection_param=g.fallen_parameters;
+    control_condition_param=g.condition_parameters;slip_param=g.slip_parameters;fallen_process_param=g.recovery_parameters;}
+struct ModelScope {
+    Globals previous=capture();Globals& owned;const machine_cfg_t* old_machine=machine;
+    ModelScope(Globals& g,const machine_cfg_t& model):owned(g){load(g);machine=&model;}
+    ~ModelScope(){owned=capture();load(previous);machine=old_machine;}
+};
+leg_state_t adapt_leg(const LegState& leg,const FeedbackFrame& f,unsigned side,const ChassisConfig& cfg){
+    leg_state_t out{};const unsigned i=2*side;out.config={cfg.upper_length,cfg.lower_length,cfg.leg_angle_offset[side]};
+    out.input={f.hip_position[i]+pi,f.hip_position[i+1],f.hip_velocity[i],f.hip_velocity[i+1]};
+    auto& o=out.output;o.virtual_leg_length=leg.length;o.virtual_leg_angle=leg.angle;
+    o.d_virtual_leg_length=leg.length_rate;o.d_virtual_leg_angle=leg.angle_rate;o.valid=o.force_valid=uint8_t(leg.valid);
+    for(unsigned r=0;r<2;++r)for(unsigned c=0;c<2;++c){o.leg_jac[r][c]=leg.jacobian[r][c];o.force_map[c][r]=leg.jacobian[r][c];}
+    o.force_det=o.force_map[0][0]*o.force_map[1][1]-o.force_map[0][1]*o.force_map[1][0];return out;
+}
+imu_state_t adapt_imu(const ImuState& body){
+    imu_state_t out{};std::copy(body.quaternion.begin(),body.quaternion.end(),out.quat);
+    std::copy(body.gyro.begin(),body.gyro.end(),out.gyro_rad_s);std::copy(body.acceleration.begin(),body.acceleration.end(),out.acc_g);
+    // Source ATTITUDE_ROLL is the physical pitch channel, as used throughout
+    // the existing board algorithms. Keep pitch_world distinct from Euler.
+    out.euler_rad[ATTITUDE_PITCH]=body.roll;out.euler_rad[ATTITUDE_ROLL]=body.pitch;out.euler_rad[ATTITUDE_YAW]=body.yaw;
+    for(unsigned i=0;i<3;++i)out.euler_deg[i]=out.euler_rad[i]*180.0f/pi;
+    const auto*q=out.quat;const float r20=2*(q[1]*q[3]-q[0]*q[2]),r21=2*(q[2]*q[3]+q[0]*q[1]),r22=1-2*(q[1]*q[1]+q[2]*q[2]);
+    out.accel_vertical=(r20*out.acc_g[0]-r21*out.acc_g[1]-r22*out.acc_g[2]-1)*9.81f;
+    out.online=uint8_t(body.valid&&std::isfinite(out.accel_vertical));
+    out.pitch_world_valid=uint8_t(out.online&&Pitch_World_Calc(body.pitch,out.quat,&out.pitch_world));return out;
+}
+}
+struct BoardController::Impl {
+    struct control_frame_t {
+        imu_state_t imu{};leg_state_t left{},right{};rc_command_t rc{};leg_compensation_values_t compensation{};
+        float wheel_vel[2]{},joint_torque[4]{};float height=0,process_dt=MACHINE_LQR_DT;
+        uint32_t now_ms=0;uint8_t height_valid=0,drive_permit=0,joint_ready=0,fallen=0,landed=0,nonfallen_drive_permit=0,recovery_permit=0,entered_fallen=0,compensation_requested=0;
+    } frame;
+    enum PostPhase {CONTROL_POSTPROCESS_RUN,CONTROL_POSTPROCESS_WITHDRAW_WAIT,CONTROL_POSTPROCESS_RECHECK};
+    struct {PostPhase phase=CONTROL_POSTPROCESS_RUN;uint32_t wait_start_ms=0,flight_start_ms=0;uint8_t flight_timing=0,recovery_retry=0,exhausted=0;} control_postprocess;
+    struct {uint8_t fallen=0;} robot_state;
+    ChassisConfig config;machine_cfg_t model=Board_Default_Parameters();Globals globals;
+    lqr_state_t lqr_state{};leg_balance_t leg_balance{};slip_state_t slip_control{};
+    fallen_process_ctx_t stair_normal_control{};
+    rc_command_t rc_command{};
+    bool lqr_running=false,stair_owned_previous=false,waiting_=true,last_jump=false,jump_gesture_seeded=false;
+    bool submission_valid=false;TorqueCommand submitted{};
+    int64_t observed_ns=-1;
+    LqrState exported{};BoardDiagnostics diagnostic{};std::optional<float> length_reset;
+    explicit Impl(const ChassisConfig& cfg):config(cfg){
+        model.lqr=cfg.lqr;model.rc=cfg.rc;model.stair=cfg.stair;model.jump=cfg.jump;
+        model.imu=cfg.imu;model.compensation=cfg.compensation;model.recovery=cfg.recovery;
+        globals.air_parameters=cfg.air;globals.fallen_parameters=cfg.fallen;globals.condition_parameters=cfg.condition;
+        globals.slip_parameters=cfg.slip;globals.recovery_parameters=cfg.recovery_process;
+        model.leg.leg_lu=cfg.upper_length;model.leg.leg_lg=cfg.lower_length;model.leg.leg_len_min=cfg.min_leg_length;model.leg.leg_len_max=cfg.max_leg_length;
+        for(unsigned i=0;i<2;++i)model.leg.leg_off_phi0[i]=cfg.leg_angle_offset[i];
+        model.wheel.dji_gear_ratio=cfg.wheel_reduction;model.wheel.dji_trq_clamp=cfg.wheel_torque_limit;
+        ModelScope scope(globals,model);LQR_Init(&lqr_state);Leg_Balance_Init(&leg_balance);Slip_Reset(&slip_control);
+        Fallen_Process_Init(&fallen_process_control);Fallen_Process_Init(&stair_normal_control);
+        fallen_process_control.lifecycle.enabled=uint8_t(cfg.ground_recovery);fallen_process_control.lifecycle.recovery_enabled=uint8_t(cfg.inverted_recovery);
+        Jump_Process_Init(&jump_process);Stair_Process_Init(&stair_process);Stair_Detection_Reset(&stair_detection);
+        Air_Detection_Reset(&air_detection);Fallen_Detection_Reset(&fallen_detection);Control_Condition_Reset(&control_condition);
+    }
+    uint8_t output_task_lqr_engaged()const{return uint8_t(lqr_running);}
+#include "board_orchestration.inc"
+    void reset_control(){ModelScope scope(globals,model);LQR_Idle();LQR_Init(&lqr_state);Slip_Reset(&slip_control);
+        Fallen_Process_Reset(&fallen_process_control);Fallen_Process_Reset(&stair_normal_control);Stair_Process_Reset(&stair_process);Jump_Process_Reset(&jump_process);
+        submission_valid=false;stair_owned_previous=false;last_jump=false;jump_gesture_seeded=false;exported={};diagnostic={};waiting_=true;length_reset.reset();}
+    void observe(const FeedbackFrame& in,const EstimatedFeedback& state,const ControlRequest& request,bool drive,const ManualBenchPermit* manual=nullptr){
+        if(observed_ns==in.now_ns)return;
+        const float elapsed=observed_ns>=0&&in.now_ns>observed_ns?float(in.now_ns-observed_ns)/1000000000.0f:MACHINE_LQR_DT;
+        observed_ns=in.now_ns;
+        ModelScope scope(globals,model);frame={};frame.process_dt=elapsed;frame.now_ms=uint32_t(in.now_ns/1000000);
+        frame.imu=adapt_imu(state.imu);frame.left=adapt_leg(state.legs[0],in,0,config);frame.right=adapt_leg(state.legs[1],in,1,config);
+        for(unsigned i=0;i<4;++i)frame.joint_torque[i]=in.hip_torque[i];for(unsigned i=0;i<2;++i)frame.wheel_vel[i]=in.wheel_velocity[i];
+        frame.height_valid=Leg_Height_Estimate(&frame.left,&frame.right,&frame.height);
+        bool fresh=in.imu_valid&&source_fresh(in.now_ns,in.imu_received_ns,config.imu_timeout_ns);
+        for(auto time:in.motor_received_ns)fresh&=source_fresh(in.now_ns,time,config.active_dm_timeout_ns);
+        frame.joint_ready=uint8_t(in.motors_valid&&in.hips_enabled&&fresh&&!in.transport_fault&&!in.hip_fault_confirmed);
+        frame.drive_permit=uint8_t(drive&&frame.joint_ready);frame.recovery_permit=frame.nonfallen_drive_permit=frame.drive_permit;
+        // rc_command_t is the legacy algorithm's operator-command structure.
+        // Bench authority comes from a fixed lease, never a fabricated RC frame.
+        frame.rc.online=uint8_t(manual?manual->valid_at(in.now_ns):
+            (in.remote_valid&&source_fresh(in.now_ns,in.remote_received_ns,config.remote_timeout_ns)));
+        frame.rc.mode.strategy=request.mode==Mode::Lqr?CTRL_STRATEGY_LQR:request.mode==Mode::Rl?CTRL_STRATEGY_RL:CTRL_STRATEGY_DISABLE;
+        frame.rc.mode.rc_enable=uint8_t(request.mode!=Mode::Idle);frame.rc.mode.engage=uint8_t(request.operator_enabled);
+        frame.rc.velocity_target=request.velocity;frame.rc.yaw_rate_target=request.yaw_rate;frame.rc.leg_length_target=request.leg_length;
+        frame.rc.jump_sticks_active=uint8_t(request.jump);rc_command=frame.rc;
+        frame.entered_fallen=Control_Detection_Update(&frame);Control_Model_Prepare(&frame);
+        diagnostic.observation_valid=control_condition.valid;diagnostic.air_valid=air_detection.valid;
+        diagnostic.flight=air_detection.flight;diagnostic.landed=frame.landed;
+        for(unsigned i=0;i<2;++i)diagnostic.support_force[i]=air_detection.leg[i].force;
+    }
+    void publish(){
+        diagnostic.measured_length={frame.left.output.virtual_leg_length,frame.right.output.virtual_leg_length};
+        diagnostic.measured_angle={frame.left.output.virtual_leg_angle,frame.right.output.virtual_leg_angle};
+        diagnostic.compensation_requested=frame.compensation_requested;
+        diagnostic.spring_model_valid=frame.compensation.spring.valid;diagnostic.gravity_model_valid=frame.compensation.gravity.valid;
+        std::copy_n(frame.compensation.spring.delta_dm,4,diagnostic.spring_delta.begin());
+        std::copy_n(frame.compensation.gravity.delta_dm,4,diagnostic.gravity_delta.begin());
+        diagnostic.height_control_valid=leg_balance.roll_height.valid;
+        diagnostic.height_estimate=leg_balance.roll_height.x[2];diagnostic.height_reference=leg_balance.roll_height.target[2];
+        diagnostic.height_trim=leg_balance.roll_height.lqr.height_trim;diagnostic.compensation_saturated=leg_balance.compensation.saturated;
+        diagnostic.body_pitch=frame.imu.euler_rad[ATTITUDE_ROLL];diagnostic.body_roll=frame.imu.euler_rad[ATTITUDE_PITCH];
+        diagnostic.recovery_phase=fallen_process_control.lifecycle.phase;diagnostic.recovery_fault=fallen_process_control.lifecycle.fault;
+        diagnostic.recovery_retry=control_postprocess.recovery_retry;diagnostic.post_phase=uint8_t(control_postprocess.phase);diagnostic.recovery_exhausted=control_postprocess.exhausted;
+        diagnostic.jump_phase=jump_process.phase;diagnostic.jump_reason=jump_process.exit_reason;
+        diagnostic.stair_phase=stair_process.phase;diagnostic.stair_reason=stair_process.exit_reason;
+        for(unsigned i=0;i<2;++i){diagnostic.support_force[i]=air_detection.leg[i].force;
+            exported.axial_force[i]=leg_balance.F[i];exported.length_reference[i]=leg_balance.length_ramp[i].out;
+            diagnostic.axial_force[i]=leg_balance.F[i];diagnostic.swing_torque[i]=leg_balance.Tp[i];
+            diagnostic.length_target[i]=leg_balance.length_ramp[i].out;diagnostic.angle_target[i]=model.lqr.reference.leg_trim[i];
+            if(diagnostic.route==BoardRoute::Fallen||diagnostic.route==BoardRoute::Inverted){
+                diagnostic.length_target[i]=fallen_process_control.actuator.length_ramp[i].out;diagnostic.angle_target[i]=fallen_process_control.actuator.angle_target[i];
+            }else if(diagnostic.route==BoardRoute::Stair){diagnostic.length_target[i]=stair_process.length_target[i];diagnostic.angle_target[i]=stair_process.angle_ramp[i].out;
+            }else if(diagnostic.route==BoardRoute::Jump&&jump_process.phase!=JUMP_PROCESS_CROUCH){
+                diagnostic.length_target[i]=jump_process.length_target[i];diagnostic.angle_target[i]=model.lqr.reference.leg_trim[i];
+                diagnostic.axial_force[i]=jump_process.force[i];diagnostic.swing_torque[i]=jump_process.torque[i];
+            }
+        }
+        for(unsigned i=0;i<10;++i){exported.state[i]=lqr_state.x[i];exported.target[i]=lqr_state.target[i];}
+        for(unsigned i=0;i<4;++i){exported.output[i]=lqr_state.u[i];for(unsigned j=0;j<10;++j)exported.gain[i][j]=lqr_state.K[i][j];}
+    }
+    void run_lqr(torque_output_t& torque){
+        if(Control_Postprocess_Inhibited()){LQR_Idle();Slip_Reset(&slip_control);lqr_state.pos=0;lqr_state.pos_armed=0;lqr_state.yaw_target=lqr_state.x[LQR_X_PHI];}
+        else if(!frame.drive_permit||!frame.rc.mode.engage){
+            if(control_condition.condition==CONTROL_FALLEN&&fallen_process_control.lifecycle.enabled&&fallen_process_control.lifecycle.phase!=FALLEN_PROCESS_IDLE&&frame.rc.mode.engage)Compute_LQR_Fallen_Process(&frame,&torque);
+            else LQR_Idle();
+        }else if(!control_condition.valid){}
+        else if(control_condition.condition==CONTROL_FALLEN){if(fallen_process_control.lifecycle.enabled)Compute_LQR_Fallen_Process(&frame,&torque);}
+        else if(control_condition.condition==CONTROL_FLIGHT&&!air_param.control_enabled){}
+        else if(LQR_Engage_Update(&frame))Compute_LQR(&frame,&torque);else LQR_Idle();
+        Control_Postprocess_Flight_Update(uint8_t(frame.drive_permit&&frame.rc.mode.engage&&control_condition.valid&&control_condition.condition==CONTROL_FLIGHT&&air_detection.applied&&torque.valid),frame.now_ms);
+        if(Control_Postprocess_Inhibited()){Torque_Output_Clear(&torque);LQR_Idle();}
+        control_condition.normal_ready=uint8_t(control_condition.valid&&control_condition.condition==CONTROL_NORMAL&&torque.valid);
+    }
+    jump_process_input_t jump_input(bool normal_valid){
+        jump_process_input_t input{};input.leg[0]=&frame.left;input.leg[1]=&frame.right;input.compensation=&frame.compensation;
+        input.pitch=frame.imu.euler_rad[ATTITUDE_ROLL];input.pitch_rate=frame.imu.gyro_rad_s[1];
+        input.roll=frame.imu.euler_rad[ATTITUDE_PITCH];input.roll_rate=frame.imu.gyro_rad_s[0];input.now_ms=frame.now_ms;
+        input.support_valid=air_detection.valid;input.normal_valid=uint8_t(normal_valid);
+        input.permit=uint8_t(frame.drive_permit&&frame.joint_ready&&frame.rc.mode.engage);
+        for(unsigned i=0;i<2;++i){input.support[i]=air_detection.leg[i].force;input.normal_torque[i]=leg_balance.Tp[i];input.normal_wheel[i]=leg_balance.cmd.dji[i];
+            const float length=i?frame.right.output.virtual_leg_length:frame.left.output.virtual_leg_length;
+            const float fraction=clampf((length-0.14f)/0.19f,0,1);
+            input.static_force[i]=machine->lqr.roll_height.support_force[i]+(MACHINE_HEIGHT_TRIM_ENABLE?MACHINE_HEIGHT_TRIM_LOW_N+fraction*(MACHINE_HEIGHT_TRIM_HIGH_N-MACHINE_HEIGHT_TRIM_LOW_N):0);}
+        return input;
+    }
+    TorqueCommand compute(const FeedbackFrame& in,const EstimatedFeedback& state,const ControlRequest& request){
+        observe(in,state,request,true);ModelScope scope(globals,model);torque_output_t torque{};waiting_=false;
+        diagnostic.jump_rejected=request.jump&&!model.jump.process.confirmed;
+        const bool edge=jump_gesture_seeded&&request.jump&&!last_jump;
+        last_jump=request.jump;jump_gesture_seeded=true;
+        if(Stair_Process_Owns_Output(&stair_process)){
+            if(!stair_owned_previous)Control_Stair_Balance_Reset();stair_owned_previous=true;Compute_Stair(&frame,&torque);diagnostic.route=BoardRoute::Stair;
+        }else{
+            if(stair_owned_previous){Control_Stair_Balance_Reset();stair_owned_previous=false;}
+            // Consume the public transition once, before rebuilding balance state,
+            // just as the board execution task does. Keep the retry budget.
+            if(frame.entered_fallen){
+                Fallen_Process_Reset(&fallen_process_control);
+                fallen_process_control.lifecycle.retry=control_postprocess.recovery_retry;
+                frame.entered_fallen=0;
+            }
+            Control_State_Update(&frame,0);
+            bool observer=leg_balance.roll_height.valid&&leg_balance.cmd.valid&&submission_valid&&!leg_balance.compensation.saturated&&air_detection.valid&&air_detection.initialized&&!air_detection.flight;
+            for(unsigned i=0;i<4;++i)observer&=leg_balance.cmd.dm[i]==submitted.hips[i];
+            for(unsigned i=0;i<2;++i)observer&=air_detection.leg[i].force>air_param.force_on;
+            Roll_Height_Begin_Tick(&leg_balance.roll_height,uint8_t(frame.drive_permit&&control_condition.valid&&control_condition.condition==CONTROL_NORMAL&&!Control_Postprocess_Inhibited()),uint8_t(observer));
+            if(jump_process.phase==JUMP_PROCESS_CROUCH)
+                frame.rc.leg_length_target=0.5f*(jump_process.length_target[0]+jump_process.length_target[1]);
+            if(jump_process.phase==JUMP_PROCESS_LAND||jump_process.phase==JUMP_PROCESS_HANDOFF)
+                frame.rc.leg_length_target=model.jump.process.land_len;
+            if(jump_process.phase==JUMP_PROCESS_HANDOFF)Control_Condition_Recovery_Ready(&control_condition);
+            run_lqr(torque);
+            diagnostic.route=control_condition.condition==CONTROL_FALLEN?(fallen_detection.inverted?BoardRoute::Inverted:BoardRoute::Fallen):control_condition.condition==CONTROL_FLIGHT?BoardRoute::Flight:BoardRoute::Normal;
+            const bool ordinary=torque.valid&&control_condition.valid&&control_condition.condition==CONTROL_NORMAL;
+            auto ji=jump_input(ordinary);
+            if(edge&&!Stair_Process_Owns_Output(&stair_process)&&control_condition.normal_ready){
+                if(!Jump_Process_Begin(&jump_process,&model.jump.process,&ji))diagnostic.jump_rejected=true;
+            }
+            if(jump_process.phase!=JUMP_PROCESS_IDLE){
+                if(Jump_Process_Advance_Exit(&jump_process,&model.jump.process,frame.now_ms)){Air_Detection_Reset(&air_detection);Control_Condition_Reset(&control_condition);}
+                if(jump_process.phase==JUMP_PROCESS_RECHECK){if(control_condition.valid)Jump_Process_Reset(&jump_process);else Torque_Output_Clear(&torque);}
+                else{
+                    const bool was_handoff=jump_process.phase==JUMP_PROCESS_HANDOFF;
+                    Jump_Process_Update(&jump_process,&model.jump.process,&ji,frame.process_dt,&torque);
+                    if(was_handoff&&jump_process.phase==JUMP_PROCESS_HANDOFF&&ji.normal_valid){
+                        Jump_Process_Complete(&jump_process,frame.now_ms);length_reset=model.jump.process.land_len;
+                    }
+                }
+                diagnostic.route=BoardRoute::Jump;
+            }
+        }
+        if(frame.landed){length_reset=frame.rc.leg_length_target;}
+        if(Control_Postprocess_Inhibited()){diagnostic.route=BoardRoute::WithdrawWait;waiting_=!control_postprocess.exhausted;}
+        if(!control_condition.valid&&!torque.valid)waiting_=true;
+        if(stair_process.phase==STAIR_PROCESS_WAIT||stair_process.phase==STAIR_PROCESS_RECHECK||jump_process.phase==JUMP_PROCESS_WAIT||jump_process.phase==JUMP_PROCESS_RECHECK)waiting_=true;
+        if(control_postprocess.exhausted){waiting_=false;diagnostic.route=BoardRoute::Failed;}
+        if(!torque.valid&&!waiting_){diagnostic.route=BoardRoute::Failed;}
+        if(diagnostic.route==BoardRoute::Normal&&!control_condition.valid)diagnostic.route=BoardRoute::Observe;
+        publish();exported.valid=torque.valid&&diagnostic.route==BoardRoute::Normal;
+        TorqueCommand out;out.valid=torque.valid;
+        std::copy_n(torque.dm,4,out.hips.begin());std::copy_n(torque.dji,2,out.wheels.begin());return out;
+    }
+};
+BoardController::BoardController(const ChassisConfig&cfg):impl_(std::make_unique<Impl>(cfg)){}
+BoardController::~BoardController()=default;
+void BoardController::reset(){impl_->reset_control();}
+void BoardController::observe(const FeedbackFrame&f,const EstimatedFeedback&s,const ControlRequest&r,bool drive){impl_->observe(f,s,r,drive);}
+TorqueCommand BoardController::step(const FeedbackFrame&f,const EstimatedFeedback&s,const ControlRequest&r){return impl_->compute(f,s,r);}
+TorqueCommand BoardController::step_manual_bench(const FeedbackFrame&f,const EstimatedFeedback&s,const ControlRequest&r,const ManualBenchPermit&p){
+    if(!p.valid_at(f.now_ns)||r.mode!=Mode::Lqr)return {};
+    impl_->observe(f,s,r,true,&p);return impl_->compute(f,s,r);
+}
+const LqrState&BoardController::state()const{return impl_->exported;}
+const BoardDiagnostics&BoardController::diagnostics()const{return impl_->diagnostic;}
+bool BoardController::waiting()const{return impl_->waiting_;}
+void BoardController::submission(const OutputRecord&r){auto&x=*impl_;x.submission_valid=r.dispatched&&!r.withdrawn&&!r.fault_latched&&r.applied.valid;
+    for(bool accepted:r.accepted)x.submission_valid&=accepted;x.submitted=r.applied;}
+std::optional<float>BoardController::take_length_reset(){auto result=impl_->length_reset;impl_->length_reset.reset();return result;}
+}
