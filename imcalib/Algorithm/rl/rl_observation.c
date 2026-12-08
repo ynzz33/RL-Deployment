@@ -7,8 +7,6 @@
 #include <math.h>
 #include <string.h>
 
-/* RL roll角速度低通试验，0 Hz可关闭。 */
-#define RL_GYRO_X_LPF_HZ 8.0f
 /* 8000 v2：行走模型仅保留倾倒终止，不实现趴地恢复。 */
 #define RL_RECOVERY_TICK_MS ((uint16_t)(MACHINE_TICK_DT * 1000.0f + 0.5f))
 void RL_Recovery_Reset(rl_recovery_state_t *state)
@@ -76,13 +74,8 @@ void RL_Observation_Sample(rl_observation_state_t *state, const float gyro[3], c
         state->sample_valid = 0u; /* 坏反馈不能继续借用上一帧。 */
         return;
     }
+    /* 4000轮抖动对照：移除原gyro_x 8Hz低通，直接使用本拍映射后的IMU角速度。 */
     memcpy(sample.gyro, gyro, sizeof(sample.gyro));
-    if (RL_GYRO_X_LPF_HZ > 0.0f && state->sample_valid)
-    {
-        /* 反馈采样周期为5 ms，首个有效样本直接播种。 */
-        const float alpha = 1.0f - expf(-6.28318530718f * RL_GYRO_X_LPF_HZ * MACHINE_RL_CTRL_DT);
-        sample.gyro[0] = state->sample.gyro[0] + alpha * (gyro[0]  - state->sample.gyro[0]);
-    }
     memcpy(sample.pos, motor->pos, sizeof(sample.pos));
     memcpy(sample.vel, motor->vel, sizeof(sample.vel));
     state->sample = sample;

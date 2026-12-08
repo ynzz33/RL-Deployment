@@ -4,7 +4,8 @@
 
 #define PACE2_PD_US 2000u
 #define PACE2_SEGMENT_US 30000000u
-#define PACE2_SEGMENTS 16u
+#define PACE2_SEGMENTS 8u
+#define PACE2_AMPLITUDE_RAD 0.20f /* 用户确认：四轴正式正扫/反扫均直接使用此峰值。 */
 #define PACE2_KP 20.0f
 #define PACE2_KD 1.0f
 /* 仅自动准备阶段使用；正式扫频仍为上方P20/D1，无动态前馈。 */

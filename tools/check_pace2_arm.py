@@ -27,7 +27,7 @@ class Sample(ctypes.LittleEndianStructure):
               ('tx_status',ctypes.c_uint8*4),('error',ctypes.c_uint8*4),('sign',ctypes.c_int8*4),
               *[(n,ctypes.c_float*4) for n in ('target','q','dq','raw_nm','request_nm','feedback_nm')],
               ('wheel_nm',ctypes.c_float*2),('geometry',ctypes.c_float*4),('length_reference',ctypes.c_float*2),
-              ('auxiliary_nm',ctypes.c_float*4),('quat',ctypes.c_float*4),('kp',ctypes.c_float),('kd',ctypes.c_float)]
+              ('auxiliary_nm',ctypes.c_float*4),('quat',ctypes.c_float*4),('kp',ctypes.c_float),('kd',ctypes.c_float),('amplitude_rad',ctypes.c_float)]
 
 
 def run(axf):
@@ -70,14 +70,14 @@ def run(axf):
     uc.mem_write(state,bytes(ctypes.sizeof(State)))  # same zero-initialized firmware state
     max_wave_error=0.0
     now=1000000
-    for segment in range(16):
+    for segment in range(8):
         assert call('Pace2_Begin',[state,0,now,0],[q,dq,previous,extra])==1
         s=read(); assert s.segment==segment
         for elapsed in [0,4998000,5000000,*range(5050000,25000001,50000),25002000,29998000,30000000]:
             assert call('Pace2_Step',[state,0,now+elapsed,0],[q,dq,sign,extra,out])==1
             s=read()
             x=max(0,min(20,elapsed/1e6-5));e=max(0,min(1,min(x,20-x)/2));w=e**3*(10-15*e+6*e*e)
-            a,f0,f1=((.15,.1,1.5),(.06,1.5,5),(.12,1.5,.1),(.05,5,1.5))[segment//4]
+            a,f0,f1=(.20,1.5,5) if segment<4 else (.20,5,1.5)
             offset=a*w*math.sin(2*math.pi*(f0*x+(f1-f0)*x*x/40))
             for i in range(4):
                 expected=s.center[i]+((1 if i<2 else -1)*offset if i==segment%4 else 0)
@@ -87,13 +87,14 @@ def run(axf):
         assert s.next==segment and s.pending and s.mask==(1<<segment)-1
         call('Pace2_Commit',[state]);s=read()
         assert s.next==segment+1 and s.mask==(1<<(segment+1))-1
-        phase=5 if segment==15 else 4
+        phase=5 if segment==7 else 4
         assert s.phase==phase
         # Waiting does not advance progress or automatically start a chirp.
         call('Pace2_Step',[state,0,now+40000000,0],[q,dq,sign,extra,out])
         assert read().next==segment+1 and read().phase==phase
         now+=50000000
     assert max_wave_error<.00005
+    assert read().mask==0xff and call('Pace2_Begin',[state,0,now,0],[q,dq,previous,extra])==0
     uc.mem_write(state,bytes(ctypes.sizeof(State)))
     call('Pace2_Begin',[state,0,now,0],[q,dq,previous,extra])
     uc.mem_write(q,struct.pack('<4f',99,0,0,0))
@@ -108,7 +109,7 @@ def run(axf):
     uc.mem_write(extra,struct.pack('<4f',100,0,0,0))
     assert call('Pace2_Step',[state,0,now,0],[q,dq,sign,extra,out])==0
     assert read().saturated and all(x==0 for x in struct.unpack('<4f',uc.mem_read(out,16)))
-    print(f'PASS ARM linked functions: 16-segment order, MD waveform (max {max_wave_error:.3g} rad), bumpless PD, manual wait, saturation/retry')
+    print(f'PASS ARM linked functions: 8-segment high-frequency order, 0.20rad waveform (max {max_wave_error:.3g} rad), bumpless PD, manual wait, saturation/retry')
     # Run the actual linked USB encoder and nonblocking queue; only HAL/USB endpoints are stubbed.
     captures=[]
     responses=[1,0]  # busy first, then accepted: the same queued frame must survive.
@@ -123,9 +124,9 @@ def run(axf):
         u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
     hook_handle=uc.hook_add(UC_HOOK_CODE,hook)
     sample=Sample();sample.control_ns=123456789000;sample.trial=17;sample.segment=6
-    sample.elapsed_us=2345000;sample.flags=67;sample.phase=1;sample.dataset=0;sample.band=1;sample.axis=2
+    sample.elapsed_us=2345000;sample.flags=67;sample.phase=1;sample.dataset=1;sample.band=1;sample.axis=2
     sample.dt_us=2001;sample.completed_mask=63
-    sample.kp=20;sample.kd=1
+    sample.kp=20;sample.kd=1;sample.amplitude_rad=.20
     for i in range(4):
         sample.rx_ns[i]=sample.control_ns-1000000-i;sample.tx_begin_ns[i]=sample.control_ns+100+i
         sample.tx_end_ns[i]=sample.control_ns+200+i;sample.error[i]=1
@@ -139,14 +140,15 @@ def run(axf):
     call('Usb_Pump',[]);call('Usb_Pump',[]);call('Usb_Pump',[])
     assert len(captures)==2 and captures[0]==captures[1], 'USB busy lost or changed frame'
     frame=captures[0]
-    assert len(frame)==372 and frame[:6]==b'JRL2\x02\x19'
+    assert len(frame)==376 and frame[:6]==b'JRL2\x02\x19'
     assert zlib.crc32(frame[:-4])==struct.unpack('<I',frame[-4:])[0]
     sys.path.insert(0,str(Path(__file__).parent/'jetson'))
     from export_pace2 import decode
     r=decode(frame[32:-4],17,1,sample.control_ns//1000)
     assert r['segment']==6 and r['completed_mask']==63 and r['actual_dt_us']==2001
     assert r['kp']==20 and r['kd']==1 and r['limit_nm']==40
-    assert r['layout']==2026120605
+    assert r['layout']==2026120606 and abs(r['amplitude_rad']-.20)<1e-6
+    assert r['dataset']==1 and r['sweep_direction']=='reverse'
     for i,h in enumerate(('lf','lr','rf','rr')):
         for field,name in [('target_fw_rad','target'),('angle_fw_rad','q'),('velocity_fw_rad_s','dq'),
                            ('raw_pd_fw_nm','raw_nm'),('request_fw_nm','request_nm'),('feedback_fw_nm','feedback_nm'),('auxiliary_nm','auxiliary_nm')]:
@@ -156,7 +158,7 @@ def run(axf):
         assert r[f'submit_end_ns_{h}']==sample.tx_end_ns[i]
         assert r[f'model_sign_{h}']==sample.sign[i]
     uc.hook_del(hook_handle)
-    print('PASS actual ARM USB queue/encoder -> Python decoder: 372B, CRC, fields, busy retry without dequeue')
+    print('PASS actual ARM USB queue/encoder -> Python decoder: 376B, CRC, amplitude/fields, busy retry without dequeue')
     assert not any(n.startswith('Joint_Sysid_') for n in symbols), 'legacy identification still linked'
     bus_state=[0]
     def bus_hook(u,address,size,user):

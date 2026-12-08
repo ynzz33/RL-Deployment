@@ -81,17 +81,14 @@ void Pace2_Target(uint8_t segment, uint32_t elapsed_us, const float center[4],
 {
     float x=(float)elapsed_us*1.0e-6f-5.0f;
     float e,w,amplitude,f0,f1,offset;
-    const uint8_t high=(uint8_t)((segment%8u)>=4u),axis=(uint8_t)(segment%4u);
+    const uint8_t reverse=(uint8_t)(segment>=4u),axis=(uint8_t)(segment%4u);
     memcpy(target,center,4u*sizeof(float));
     x=fminf(fmaxf(x,0.0f),20.0f);
     e=fminf(fmaxf(fminf(x,20.0f-x)/2.0f,0.0f),1.0f);
     w=e*e*e*(10.0f-15.0f*e+6.0f*e*e);
-    if(segment<8u) {
-        amplitude=high ? 0.06f:0.15f; f0=high ? 1.5f:0.1f; f1=high ? 5.0f:1.5f;
-    } else {
-        /* 9308d4e：独立验证降幅反扫，不再重复fit轨迹。 */
-        amplitude=high ? 0.05f:0.12f; f0=high ? 5.0f:1.5f; f1=high ? 1.5f:0.1f;
-    }
+    /* 高频补采：0..3 fit正扫，4..7独立validation反扫；不自动升幅。 */
+    amplitude=PACE2_AMPLITUDE_RAD;
+    f0=reverse ? 5.0f:1.5f; f1=reverse ? 1.5f:5.0f;
     offset=amplitude*w*sinf(6.283185307179586f*(f0*x+(f1-f0)*x*x/40.0f));
     /* 扫频正方向与训练模型一致，记录/PD仍全部使用固件连续坐标。 */
     target[axis]+=(float)sign[axis]*offset;

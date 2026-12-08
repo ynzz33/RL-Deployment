@@ -17,7 +17,7 @@ RL策略由Jetson推理，H7负责反馈/观测、动作校验、板端执行和
 
 Jetson工具在tools/jetson，部署入口在RL_Jetson_Nona；不要默认读模型日志或整套部署文档。JRL2实控日志与旧H7LAT/H7OUT专用采集不能混用。
 
-VOFA入口[vofa_debug.c](../imcalib/task/service/vofa_debug.c)，布局版本/通道以当前启用赋值为准，旧文档曾记录5013。排查先核零基索引、单位和实际烧录版本；不把此车数据按新车6117解读。旧摆速SYSID模块已删除，当前辨识为[PACE2悬空位置扫频](../imcalib/task/control/system_identification/pace2_suspended.c)，入口左中右上，规则见[PACE2接入说明](../../交接以及jetson/旧车PACE2辨识接入.md)。
+VOFA入口[vofa_debug.c](../imcalib/task/service/vofa_debug.c)，布局版本/通道以当前启用赋值为准，旧文档曾记录5013。排查先核零基索引、单位和实际烧录版本；不把此车数据按新车6117解读。旧摆速SYSID模块已删除，当前[PACE2辨识](../imcalib/task/control/system_identification/pace2_suspended.c)为高频正式8段补采：四轴正扫1.5→5Hz、反扫5→1.5Hz，峰值均0.20rad；左中右上自动准备至0.255m，左杆前推逐段启动，P20/D1叠加腿长PD2200/25、2ms更新，每段30s。无额外20Nm门槛，四髋仍固定±40Nm；协议布局2026120606，实际幅值另行记录。源码已构建，尚未由本轮写入或实测，操作/交接见[PACE2接入说明](../../交接以及jetson/旧车PACE2辨识接入.md)。
 
 ## 构建与验证边界
 

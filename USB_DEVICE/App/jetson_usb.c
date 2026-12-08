@@ -729,6 +729,7 @@ static void Usb_Pump(void)
         Encode_Floats(&v,s->wheel_nm,2);Encode_Floats(&v,s->geometry,4);Encode_Floats(&v,s->length_reference,2);Encode_Floats(&v,s->auxiliary_nm,4);
         jrl_pf32(p+296,s->kp);jrl_pf32(p+300,s->kd);jrl_p32(p+304,2000u);jrl_pf32(p+308,MACHINE_DM_OUTPUT_LIMIT_NM);
         jrl_p32(p+316,s->completed_mask);v=p+320;Encode_Floats(&v,s->quat,4);
+        jrl_pf32(p+336,s->amplitude_rad);
         length+=jrl_finish(frame);
     }
     for (uint32_t i = 0; i < count; ++i)

@@ -16,12 +16,13 @@ from pathlib import Path
 LOG = struct.Struct('<IIQ')
 HEADER = struct.Struct('<4sBBHQIIQ')
 HIPS = ('lf', 'lr', 'rf', 'rr')
-LAYOUT = 2026120605
+LAYOUT = 2026120606
+LENGTH_LAYOUT = 2026120605
 PREVIOUS_LAYOUT = 2026120604
 NO_LENGTH_LAYOUT = 2026120603
 OLDER_LAYOUT = 2026120602
 LEGACY_LAYOUT = 20261206
-TRAINING_CONTRACT = '9308d4efe37cf1dcec5432d1f225e11d52a27524'
+TRAINING_CONTRACT = '782d675f01403df63d2e98936d36e51c38aab056'
 PHASES = ('prepare', 'prehold', 'sweep', 'posthold', 'wait', 'done', 'blocked', 'exit', 'ready')
 FIELDS = ['sequence', 'trial', 'h7_us', 'layout', 'segment', 'elapsed_us', 'flags', 'fault',
           'reason', 'saturated_mask', 'board_drops', 'phase', 'dataset', 'band', 'axis',
@@ -40,6 +41,15 @@ WIRE_FIELDS=FIELDS.copy()
 FIELDS += ['prep_length_error_m','prep_swing_error_rad','legacy_left_knee_margin_rad','legacy_right_knee_margin_rad',
            'length_reference_l_m','length_reference_r_m']
 FIELDS += [f'center_fw_rad_{h}' for h in HIPS]
+FIELDS += ['amplitude_rad','sweep_direction','frequency_start_hz','frequency_end_hz']
+
+
+def recipe(row):
+    if row['layout']==LAYOUT:
+        return row['amplitude_rad'], (1.5 if row['dataset']==0 else 5.0), (5.0 if row['dataset']==0 else 1.5)
+    if row['dataset']==0 or row['layout']==LEGACY_LAYOUT:
+        return (.15,.1,1.5) if row['band']==0 else (.06,1.5,5)
+    return (.12,1.5,.1) if row['band']==0 else (.05,5,1.5)
 
 
 def frames(path, stats):
@@ -80,7 +90,7 @@ def frames(path, stats):
                     del buffer[0]
                     continue
                 if kind == 25:
-                    if size != 336:
+                    if size not in (336,340):
                         raise ValueError(f'unknown PACE2 payload: {size}')
                     yield decode(bytes(buffer[32:32+size]), trial, sequence, us)
                 del buffer[:total]
@@ -94,23 +104,32 @@ def decode(p, trial, sequence, us):
     values += list(struct.unpack_from('<36f', p, 152))
     values += [*struct.unpack_from('<2fIf', p, 296), *struct.unpack_from('<4bI4f', p, 312)]
     row = dict(zip(WIRE_FIELDS, values, strict=True))
-    if row['layout'] not in (LAYOUT, PREVIOUS_LAYOUT, NO_LENGTH_LAYOUT, OLDER_LAYOUT, LEGACY_LAYOUT):
+    if row['layout'] not in (LAYOUT, LENGTH_LAYOUT, PREVIOUS_LAYOUT, NO_LENGTH_LAYOUT, OLDER_LAYOUT, LEGACY_LAYOUT):
         raise ValueError('unknown PACE2 layout')
-    if row['segment'] >= 16 or row['phase'] >= len(PHASES):
+    supplemental=row['layout']==LAYOUT
+    if len(p)!=(340 if supplemental else 336):
+        raise ValueError('PACE2 layout and payload size disagree')
+    if row['segment'] >= (8 if supplemental else 16) or row['phase'] >= len(PHASES):
         raise ValueError('invalid segment or phase')
-    if (row['dataset'], row['band'], row['axis']) != (row['segment']//8, (row['segment']%8)//4, row['segment']%4):
+    labels=(row['segment']//4,1,row['segment']%4) if supplemental else (row['segment']//8,(row['segment']%8)//4,row['segment']%4)
+    if (row['dataset'], row['band'], row['axis']) != labels:
         raise ValueError('segment labels disagree')
     current=row['layout']>=2026120604
     old_knee=row['layout'] in (OLDER_LAYOUT,LEGACY_LAYOUT)
-    row['prep_length_error_m']=(max(abs(row['left_length_m']-.255),abs(row['right_length_m']-.255)) if row['layout']==LAYOUT else row['wire_aux_scalar_0']) if current else None
-    row['prep_swing_error_rad']=(max(abs(row['left_angle_rad']),abs(row['right_angle_rad'])) if row['layout']==LAYOUT else row['wire_aux_scalar_1']) if current else None
-    row['length_reference_l_m']=row['wire_aux_scalar_0'] if row['layout']==LAYOUT else (.255 if current and row['flags']&1 else None)
-    row['length_reference_r_m']=row['wire_aux_scalar_1'] if row['layout']==LAYOUT else (.255 if current and row['flags']&1 else None)
+    row['prep_length_error_m']=(max(abs(row['left_length_m']-.255),abs(row['right_length_m']-.255)) if row['layout']>=LENGTH_LAYOUT else row['wire_aux_scalar_0']) if current else None
+    row['prep_swing_error_rad']=(max(abs(row['left_angle_rad']),abs(row['right_angle_rad'])) if row['layout']>=LENGTH_LAYOUT else row['wire_aux_scalar_1']) if current else None
+    row['length_reference_l_m']=row['wire_aux_scalar_0'] if row['layout']>=LENGTH_LAYOUT else (.255 if current and row['flags']&1 else None)
+    row['length_reference_r_m']=row['wire_aux_scalar_1'] if row['layout']>=LENGTH_LAYOUT else (.255 if current and row['flags']&1 else None)
     row['legacy_left_knee_margin_rad']=row['wire_aux_scalar_0'] if old_knee else None
     row['legacy_right_knee_margin_rad']=row['wire_aux_scalar_1'] if old_knee else None
     for h in HIPS:
         row[f'center_fw_rad_{h}']=None if current else row[f'auxiliary_nm_{h}']
         if not current:row[f'auxiliary_nm_{h}']=0.0 if row['flags']&1 else None
+    row['amplitude_rad']=struct.unpack_from('<f',p,336)[0] if supplemental else None
+    amplitude,f0,f1=recipe(row)
+    row['amplitude_rad']=amplitude
+    row['frequency_start_hz']=f0;row['frequency_end_hz']=f1
+    row['sweep_direction']='forward' if f1>f0 else 'reverse'
     return row
 
 
@@ -131,9 +150,11 @@ def assess(rows):
     if not active:
         return {'usable_for_fit': False, 'errors': ['no active PD samples'], 'samples': len(rows)}
     seg = active[0]['segment']
-    if any(r['layout'] != LAYOUT for r in active):
+    if any(r['layout'] not in (LAYOUT,LENGTH_LAYOUT) for r in active):
         errors.append('legacy firmware; not the latest collection contract')
-    if active[0]['layout']==LAYOUT and anchor is None:
+    if any(r['layout']!=active[0]['layout'] for r in rows):
+        errors.append('mixed collection layouts')
+    if active[0]['layout']>=LENGTH_LAYOUT and anchor is None:
         errors.append('missing measured segment-start target anchor')
     if active[0]['elapsed_us'] != 0 or active[-1]['elapsed_us'] != 30000000:
         errors.append('segment endpoints incomplete')
@@ -165,10 +186,9 @@ def assess(rows):
         x = max(0.0, min(20.0, r['elapsed_us']/1e6-5))
         e = max(0.0, min(1.0, min(x,20-x)/2))
         w = e**3*(10-15*e+6*e*e)
-        if r['dataset']==0 or r['layout']==LEGACY_LAYOUT:
-            a,f0,f1 = (.15,.1,1.5) if r['band']==0 else (.06,1.5,5)
-        else:
-            a,f0,f1 = (.12,1.5,.1) if r['band']==0 else (.05,5,1.5)
+        a,f0,f1=recipe(r)
+        if not math.isfinite(a) or (r['layout']==LAYOUT and abs(a-.20)>1e-6):
+            errors.append('supplement amplitude contract mismatch')
         offset = a*w*math.sin(2*math.pi*(f0*x+(f1-f0)*x*x/40))
         for i,h in enumerate(HIPS):
             center=r[f'center_fw_rad_{h}']
@@ -223,28 +243,36 @@ def export(source, output, firmware, hardware_id, rig_note, build_identity=None)
         if last_us is not None and row['h7_us'] <= last_us:
             stats['h7_time_reversals']+=1
         last_us=row['h7_us']
-        groups.setdefault((row['trial'],row['segment']),[]).append(row)
+        groups.setdefault((row['layout'],row['trial'],row['segment']),[]).append(row)
     if not groups:
         raise ValueError('no PACE2 samples: board firmware / capture is not PACE2')
     reports = []
-    for (trial,seg),rows in groups.items():
+    layouts=sorted({key[0] for key in groups})
+    supplemental=layouts==[LAYOUT]
+    for (layout,trial,seg),rows in groups.items():
         attach_center_anchor(rows)
-        dataset = 'fit' if seg<8 else 'validation'
+        dataset = 'fit' if rows[0]['dataset']==0 else 'validation'
         folder = output/dataset
         folder.mkdir(exist_ok=True)
-        band_label=('val_' if seg>=8 and rows[0]['layout']!=LEGACY_LAYOUT else '')+('low' if seg%8<4 else 'high')
-        name = f'{seg:02d}_{band_label}_{HIPS[seg%4]}_trial{trial:04d}.csv'
+        band_label=('val_' if dataset=='validation' and layout!=LEGACY_LAYOUT else '')+('low' if rows[0]['band']==0 else 'high')
+        version_suffix=f'_v{layout}' if len(layouts)>1 else ''
+        name = f'{seg:02d}_{band_label}_{HIPS[seg%4]}_trial{trial:04d}{version_suffix}.csv'
         with (folder/name).open('w',encoding='utf-8-sig',newline='') as f:
             writer=csv.DictWriter(f,fieldnames=FIELDS)
             writer.writeheader();writer.writerows(rows)
-        reports.append({'trial':trial,'segment':seg,'dataset':dataset,'band_label':band_label,
-                        'amplitude_rad':(.15 if seg%8<4 else .06) if seg<8 or rows[0]['layout']==LEGACY_LAYOUT else (.12 if seg%8<4 else .05),
-                        'sweep_direction':'reverse' if seg>=8 and rows[0]['layout']!=LEGACY_LAYOUT else 'forward',
+        reports.append({'layout':layout,'trial':trial,'segment':seg,'dataset':dataset,'band_label':band_label,
+                        'amplitude_rad':rows[0]['amplitude_rad'],
+                        'sweep_direction':rows[0]['sweep_direction'],
                         'file':f'{dataset}/{name}',**assess(rows)})
     good = {r['segment'] for r in reports if r['usable_for_fit']}
-    stream_ok=not any(stats[k] for k in ('crc_errors','truncated_log','h7_time_reversals'))
+    stream_ok=len(layouts)==1 and not any(stats[k] for k in ('crc_errors','truncated_log','h7_time_reversals'))
+    fit_segments=set(range(4 if supplemental else 8))
+    validation_segments=set(range(4,8) if supplemental else range(8,16))
     result = {'source':source.name,'source_sha256':digest(source), 'firmware_sha256':digest(firmware),
-              'training_contract':TRAINING_CONTRACT,'layouts':sorted({r['layout'] for rows in groups.values() for r in rows}),
+              'training_contract':TRAINING_CONTRACT if supplemental else '9308d4efe37cf1dcec5432d1f225e11d52a27524','layouts':layouts,
+              'collection_profile':'high_frequency_supplement_8' if supplemental else 'historical_16_segments',
+              'user_overrides':{'amplitude_rad':.20,'direct_formal':True,'extra_20Nm_gate':False} if supplemental else None,
+              'quality_scope':'collection completeness and recorded control contract only; not SNR, parameter identifiability or physics acceptance',
               'xml_knee_guard_enabled':False,
               'v5_auxiliary_fields':'272/276 actual left/right length reference; 280..295 four auxiliary Nm: preparation compensation+length PD, formal length PD',
               'formal_control':'joint P20/D1 plus length PD mapped by shared force map; center=measured target at actual elapsed=0',
@@ -254,8 +282,9 @@ def export(source, output, firmware, hardware_id, rig_note, build_identity=None)
               'clock':'H7 Mono_Ns_Get DWT monotonic ns; no motor-internal clock available',
               'submit_timing':'CAN HAL call begin/end; HAL_OK is acceptance, not on-bus or motor execution time',
               'coordinates':'calibrated firmware continuous rad/Nm; model=sign*(fw-zero)+constant branch; use build source mapping',
-              'fit_complete':set(range(8))<=good and stream_ok, 'validation_complete':set(range(8,16))<=good and stream_ok,
-              'complete_16_segments':len(good)==16 and stream_ok,
+              'fit_complete':fit_segments<=good and stream_ok, 'validation_complete':validation_segments<=good and stream_ok,
+              'complete_8_segments':supplemental and set(range(8))<=good and stream_ok,
+              'complete_16_segments':not supplemental and set(range(16))<=good and stream_ok,
               'stream':stats,'segments':reports,
               'training':'select parameters on fit only; freeze candidates before independent validation; record spring hypothesis'}
     shutil.copy2(source,output/'records.bin')
@@ -265,14 +294,17 @@ def export(source, output, firmware, hardware_id, rig_note, build_identity=None)
     if build_identity is not None:shutil.copy2(build_identity,output/build_identity.name)
     (output/'manifest.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
     lines=['# PACE2 训练端交接','',f'硬件：{hardware_id}',f'台架及气弹簧实况：{rig_note}',
-           '',f'fit 八段齐全：{result["fit_complete"]}；validation 八段齐全：{result["validation_complete"]}。',
+           '',f'fit {len(fit_segments)}段齐全：{result["fit_complete"]}；validation {len(validation_segments)}段齐全：{result["validation_complete"]}。',
            '失败及准备段均保留。逐段质量详见 manifest.json；完整性通过不等于拟合通过。',
            '坐标为固件连续角，四髋顺序 LF/LR/RF/RR。时间均为同一 H7 单调时钟。',
            '提交开始/结束是 CAN HAL 调用边界，不是总线发出或电机内部执行时刻。',
            '训练端只用 fit 选参，冻结后评估 validation；请记录气弹簧假设。']
-    lines+=['validation 为 val_low 0.12rad/1.5→0.1Hz 与 val_high 0.05rad/5→1.5Hz；旧布局可解码但不判为新版合格采集。',
+    lines+=[('用户确认高频补采：正式8段；正扫1.5→5Hz和独立反扫5→1.5Hz，各四轴、峰值均0.20rad；不使用0.08/0.10/0.12试探阶梯，不加入20Nm额外门槛，最终仍±40Nm。' if supplemental else '历史v5：validation为val_low 0.12rad/1.5→0.1Hz与val_high 0.05rad/5→1.5Hz；不冒充本轮高频补采。'),
             'v4正式控制已改为关节扫频PD＋腿长PD。raw_pd与auxiliary分别记录关节矩和腿长修正矩，最终请求是两者合成；训练闭环必须实现同一长度环，不能直接用旧版纯关节PD回放。',
             '中心只从该段实录elapsed=0目标锚点读取后展开到CSV，不补造缺失首拍。±10mm是跟踪要求，不是超差撤力或删除数据条件；详见误差统计。']
+    if supplemental:
+        lines+=['训练端仍须逐轴按1.5–2.5、2.5–3.5、3.5–5Hz评分：相干基频峰峰值>=0.30度、SNR>=6dB、相干性>=0.70且至少一个周期；不足标INSUFFICIENT_MOTION_SNR。完整性通过不等于频域通过。',
+                '幅值0.20rad高于训练端原MD已提供的0.12rad仿真筛选范围；这是用户明确覆盖项，不引用原GPU成绩证明本幅值已通过。']
     (output/'交接.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     return result
 

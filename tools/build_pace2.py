@@ -44,11 +44,18 @@ def main():
     if any(sha(ROOT/n)!=v for n,v in hashes.items()):
         raise RuntimeError('source changed during build; build identity not accepted')
     output=ROOT/'build/CtrBoard-H7_ALL'
+    gyro_filter_source=(ROOT/'imcalib/Algorithm/rl/rl_observation.c').read_text(encoding='utf-8')
+    gyro_filter_match=re.search(r'#define RL_GYRO_X_LPF_HZ ([0-9.]+)f',gyro_filter_source)
     identity={'created_utc':datetime.now(timezone.utc).isoformat(),
               'git_head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
               'dirty_worktree':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)),
+              'rl_gyro_x_lowpass_hz':float(gyro_filter_match.group(1)) if gyro_filter_match else 0.0,
+              'rl_gyro_x_lowpass_removed':gyro_filter_match is None,
               'layout':int(re.search(r'#define PACE2_LAYOUT_ID (\d+)u',(ROOT/'imcalib/common/inc/pace2_types.h').read_text(encoding='utf-8')).group(1)),
-              'training_contract':'9308d4efe37cf1dcec5432d1f225e11d52a27524',
+              'training_contract':'782d675f01403df63d2e98936d36e51c38aab056',
+              'collection_profile':'high-frequency supplement: 4 fit forward + 4 validation reverse, 30s each, no probe or automatic amplitude escalation',
+              'segment_count':8,'amplitude_rad':0.20,'extra_20Nm_gate':False,
+              'user_overrides':'start formal 8 segments directly at0.20rad for all axes and directions; do not add20Nm manual/firmware threshold; final +/-40Nm unchanged',
               'start_mode':'MID/UP automatically prepares 0.255m/0deg; left-stick forward edge starts READY or advances completed WAIT; running edges ignored',
               'preparation':{'length_m':0.255,'swing_rad':0.0,'kp':60.0,'kd':2.0,'move_us':3000000,'stable_us':300000,
                              'length_tolerance_m':0.010,'angle_readiness_gate':False},

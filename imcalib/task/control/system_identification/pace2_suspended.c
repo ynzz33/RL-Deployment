@@ -214,7 +214,8 @@ void Pace2_Record(const control_frame_t *f, const torque_output_t *applied)
     s.control_ns=control_ns; s.trial=state.trial;
     s.segment=state.pd_active ? state.segment:(state.next_segment<PACE2_SEGMENTS ? state.next_segment:PACE2_SEGMENTS-1u);
     s.elapsed_us=state.pd_active ? state.elapsed_us:preparation.elapsed_us; s.phase=state.phase;
-    s.dataset=s.segment/8u; s.band=(s.segment%8u)/4u; s.axis=s.segment%4u;
+    s.dataset=s.segment/4u; s.band=1u; s.axis=s.segment%4u;
+    s.amplitude_rad=PACE2_AMPLITUDE_RAD;
     s.flags=(state.pd_active ? PACE2_F_PD:0u) | (applied->valid ? PACE2_F_VALID:0u) |
         (ready ? PACE2_F_READY:0u) | (state.phase==PACE2_WAIT ? PACE2_F_WAIT:0u) |
         (state.blocked ? PACE2_F_BLOCKED:0u) | (exit_pending ? PACE2_F_EXIT:0u) |
