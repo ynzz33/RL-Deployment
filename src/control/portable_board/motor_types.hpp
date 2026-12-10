@@ -16,13 +16,13 @@ typedef enum {
     DM_MOTOR_NUM,
 } dm_motor_idx_t;
 
-#define DJI_MOTOR_WHEEL_LFT    0u
-#define DJI_MOTOR_WHEEL_RGT    1u
-#define DJI_MOTOR_NUM          2u
+#define DJI_MOTOR_WHEEL_LFT 0u
+#define DJI_MOTOR_WHEEL_RGT 1u
+#define DJI_MOTOR_NUM 2u
 
 typedef struct {
-    uint16_t             feedback_id;
-    uint16_t             control_id;
+    uint16_t feedback_id;
+    uint16_t control_id;
 } motor_cfg_t;
 
 #endif

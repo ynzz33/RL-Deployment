@@ -10,6 +10,6 @@
 
 #include <stdbool.h>
 
-bool Pitch_World_Calc(float pitch, const float quat[4], float *pitch_world);
+bool Pitch_World_Calc(float pitch, const float quat[4], float* pitch_world);
 
 #endif

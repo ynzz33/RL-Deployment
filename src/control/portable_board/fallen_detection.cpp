@@ -11,39 +11,38 @@
 
 thread_local fallen_detection_t fallen_detection;
 
-
-void Fallen_Detection_Reset(fallen_detection_t *state)
-{
+void Fallen_Detection_Reset(fallen_detection_t* state) {
     memset(state, 0, sizeof(*state));
 }
 
 /* 校验IMU和双腿，计算重力朝向upright、倒置inverted及腿角/俯仰瞬时异常abnormal。
  * 本函数不累计trigger_time，不决定何时撤力或启动自起。 */
-void Fallen_Detection_Update(fallen_detection_t *state, const imu_state_t *imu,
-                             const leg_state_t *left, const leg_state_t *right)
-{
+void Fallen_Detection_Update(fallen_detection_t* state,
+                             const imu_state_t* imu,
+                             const leg_state_t* left,
+                             const leg_state_t* right) {
     float norm;
     float left_error;
     float right_error;
     float pitch_error;
 
     state->valid = 0u;
-    if (!imu->online || !imu->pitch_world_valid || !left->output.valid || !right->output.valid)
-    {
+    if (!imu->online || !imu->pitch_world_valid || !left->output.valid || !right->output.valid) {
         return;
     }
-    norm = imu->quat[0] * imu->quat[0] + imu->quat[1] * imu->quat[1] + imu->quat[2] * imu->quat[2] + imu->quat[3] * imu->quat[3];
+    norm = imu->quat[0] * imu->quat[0] + imu->quat[1] * imu->quat[1] + imu->quat[2] * imu->quat[2] +
+           imu->quat[3] * imu->quat[3];
     state->upright = 1.0f - 2.0f * (imu->quat[1] * imu->quat[1] + imu->quat[2] * imu->quat[2]) / norm;
-    if (!isfinite(state->upright))
-    {
+    if (!isfinite(state->upright)) {
         return;
     }
     state->valid = 1u;
-    state->inverted = (uint8_t)(state->upright < 0.0f || fabsf(imu->pitch_world) > fallen_detection_param.pitch_max);
+    state->inverted =
+        (uint8_t)(state->upright < 0.0f || fabsf(imu->pitch_world) > fallen_detection_param.pitch_max);
     left_error = Angle_Wrap_Pi(left->output.virtual_leg_angle - machine->lqr.reference.leg_trim[0]);
     right_error = Angle_Wrap_Pi(right->output.virtual_leg_angle - machine->lqr.reference.leg_trim[1]);
     pitch_error = Angle_Wrap_Pi(imu->pitch_world - machine->lqr.reference.pitch_trim);
-    state->abnormal = (uint8_t)(fabsf(left_error) > fallen_detection_param.trigger_angle || fabsf(right_error) > fallen_detection_param.trigger_angle || fabsf(pitch_error) > fallen_detection_param.trigger_pitch);
+    state->abnormal = (uint8_t)(fabsf(left_error) > fallen_detection_param.trigger_angle ||
+                                fabsf(right_error) > fallen_detection_param.trigger_angle ||
+                                fabsf(pitch_error) > fallen_detection_param.trigger_pitch);
 }
-
-

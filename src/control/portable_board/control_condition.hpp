@@ -22,7 +22,7 @@ typedef enum {
 
 typedef struct {
     float body_contact_height; /* 公共投影高度门槛，m */
-    float confirm_time; /* 零出力触地候选连续时间，s */
+    float confirm_time;        /* 零出力触地候选连续时间，s */
 } control_condition_param_t;
 
 typedef struct {
@@ -33,24 +33,31 @@ typedef struct {
     uint8_t body_contact_candidate;
     uint8_t body_contact_confirmed;
     uint8_t prepare_required; /* NORMAL原异常持续到时 */
-    uint8_t started; /* 已完成本次投入的初判，与反馈valid不同 */
-    uint8_t valid; /* 本拍判断可用于选路；0不代表NORMAL */
-    uint8_t normal_ready; /* 上拍已生成有效NORMAL候选，不表示电机已执行 */
+    uint8_t started;          /* 已完成本次投入的初判，与反馈valid不同 */
+    uint8_t valid;            /* 本拍判断可用于选路；0不代表NORMAL */
+    uint8_t normal_ready;     /* 上拍已生成有效NORMAL候选，不表示电机已执行 */
 } control_condition_t;
 
 extern thread_local control_condition_param_t control_condition_param;
 const control_condition_param_t& Board_Default_control_condition_param();
 extern thread_local control_condition_t control_condition;
 
-void Control_Condition_Reset(control_condition_t *state);
-void Control_Condition_Observe(control_condition_t *state, const imu_state_t *imu,
-                               const leg_state_t *left, const leg_state_t *right,
-                               float height, uint8_t height_valid,
-                               uint8_t zero_effort, uint8_t normal_running, float elapsed_dt=MACHINE_LQR_DT);
-void Control_Condition_Select(control_condition_t *state, const air_detection_t *air,
-                              uint8_t request, uint8_t drive,
+void Control_Condition_Reset(control_condition_t* state);
+void Control_Condition_Observe(control_condition_t* state,
+                               const imu_state_t* imu,
+                               const leg_state_t* left,
+                               const leg_state_t* right,
+                               float height,
+                               uint8_t height_valid,
+                               uint8_t zero_effort,
+                               uint8_t normal_running,
+                               float elapsed_dt = MACHINE_LQR_DT);
+void Control_Condition_Select(control_condition_t* state,
+                              const air_detection_t* air,
+                              uint8_t request,
+                              uint8_t drive,
                               uint8_t recovery_done);
 /* 恢复完成后按有效AIR结果交接FLIGHT或NORMAL；未确认则等待。 */
-void Control_Condition_Recovery_Ready(control_condition_t *state);
+void Control_Condition_Recovery_Ready(control_condition_t* state);
 
 #endif

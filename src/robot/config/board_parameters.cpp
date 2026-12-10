@@ -1,3 +1,4 @@
+// 集中定义板端过程算法使用的机型与检测参数。
 #include "control/portable_board/slip.hpp"
 #include "control/portable_board/fallen_detection.hpp"
 #include "control/portable_board/air_detection.hpp"
@@ -7,9 +8,13 @@
 #include "robot_calibration.hpp"
 #include <cstddef>
 #include <type_traits>
-template<class T> static void Assign_Board_Parameter(T& to,const T& from){
-    if constexpr(std::is_array_v<T>){for(std::size_t i=0;i<std::extent_v<T>;++i)Assign_Board_Parameter(to[i],from[i]);}
-    else to=from;
+
+template <class T> static void Assign_Board_Parameter(T& to, const T& from) {
+    if constexpr (std::is_array_v<T>) {
+        for (std::size_t i = 0; i < std::extent_v<T>; ++i)
+            Assign_Board_Parameter(to[i], from[i]);
+    } else
+        to = from;
 }
 
 static const fallen_process_param_t default_fallen_process_param = [] {
@@ -42,14 +47,14 @@ static const fallen_process_param_t default_fallen_process_param = [] {
     value.support_time = 0.4f;
     return value;
 }();
-thread_local fallen_process_param_t fallen_process_param=default_fallen_process_param;
-const fallen_process_param_t& Board_Default_fallen_process_param(){return default_fallen_process_param;}
+thread_local fallen_process_param_t fallen_process_param = default_fallen_process_param;
 
+const fallen_process_param_t& Board_Default_fallen_process_param() {
+    return default_fallen_process_param;
+}
 
 const machine_spring_cfg_t machine_spring_leg3 = {
-    0.05F, 0.45F, 0.1066F, 0.105F, 0.0473512858F,
-    0.0206288453F, 0.213803F, 0.0103144227F, 0.0525F, 150.0F
-};
+    0.05F, 0.45F, 0.1066F, 0.105F, 0.0473512858F, 0.0206288453F, 0.213803F, 0.0103144227F, 0.0525F, 150.0F};
 
 static const machine_gravity_node_t gravity_nodes_big[] = {
     {0.15f, 0.14696847451069225f, 0.06629277864141764f},
@@ -90,7 +95,7 @@ static const machine_cfg_t machine_big = [] {
     value.rc.yaw_max = 5.0f;
     value.rc.len_init = 0.15f;
     value.rc.len_rate = 1.3f;
-    Assign_Board_Parameter(value.lqr.turn_comp, {25.544f, 0.42551f , 0.07113f, 0.2f});
+    Assign_Board_Parameter(value.lqr.turn_comp, {25.544f, 0.42551f, 0.07113f, 0.2f});
     Assign_Board_Parameter(value.lqr.motion_guard, {MACHINE_MOTION_GUARD_ENABLE, 0.70f, 3.0f});
     Assign_Board_Parameter(value.lqr.reference.leg_trim, {-0.0f, -0.0f});
     value.lqr.reference.pitch_trim = 0.0f * (3.14159265358979323846f / 180.0f);
@@ -106,7 +111,8 @@ static const machine_cfg_t machine_big = [] {
     value.lqr.roll_height.length_ref_accel_max = 1.0f;
     value.lqr.roll_height.roll_height_bias_common_max = 150.0f;
     value.lqr.roll_height.roll_height_bias_diff_max = 40.0f;
-    Assign_Board_Parameter(value.lqr.roll_height.support_force, {25.544f * 9.81f * 0.5f, 25.544f * 9.81f * 0.5f});
+    Assign_Board_Parameter(value.lqr.roll_height.support_force,
+                           {25.544f * 9.81f * 0.5f, 25.544f * 9.81f * 0.5f});
     value.lqr.pd.leg_len[0].kp = 2200.0f;
     value.lqr.pd.leg_len[0].ki = 0.0f;
     value.lqr.pd.leg_len[0].kd = 25000.0f;
@@ -176,18 +182,19 @@ static const machine_cfg_t machine_big = [] {
     value.jump.process.handoff_timeout_ms = 300u;
     value.jump.process.total_timeout_ms = 3000u;
     value.jump.process.wait_ms = 300u;
-    Assign_Board_Parameter(value.imu.eul_src, {0,1, 2});
+    Assign_Board_Parameter(value.imu.eul_src, {0, 1, 2});
     Assign_Board_Parameter(value.imu.eul_sign, {-1, 1, 1});
-    Assign_Board_Parameter(value.imu.gyr_src, {1,0, 2});
+    Assign_Board_Parameter(value.imu.gyr_src, {1, 0, 2});
     Assign_Board_Parameter(value.imu.gyr_sign, {-1, 1, 1});
-    Assign_Board_Parameter(value.imu.acc_src, {1,0, 2});
+    Assign_Board_Parameter(value.imu.acc_src, {1, 0, 2});
     Assign_Board_Parameter(value.imu.acc_sign, {-1, -1, -1});
     Assign_Board_Parameter(value.imu.quat_src, {1, 0, 2});
     Assign_Board_Parameter(value.imu.quat_sign, {-1, 1, 1});
     Assign_Board_Parameter(value.rl.motor_sign, {1, 1, -1, -1, 1, -1});
     Assign_Board_Parameter(value.rl.motor_zero, {0.0f, 0.0f, 0.0f, 0.0f});
     Assign_Board_Parameter(value.rl.nominal_pos, {-0.604720554f, 0.608324173f, 0.604720554f, -0.608324173f});
-    Assign_Board_Parameter(value.rl.position_limit_center, {-0.664720554f, 0.667594582f, 0.664720554f, -0.667594582f});
+    Assign_Board_Parameter(value.rl.position_limit_center,
+                           {-0.664720554f, 0.667594582f, 0.664720554f, -0.667594582f});
     value.rl.observation.gyro_scale = 0.25f;
     value.rl.observation.height_scale = 5.0f;
     value.rl.observation.joint_vel_scale = 0.05f;
@@ -200,8 +207,20 @@ static const machine_cfg_t machine_big = [] {
     value.rl.observation.height_command_max = 0.30f;
     value.rl.torque.pos_scale = 0.5f;
     value.rl.torque.wheel_vel_scale = 10.0f;
-    Assign_Board_Parameter(value.rl.torque.p_gains, {20.0f, 20.0f,20.0f,20.0f,});
-    Assign_Board_Parameter(value.rl.torque.d_gains, {1.0f , 1.0f ,1.0f ,1.0f ,});
+    Assign_Board_Parameter(value.rl.torque.p_gains,
+                           {
+                               20.0f,
+                               20.0f,
+                               20.0f,
+                               20.0f,
+                           });
+    Assign_Board_Parameter(value.rl.torque.d_gains,
+                           {
+                               1.0f,
+                               1.0f,
+                               1.0f,
+                               1.0f,
+                           });
     Assign_Board_Parameter(value.rl.torque.wheel_gain, {0.1f, 0.1f});
     value.rl.torque.position_limit = 3.14f;
     value.rl.torque.wheel_speed_limit = 150.0f;
@@ -214,15 +233,20 @@ static const machine_cfg_t machine_big = [] {
     value.wheel.dji_gear_ratio = direct::ChassisCalibration::wheel_reduction;
     value.wheel.dji_trq_clamp = direct::ChassisCalibration::wheel_torque_max;
     value.wheel.wheel_r = direct::ChassisCalibration::wheel_radius;
-    for(unsigned i=0;i<2;++i)value.wheel.dji_sign[i]={int8_t(direct::ChassisCalibration::wheel_feedback_sign[i]),int8_t(direct::ChassisCalibration::wheel_output_sign[i])};
+    for (unsigned i = 0; i < 2; ++i)
+        value.wheel.dji_sign[i] = {int8_t(direct::ChassisCalibration::wheel_feedback_sign[i]),
+                                   int8_t(direct::ChassisCalibration::wheel_output_sign[i])};
     value.wheel.dji_bus = 3;
     value.hip.dm_pos_max = direct::ChassisCalibration::hip_position_max;
     value.hip.dm_vel_max = direct::ChassisCalibration::hip_velocity_max;
     value.hip.dm_trq_max = direct::ChassisCalibration::hip_torque_max;
     value.hip.dm_trq_clamp = direct::ChassisCalibration::hip_torque_max;
-    for(unsigned i=0;i<4;++i)value.hip.dm_sign[i]={int8_t(direct::ChassisCalibration::hip_feedback_sign[i]),int8_t(direct::ChassisCalibration::hip_output_sign[i])};
+    for (unsigned i = 0; i < 4; ++i)
+        value.hip.dm_sign[i] = {int8_t(direct::ChassisCalibration::hip_feedback_sign[i]),
+                                int8_t(direct::ChassisCalibration::hip_output_sign[i])};
     Assign_Board_Parameter(value.hip.dm_bus, {1, 1, 1, 1});
-    for(unsigned i=0;i<4;++i)value.hip.dm_zero[i]=direct::ChassisCalibration::hip_zero[i];
+    for (unsigned i = 0; i < 4; ++i)
+        value.hip.dm_zero[i] = direct::ChassisCalibration::hip_zero[i];
     value.leg.leg_lu = direct::ChassisCalibration::upper_length;
     value.leg.leg_lg = direct::ChassisCalibration::lower_length;
     value.leg.leg_len_min = MACHINE_BIG_LEG_LEN_MIN;
@@ -233,11 +257,14 @@ static const machine_cfg_t machine_big = [] {
     value.recovery.fallen_support_angle_range = 0.6f;
     return value;
 }();
-thread_local const machine_cfg_t *machine = &machine_big;
-const machine_cfg_t& Board_Default_Parameters(){return machine_big;}
+thread_local const machine_cfg_t* machine = &machine_big;
 
-// Detection/observer parameters belong to this common robot config, not algorithms.
-static const slip_param_t default_slip_param=[] {
+const machine_cfg_t& Board_Default_Parameters() {
+    return machine_big;
+}
+
+// 检测器与观测器参数统一归机器人配置，算法不另设默认参数。
+static const slip_param_t default_slip_param = [] {
     slip_param_t value{};
     value.p0_velocity = 0.1f;
     value.p0_acceleration = 0.25f;
@@ -249,10 +276,13 @@ static const slip_param_t default_slip_param=[] {
     value.gate_min = 0.4f;
     return value;
 }();
-thread_local slip_param_t slip_param=default_slip_param;
-const slip_param_t& Board_Default_slip_param(){return default_slip_param;}
+thread_local slip_param_t slip_param = default_slip_param;
 
-static const fallen_detection_param_t default_fallen_detection_param=[] {
+const slip_param_t& Board_Default_slip_param() {
+    return default_slip_param;
+}
+
+static const fallen_detection_param_t default_fallen_detection_param = [] {
     fallen_detection_param_t value{};
     value.trigger_angle = 55.0f * LEG_PI / 180.0f;
     value.trigger_pitch = 55.0f * LEG_PI / 180.0f;
@@ -260,10 +290,13 @@ static const fallen_detection_param_t default_fallen_detection_param=[] {
     value.pitch_max = 1.0f;
     return value;
 }();
-thread_local fallen_detection_param_t fallen_detection_param=default_fallen_detection_param;
-const fallen_detection_param_t& Board_Default_fallen_detection_param(){return default_fallen_detection_param;}
+thread_local fallen_detection_param_t fallen_detection_param = default_fallen_detection_param;
 
-static const air_param_t default_air_param=[] {
+const fallen_detection_param_t& Board_Default_fallen_detection_param() {
+    return default_fallen_detection_param;
+}
+
+static const air_param_t default_air_param = [] {
     air_param_t value{};
     value.enabled = 1u;
     value.control_enabled = 1u;
@@ -282,14 +315,20 @@ static const air_param_t default_air_param=[] {
     value.air_min_height = 0.16f;
     return value;
 }();
-thread_local air_param_t air_param=default_air_param;
-const air_param_t& Board_Default_air_param(){return default_air_param;}
+thread_local air_param_t air_param = default_air_param;
 
-static const control_condition_param_t default_control_condition_param=[] {
+const air_param_t& Board_Default_air_param() {
+    return default_air_param;
+}
+
+static const control_condition_param_t default_control_condition_param = [] {
     control_condition_param_t value{};
     value.body_contact_height = 0.15f;
     value.confirm_time = 0.05f;
     return value;
 }();
-thread_local control_condition_param_t control_condition_param=default_control_condition_param;
-const control_condition_param_t& Board_Default_control_condition_param(){return default_control_condition_param;}
+thread_local control_condition_param_t control_condition_param = default_control_condition_param;
+
+const control_condition_param_t& Board_Default_control_condition_param() {
+    return default_control_condition_param;
+}

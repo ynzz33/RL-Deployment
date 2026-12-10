@@ -21,7 +21,9 @@ if($LASTEXITCODE){throw '主机控制工程配置失败'}
 $targets=@('chassis_control_test','chassis_safety_test','live_input_test','jetson_control_replay','motor_feedback_test','sdk_stream_test','wheel_pulse_test','leg_geometry_test','geometry_bench_test','board_process_test','board_parity_test','jump_policy_switch_test')
 $targets+='config_contract_test'
 $targets+='lqr_bench_test'
-if($SdkInclude){$targets+='can_send_test'}
+$targets+=@('receive_epoch_test','serial_receive_lane_test','posix_transport_test')
+$targets+='diagnostic_integrity_test'
+if($SdkInclude){$targets+=@('can_send_test','live_devices_owner_test')}
 & cmake --build $BuildRoot --target @targets -j4
 if($LASTEXITCODE){throw '主机控制程序编译失败'}
 & ctest --test-dir $BuildRoot --output-on-failure

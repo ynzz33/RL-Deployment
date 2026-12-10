@@ -11,12 +11,12 @@
 typedef struct {
     float p0_velocity;
     float p0_acceleration;
-    float q_velocity;       /* 每1ms方差 */
-    float q_acceleration;   /* 每1ms方差 */
+    float q_velocity;     /* 每1ms方差 */
+    float q_acceleration; /* 每1ms方差 */
     float r_velocity;
     float r_acceleration;
-    float gate;             /* 新息σ倍数 */
-    float gate_min;         /* 最低门限m/s */
+    float gate;     /* 新息σ倍数 */
+    float gate_min; /* 最低门限m/s */
 } slip_param_t;
 
 typedef struct {
@@ -32,8 +32,7 @@ typedef struct {
 
 extern thread_local slip_param_t slip_param;
 const slip_param_t& Board_Default_slip_param();
-void Slip_Init(slip_state_t *st, float v0, float a0);
-void Slip_Reset(slip_state_t *st);
-uint8_t Slip_Update_Contact(slip_state_t *st, float wheel_v, float imu_acc,
-                            float dt, uint8_t wheel_contact);
+void Slip_Init(slip_state_t* st, float v0, float a0);
+void Slip_Reset(slip_state_t* st);
+uint8_t Slip_Update_Contact(slip_state_t* st, float wheel_v, float imu_acc, float dt, uint8_t wheel_contact);
 #endif

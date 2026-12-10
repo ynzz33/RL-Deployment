@@ -11,13 +11,26 @@ struct ImuSample {
     std::array<float, 3> acc_g, gyro_deg_s, euler_deg;
     std::array<float, 4> quaternion;
 };
-struct ImuStats { uint64_t bytes = 0, frames = 0, crc_errors = 0, invalid = 0; };
+
+struct ImuStats {
+    uint64_t bytes = 0, frames = 0, crc_errors = 0, invalid = 0;
+};
+
 // 输入原始字节，输出传感器原始坐标，不进行机器人坐标映射。
 class Hi229 {
 public:
+    // data/size 为新增字节及数量；拼出合法帧后调用 on_sample，输出原始传感器坐标。
     void feed(const uint8_t* data, std::size_t size, const std::function<void(const ImuSample&)>& on_sample);
-    void reset() { buffer_.clear(); }
-    const ImuStats& stats() const { return stats_; }
+
+    // 清空未完成帧，统计量保留。
+    void reset() {
+        buffer_.clear();
+    }
+
+    const ImuStats& stats() const {
+        return stats_;
+    }
+
 private:
     std::vector<uint8_t> buffer_;
     ImuStats stats_;

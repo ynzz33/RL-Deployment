@@ -7,11 +7,15 @@ int main() {
     std::cout << std::unitbuf;
     dmcan_context* context = nullptr;
     dmcan_context_create(&context);
-    if (!context) { std::cerr << "context create failed\n"; return 1; }
+    if (!context) {
+        std::cerr << "context create failed\n";
+        return 1;
+    }
     std::cout << "context created\n";
     const int count = dmcan_find_devices(context);
     std::cout << "all device count=" << count << '\n';
-    if (count >= 0) dmcan_show_all_devices(context);
+    if (count >= 0)
+        dmcan_show_all_devices(context);
     std::cout << "destroying context\n";
     dmcan_context_destroy(context);
     std::cout << "context destroyed\n";

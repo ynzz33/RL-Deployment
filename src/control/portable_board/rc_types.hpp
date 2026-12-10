@@ -10,16 +10,16 @@
 #include "robot/config/board_parameters.hpp"
 #include <stdbool.h>
 
-#define DR16_CH_LIMIT    660
-#define DR16_SW_UP       1
-#define DR16_SW_MID      3
-#define DR16_SW_DOWN     2
+#define DR16_CH_LIMIT 660
+#define DR16_SW_UP 1
+#define DR16_SW_MID 3
+#define DR16_SW_DOWN 2
 
 /* 控制策略 */
 typedef enum {
-    CTRL_STRATEGY_RL = 0,       /* RL 推理 */
-    CTRL_STRATEGY_LQR,          /* LQR 平衡 */
-    CTRL_STRATEGY_DISABLE,      /* 左下 / 离线 */
+    CTRL_STRATEGY_RL = 0,    /* RL 推理 */
+    CTRL_STRATEGY_LQR,       /* LQR 平衡 */
+    CTRL_STRATEGY_DISABLE,   /* 左下 / 离线 */
     CTRL_STRATEGY_PACE2 = 6, /* 左中右上：悬空P20/D1四髋位置扫频。 */
 } ctrl_strategy_t;
 
@@ -30,20 +30,20 @@ typedef struct {
 } rc_control_mode_t;
 
 typedef struct {
-    int16_t  ch0;
-    int16_t  ch1;
-    int16_t  ch2;
-    int16_t  ch3;
-    int16_t  wheel;
-    uint8_t  s1;
-    uint8_t  s2;
-    int16_t  mx;
-    int16_t  my;
-    int16_t  mz;
-    uint8_t  ml;
-    uint8_t  mr;
+    int16_t ch0;
+    int16_t ch1;
+    int16_t ch2;
+    int16_t ch3;
+    int16_t wheel;
+    uint8_t s1;
+    uint8_t s2;
+    int16_t mx;
+    int16_t my;
+    int16_t mz;
+    uint8_t ml;
+    uint8_t mr;
     uint16_t key;
-    bool     online;
+    bool online;
     uint32_t last_rx_tick;
     uint64_t received_ns;
 } dr16_t;
@@ -55,11 +55,11 @@ typedef struct {
     float velocity_target;   /* 前进速度目标m/s */
     float yaw_rate_target;   /* 偏航角速度目标rad/s，不是偏航角 */
     float leg_length_target; /* 最终腿长目标m */
-    uint8_t s1;         /* 左拨杆 */
-    uint8_t s2;         /* 右拨杆 */
+    uint8_t s1;              /* 左拨杆 */
+    uint8_t s2;              /* 右拨杆 */
     uint8_t online;
     uint8_t jump_sticks_active;
-    rc_control_mode_t mode; /* 模式请求 */
+    rc_control_mode_t mode;       /* 模式请求 */
     uint8_t pace2_forward_active; /* 仅PACE2消费：左杆前推确认，解码仍只在rc_command。 */
 } rc_command_t;
 

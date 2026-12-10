@@ -1,3 +1,4 @@
+// 后台执行策略推理，通过单槽输入/结果与控制线程交接。
 #include "policy_worker.hpp"
 #include "control/math.hpp"
 #include <stdexcept>
@@ -5,43 +6,67 @@
 
 namespace direct::control {
 PolicyWorker::PolicyWorker(Inference inference) : inference_(std::move(inference)) {
-    if (!inference_) throw std::invalid_argument("A configured policy is required");
+    if (!inference_)
+        throw std::invalid_argument("A configured policy is required");
     thread_ = std::thread(&PolicyWorker::run, this);
 }
-PolicyWorker::~PolicyWorker() { stop(); }
+
+PolicyWorker::~PolicyWorker() {
+    stop();
+}
+
 void PolicyWorker::stop() {
-    { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; pending_.reset(); }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+        pending_.reset();
+    }
     ready_.notify_one();
-    if (thread_.joinable()) thread_.join();
+    if (thread_.joinable())
+        thread_.join();
 }
+
 void PolicyWorker::submit(const PolicyInput& input) {
-    { std::lock_guard<std::mutex> lock(mutex_); if (stopping_) return; pending_ = input; }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_)
+            return;
+        pending_ = input;
+    }
     ready_.notify_one();
 }
+
 std::optional<PolicyResult> PolicyWorker::take_result() {
     std::lock_guard<std::mutex> lock(mutex_);
     auto result = std::move(result_);
     result_.reset();
     return result;
 }
+
 void PolicyWorker::run() {
     for (;;) {
         PolicyInput input{};
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            ready_.wait(lock, [&] { return stopping_ || pending_.has_value(); });
-            if (stopping_) return;
+            ready_.wait(lock, [&] {
+                return stopping_ || pending_.has_value();
+            });
+            if (stopping_)
+                return;
             input = *pending_;
             pending_.reset();
         }
         PolicyResult result{};
         result.input = input;
         try {
-            result.action = inference_(input); // No queue/control mutex held during inference.
+            result.action = inference_(input); // 推理时不持有队列或控制互斥锁。
             result.valid = finite(result.action);
-        } catch (...) { result.valid = false; }
+        } catch (...) {
+            result.valid = false;
+        }
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_) return;
+        if (stopping_)
+            return;
         result_ = result;
     }
 }

@@ -17,13 +17,36 @@ struct DmCanFrame {
     int64_t host_monotonic_ns = 0;
     std::array<uint8_t, 64> data{};
 };
-struct DmCanStats { uint64_t callbacks = 0, errors = 0, queue_drops = 0, invalid = 0, usb_fragmented_blocks = 0, usb_pending_bytes = 0; };
-struct DmCanDeviceInfo { int index = 0; uint32_t arbitration_bps = 0, data_bps = 0; float arbitration_sample = 0, data_sample = 0; uint8_t channel = 0; };
+
+struct DmCanStats {
+    uint64_t callbacks = 0, errors = 0, queue_drops = 0, invalid = 0, usb_fragmented_blocks = 0,
+             usb_pending_bytes = 0;
+};
+
+struct DmCanDeviceInfo {
+    int index = 0;
+    uint32_t arbitration_bps = 0, data_bps = 0;
+    float arbitration_sample = 0, data_sample = 0;
+    uint8_t channel = 0;
+};
+
 class DmCanReceiver {
 public:
-    enum class ChannelProfile { Fd1M4M, DjiClassicCompatible };
-    enum class DeviceType { Single, Dual };
-    struct DeviceSelection { int index; ChannelProfile profile; uint8_t channel = 0; };
+    enum class ChannelProfile {
+        Fd1M4M,
+        DjiClassicCompatible
+    };
+    enum class DeviceType {
+        Single,
+        Dual
+    };
+
+    struct DeviceSelection {
+        int index;
+        ChannelProfile profile;
+        uint8_t channel = 0;
+    };
+
     DmCanReceiver();
     ~DmCanReceiver();
     DmCanReceiver(const DmCanReceiver&) = delete;
@@ -31,18 +54,29 @@ public:
     // 扫描单路设备，不启用CAN通道；SDK列表打印设备身份。
     int discover(std::string& error, DeviceType type = DeviceType::Single);
     void show_devices() const;
-    // SDK v1.1 serial identity -> current enumeration index; Linux only.
+    // 按 SDK v1.1 序列号查找本次枚举索引；失败原因写入 error。
     int index_for_serial(const std::string& serial, std::string& error) const;
     // 默认要求 1M/4M CAN FD；DJI 观察也允许 1M 经典 CAN。仅读取配置。
-    bool start(const std::vector<int>& indices, std::string& error,
+    bool start(const std::vector<int>& indices,
+               std::string& error,
                ChannelProfile profile = ChannelProfile::Fd1M4M);
+    // devices 指定设备/通道/配置要求；核对后启动接收，失败原因写入 error。
     bool start_devices(const std::vector<DeviceSelection>& devices, std::string& error);
+    // 返回已核对的通道配置快照。
     std::vector<DmCanDeviceInfo> device_info() const;
+    // 取走当前接收队列中的全部帧。
     std::vector<DmCanFrame> take_frames();
     DmCanStats stats() const;
-    bool send_frame(int index, uint32_t id, const std::array<uint8_t,8>& data,
-                    bool can_fd, bool brs, uint8_t channel = 0) noexcept;
+    // 向 index/channel 提交一帧；id/data 为报文内容，can_fd/brs 为格式，true 仅表示 SDK 接受。
+    bool send_frame(int index,
+                    uint32_t id,
+                    const std::array<uint8_t, 8>& data,
+                    bool can_fd,
+                    bool brs,
+                    uint8_t channel = 0) noexcept;
+    // 结束接收并释放 SDK 资源。
     void close();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

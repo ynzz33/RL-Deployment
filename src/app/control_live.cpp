@@ -1,7 +1,11 @@
+// 正式设备入口：解析参数、建立日志与设备，再启动控制循环。
 #include "io/live_devices.hpp"
+#include "io/idle_usb_recovery.hpp"
 #include "io/file_identity.hpp"
 #include "control/rl/tensorrt_policy.hpp"
 #include "diagnostics/async_recorder.hpp"
+#include "diagnostics/log_session.hpp"
+#include "diagnostics/record_audit.hpp"
 #include <dmcan.h>
 #include <dlfcn.h>
 #include <array>
@@ -15,131 +19,405 @@
 #include <stdexcept>
 #include <algorithm>
 #include <limits>
+#include <thread>
 
 using namespace direct::control;
+
 namespace {
 static_assert(std::atomic<bool>::is_always_lock_free, "Signal stop requires lock-free atomics");
 std::atomic<bool> stop_requested{false};
-void signal_stop(int){stop_requested.store(true,std::memory_order_relaxed);}
-constexpr const char* fast_sdk_sha="bda78bde188321a4cff4f55eb6defaff51a116bfbd81d741f8ab5811aa178ca6";
-void usage() {
-    std::cout<<"jetson_control_live --run --can-serial DUAL_SERIAL --imu /dev/serial/by-id/...\n"
-        <<"  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
-        <<"  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
-        <<"  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
-        <<"Dual converter: channel 0 = hips FD 1M/4M; channel 1 = wheels classic CAN 1M.\n"
-        <<"Real actuator control. RC DOWN after startup is required before selecting an engaged mode.\n";
+
+void signal_stop(int) {
+    stop_requested.store(true, std::memory_order_relaxed);
 }
-int integer(const std::string& text,int minimum,int maximum) {
-    std::size_t used=0;const auto value=std::stol(text,&used);
-    if(used!=text.size()||value<minimum||value>maximum)throw std::invalid_argument("Invalid numeric argument");
+
+constexpr const char* fast_sdk_sha = "bda78bde188321a4cff4f55eb6defaff51a116bfbd81d741f8ab5811aa178ca6";
+
+void usage() {
+    std::cout
+        << "jetson_control_live --run --can-serial DUAL_SERIAL --imu /dev/serial/by-id/...\n"
+        << "  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
+        << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
+        << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
+        << "jetson_control_live --check-communications --can-serial DUAL_SERIAL --imu PATH --rc PATH\n"
+        << "  [--duration-ms N] observes feedback only; no model, motor enable, or motor commands.\n"
+        << "  [--recover-idle-usb] startup only, requires a physically disarmed chassis.\n"
+        << "Dual converter: channel 0 = hips FD 1M/4M; channel 1 = wheels classic CAN 1M.\n"
+        << "Real actuator control. RC DOWN after startup is required before selecting an engaged mode.\n";
+}
+
+int integer(const std::string& text, int minimum, int maximum) {
+    std::size_t used = 0;
+    const auto value = std::stol(text, &used);
+    if (used != text.size() || value < minimum || value > maximum)
+        throw std::invalid_argument("Invalid numeric argument");
     return int(value);
 }
+
 struct LogFile {
-    FILE* file=nullptr;
-    explicit LogFile(const std::string& path) {
-        file=std::fopen(path.c_str(),"wx");
-        if(!file)throw std::runtime_error("Cannot exclusively create control log");
-        if(std::fprintf(file,"now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault\n")<0||std::fflush(file)!=0)
-            {std::fclose(file);file=nullptr;throw std::runtime_error("Cannot initialize control log");}
+    FILE* file = nullptr;
+    LogSession& session;
+
+    explicit LogFile(const std::string& path, LogSession& owner) : session(owner) {
+        file = std::fopen(path.c_str(), "wx");
+        if (!file)
+            throw std::runtime_error("Cannot exclusively create control log");
+        if (std::fprintf(
+                file,
+                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s\n",
+                record_audit_columns) < 0 ||
+            std::fflush(file) != 0) {
+            std::fclose(file);
+            file = nullptr;
+            throw std::runtime_error("Cannot initialize control log");
+        }
     }
-    ~LogFile(){if(file)std::fclose(file);}
+
+    ~LogFile() {
+        if (file)
+            std::fclose(file);
+    }
+
+    void finish() {
+        session.sync(file, true);
+        const int result = std::fclose(file);
+        file = nullptr;
+        if (result)
+            throw std::runtime_error("control CSV close failed");
+    }
+
     void write(const ControlRecord& record) {
-        const auto& f=record.feedback;const auto& t=record.control;const auto& o=record.output;
-        unsigned attempts=0,accepted=0;
-        for(unsigned i=0;i<5;++i){attempts|=unsigned(o.attempted[i])<<i;accepted|=unsigned(o.accepted[i])<<i;}
-        if(std::fprintf(file,"%lld,%d,%d,%u,%u,%u,%u,%u,%u,%lld,%lld",
-            static_cast<long long>(t.now_ns),int(t.mode),int(t.status),unsigned(t.permit),unsigned(t.candidate.valid),
-            unsigned(t.dispatch),unsigned(t.enable_requested),unsigned(t.disable_requested),unsigned(t.fault_latched),
-            static_cast<long long>(f.imu_received_ns),static_cast<long long>(f.remote_received_ns))<0)throw std::runtime_error("Log write failed");
-        for(auto time:f.motor_received_ns)if(std::fprintf(file,",%lld",static_cast<long long>(time))<0)throw std::runtime_error("Log write failed");
-        for(float v:t.candidate.hips)if(std::fprintf(file,",%.9g",v)<0)throw std::runtime_error("Log write failed");
-        for(float v:t.candidate.wheels)if(std::fprintf(file,",%.9g",v)<0)throw std::runtime_error("Log write failed");
-        if(std::fprintf(file,",%u,%u,%u,%u,%u,%u,%u,%d",attempts,accepted,o.enable_accepted,o.zero_accepted,o.disable_accepted,unsigned(o.withdrawn),unsigned(o.fault_latched),int(o.fault_status))<0)
+        const auto& f = record.feedback;
+        const auto& t = record.control;
+        const auto& o = record.output;
+        unsigned attempts = 0, accepted = 0;
+        for (unsigned i = 0; i < 5; ++i) {
+            attempts |= unsigned(o.attempted[i]) << i;
+            accepted |= unsigned(o.accepted[i]) << i;
+        }
+        if (std::fprintf(file,
+                         "%lld,%d,%d,%u,%u,%u,%u,%u,%u,%lld,%lld",
+                         static_cast<long long>(t.now_ns),
+                         int(t.mode),
+                         int(t.status),
+                         unsigned(t.permit),
+                         unsigned(t.candidate.valid),
+                         unsigned(t.dispatch),
+                         unsigned(t.enable_requested),
+                         unsigned(t.disable_requested),
+                         unsigned(t.fault_latched),
+                         static_cast<long long>(f.imu_received_ns),
+                         static_cast<long long>(f.remote_received_ns)) < 0)
+            throw std::runtime_error("Log write failed");
+        for (auto time : f.motor_received_ns)
+            if (std::fprintf(file, ",%lld", static_cast<long long>(time)) < 0)
+                throw std::runtime_error("Log write failed");
+        for (float v : t.candidate.hips)
+            if (std::fprintf(file, ",%.9g", v) < 0)
+                throw std::runtime_error("Log write failed");
+        for (float v : t.candidate.wheels)
+            if (std::fprintf(file, ",%.9g", v) < 0)
+                throw std::runtime_error("Log write failed");
+        if (std::fprintf(file,
+                         ",%u,%u,%u,%u,%u,%u,%u,%d",
+                         attempts,
+                         accepted,
+                         o.enable_accepted,
+                         o.zero_accepted,
+                         o.disable_accepted,
+                         unsigned(o.withdrawn),
+                         unsigned(o.fault_latched),
+                         int(o.fault_status)) < 0)
             throw std::runtime_error("Log output write failed");
-        const auto& p=t.process;
-        if(std::fprintf(file,",%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%u",
-            t.policy_requested?int(t.policy.profile):-1,int(t.policy_profile),int(p.route),p.recovery_phase,p.recovery_fault,p.jump_phase,p.jump_reason,p.stair_phase,p.stair_reason,
-            unsigned(p.air_valid),unsigned(p.flight),unsigned(p.landed),p.support_force[0],p.support_force[1],p.length_target[0],p.length_target[1],p.angle_target[0],p.angle_target[1],
-            t.leg_length_reset.value_or(std::numeric_limits<float>::quiet_NaN()),p.recovery_retry,p.post_phase,unsigned(p.recovery_exhausted))<0)throw std::runtime_error("Log process write failed");
-        const auto vector=[&](const auto& values){for(float value:values)if(std::fprintf(file,",%.9g",value)<0)throw std::runtime_error("Log feedback write failed");};
-        vector(f.hip_position);vector(f.hip_velocity);vector(f.hip_torque);vector(f.wheel_velocity);vector(f.imu.quaternion);vector(f.imu.euler_deg);vector(f.imu.gyro_deg_s);vector(f.imu.acc_g);
-        if(std::fprintf(file,",%u,%u,%u,%u,%u,%u\n",unsigned(f.motors_valid),unsigned(f.hips_enabled),unsigned(f.imu_valid),unsigned(f.remote_valid),unsigned(f.hip_fault_confirmed),unsigned(f.transport_fault))<0||std::fflush(file)!=0)
+        const auto& p = t.process;
+        if (std::fprintf(file,
+                         ",%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%u",
+                         t.policy_requested ? int(t.policy.profile) : -1,
+                         int(t.policy_profile),
+                         int(p.route),
+                         p.recovery_phase,
+                         p.recovery_fault,
+                         p.jump_phase,
+                         p.jump_reason,
+                         p.stair_phase,
+                         p.stair_reason,
+                         unsigned(p.air_valid),
+                         unsigned(p.flight),
+                         unsigned(p.landed),
+                         p.support_force[0],
+                         p.support_force[1],
+                         p.length_target[0],
+                         p.length_target[1],
+                         p.angle_target[0],
+                         p.angle_target[1],
+                         t.leg_length_reset.value_or(std::numeric_limits<float>::quiet_NaN()),
+                         p.recovery_retry,
+                         p.post_phase,
+                         unsigned(p.recovery_exhausted)) < 0)
+            throw std::runtime_error("Log process write failed");
+        const auto vector = [&](const auto& values) {
+            for (float value : values)
+                if (std::fprintf(file, ",%.9g", value) < 0)
+                    throw std::runtime_error("Log feedback write failed");
+        };
+        vector(f.hip_position);
+        vector(f.hip_velocity);
+        vector(f.hip_torque);
+        vector(f.wheel_velocity);
+        vector(f.imu.quaternion);
+        vector(f.imu.euler_deg);
+        vector(f.imu.gyro_deg_s);
+        vector(f.imu.acc_g);
+        if (std::fprintf(file,
+                         ",%u,%u,%u,%u,%u,%u",
+                         unsigned(f.motors_valid),
+                         unsigned(f.hips_enabled),
+                         unsigned(f.imu_valid),
+                         unsigned(f.remote_valid),
+                         unsigned(f.hip_fault_confirmed),
+                         unsigned(f.transport_fault)) < 0)
+            throw std::runtime_error("Log feedback write failed");
+        const auto& receiver = record.receiver;
+        if (std::fprintf(file,
+                         ",%u,%u,%u,%u",
+                         unsigned(receiver.valid),
+                         unsigned(receiver.first_fault),
+                         unsigned(receiver.imu_state),
+                         unsigned(receiver.remote_state)) < 0)
+            throw std::runtime_error("Log receiver state write failed");
+        for (uint64_t count : {receiver.imu_generation,
+                               receiver.remote_generation,
+                               receiver.imu_reopen_attempts,
+                               receiver.remote_reopen_attempts,
+                               receiver.imu_serial_errors,
+                               receiver.remote_serial_errors})
+            if (std::fprintf(file, ",%llu", static_cast<unsigned long long>(count)) < 0)
+                throw std::runtime_error("Log receiver counters write failed");
+        write_record_audit(file, record);
+        if (std::fprintf(file, "\n") < 0 || std::fflush(file) != 0)
             throw std::runtime_error("Log flush failed");
+        session.sync(file);
     }
 };
+
 class RunSource : public FeedbackProvider {
 public:
-    RunSource(LiveDevices& devices,std::atomic<bool>& stop,AsyncRecorder& recorder):devices_(devices),stop_(stop),recorder_(recorder){}
-    bool read(int64_t now,ControlInput& input) override {
-        if(stop_.load(std::memory_order_acquire)||recorder_.write_errors()){stop_=true;return false;}
-        return devices_.read(now,input);
+    RunSource(LiveDevices& devices, std::atomic<bool>& stop, AsyncRecorder& recorder)
+        : devices_(devices), stop_(stop), recorder_(recorder) {
     }
-    void reset_leg_length(float value)override{devices_.reset_leg_length(value);}
+
+    bool read(int64_t now, ControlInput& input) override {
+        if (stop_.load(std::memory_order_acquire) || recorder_.write_errors()) {
+            stop_ = true;
+            return false;
+        }
+        return devices_.read(now, input);
+    }
+
+    void reset_leg_length(float value) override {
+        devices_.reset_leg_length(value);
+    }
+
 private:
-    LiveDevices& devices_;std::atomic<bool>& stop_;AsyncRecorder& recorder_;
+    LiveDevices& devices_;
+    std::atomic<bool>& stop_;
+    AsyncRecorder& recorder_;
 };
-}
-int main(int argc,char** argv) {
-    try {
-        if(argc==2&&std::string(argv[1])=="--help"){usage();return 0;}
-        std::map<std::string,std::string> args;
-        bool run=false,rc_verified=false,normal=false;
-        for(int i=1;i<argc;++i) {
-            const std::string option=argv[i];
-            if(option=="--run"){if(run)throw std::invalid_argument("Duplicate --run");run=true;}
-            else if(option=="--rc-verified"){rc_verified=true;}
-            else if(option=="--normal-pose-confirmed"){normal=true;}
-            else {
-                const std::array<std::string,11> names{"--can-serial","--imu","--rc","--engine","--engine-sha256","--jump-engine","--jump-engine-sha256","--log","--cpu","--fifo-priority","--duration-ms"};
-                if(std::find(names.begin(),names.end(),option)==names.end()||i+1>=argc||!args.emplace(option,argv[++i]).second)
-                    throw std::invalid_argument("Unknown, missing or duplicate argument: "+option);
+
+int check_communications(const LiveDeviceConfig& devices_config, const ChassisConfig& config, int duration_ms) {
+    const auto start = std::chrono::steady_clock::now();
+    LiveDevices devices(devices_config, config, &stop_requested);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(duration_ms);
+    std::array<int64_t, 4> last{-1, -1, -1, -1};
+    std::array<unsigned, 4> samples{};
+    auto consecutive_begin = deadline;
+    double longest_ready_ms = 0;
+    bool ready = false, lost_after_ready = false;
+    while (!stop_requested.load() && std::chrono::steady_clock::now() < deadline && !devices.failed()) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+        ControlInput input{};
+        devices.read(ns, input);
+        const auto& f = input.feedback;
+        const std::array<int64_t, 4> stamp{f.imu_received_ns, f.remote_received_ns,
+                                          f.motor_received_ns[4], f.motor_received_ns[5]};
+        for (unsigned i = 0; i < stamp.size(); ++i) {
+            if (stamp[i] > last[i]) {
+                last[i] = stamp[i];
+                ++samples[i];
             }
         }
-        if(!run||!rc_verified)throw std::invalid_argument("Explicit --run and verified RC hardware are required");
-        const auto required=[&](const std::string& key)->std::string {
-            const auto found=args.find(key);if(found==args.end()||found->second.empty())throw std::invalid_argument("Missing "+key);return found->second;
+        const auto fresh = [&](int64_t timestamp, int64_t timeout) {
+            return timestamp >= 0 && f.now_ns >= timestamp && f.now_ns - timestamp <= timeout;
+        };
+        const bool current = !f.transport_fault && f.imu_valid && f.remote_valid &&
+                             fresh(stamp[0], config.imu_timeout_ns) && fresh(stamp[1], config.remote_timeout_ns) &&
+                             fresh(stamp[2], config.dji_timeout_ns) && fresh(stamp[3], config.dji_timeout_ns);
+        if (current) {
+            if (!ready) {
+                consecutive_begin = now;
+                std::cout << "communications_ready_ms=" << std::chrono::duration<double, std::milli>(now - start).count()
+                          << std::endl;
+            }
+            longest_ready_ms = std::max(longest_ready_ms,
+                                       std::chrono::duration<double, std::milli>(now - consecutive_begin).count());
+        } else if (ready) {
+            lost_after_ready = true;
+        }
+        ready = current;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto diagnostics = devices.diagnostics();
+    std::cout << "communications_check imu_updates=" << samples[0] << " rc_updates=" << samples[1]
+              << " left_wheel_updates=" << samples[2] << " right_wheel_updates=" << samples[3]
+              << " longest_ready_ms=" << longest_ready_ms << " io_fault=" << devices.failed()
+              << " lost_after_ready=" << lost_after_ready
+              << " first_fault=" << static_cast<unsigned>(diagnostics.first_fault) << " motor_commands=0\n";
+    return ready && !lost_after_ready && longest_ready_ms >= 1000 && !devices.failed() && !stop_requested.load() ? 0 : 1;
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 2 && std::string(argv[1]) == "--help") {
+            usage();
+            return 0;
+        }
+        // 1. 解析运行参数，核对设备身份、遥控确认和调度要求。
+        std::map<std::string, std::string> args;
+        bool run = false, check = false, recover_usb = false, rc_verified = false, normal = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string option = argv[i];
+            if (option == "--run") {
+                if (run)
+                    throw std::invalid_argument("Duplicate --run");
+                run = true;
+            } else if (option == "--check-communications") {
+                if (check)
+                    throw std::invalid_argument("Duplicate --check-communications");
+                check = true;
+            } else if (option == "--recover-idle-usb") {
+                if (recover_usb)
+                    throw std::invalid_argument("Duplicate --recover-idle-usb");
+                recover_usb = true;
+            } else if (option == "--rc-verified") {
+                rc_verified = true;
+            } else if (option == "--normal-pose-confirmed") {
+                normal = true;
+            } else {
+                const std::array<std::string, 11> names{"--can-serial",
+                                                        "--imu",
+                                                        "--rc",
+                                                        "--engine",
+                                                        "--engine-sha256",
+                                                        "--jump-engine",
+                                                        "--jump-engine-sha256",
+                                                        "--log",
+                                                        "--cpu",
+                                                        "--fifo-priority",
+                                                        "--duration-ms"};
+                if (std::find(names.begin(), names.end(), option) == names.end() || i + 1 >= argc ||
+                    !args.emplace(option, argv[++i]).second)
+                    throw std::invalid_argument("Unknown, missing or duplicate argument: " + option);
+            }
+        }
+        if (run == check || (run && !rc_verified))
+            throw std::invalid_argument("Select --check-communications or --run with verified RC hardware");
+        const auto required = [&](const std::string& key) -> std::string {
+            const auto found = args.find(key);
+            if (found == args.end() || found->second.empty())
+                throw std::invalid_argument("Missing " + key);
+            return found->second;
         };
         LiveDeviceConfig devices_config;
-        devices_config.can_serial=required("--can-serial");
-        devices_config.imu_device=required("--imu");devices_config.rc_device=required("--rc");
-        devices_config.rc_verified=rc_verified;devices_config.normal_pose_confirmed=normal;
+        devices_config.can_serial = required("--can-serial");
+        devices_config.imu_device = required("--imu");
+        devices_config.rc_device = required("--rc");
+        devices_config.rc_verified = rc_verified;
+        devices_config.normal_pose_confirmed = normal;
         LoopScheduling scheduling;
-        if(args.count("--cpu"))scheduling.cpu=integer(args.at("--cpu"),0,1023);
-        if(args.count("--fifo-priority"))scheduling.fifo_priority=integer(args.at("--fifo-priority"),1,99);
-        const int duration=args.count("--duration-ms")?integer(args.at("--duration-ms"),1,86400000):0;
-        const auto engine=required("--engine"),sha=required("--engine-sha256"),log=required("--log");
-        if(args.count("--jump-engine")!=args.count("--jump-engine-sha256"))throw std::invalid_argument("Jump engine path and SHA-256 must be provided together");
-        std::signal(SIGINT,signal_stop);std::signal(SIGTERM,signal_stop);
+        if (args.count("--cpu"))
+            scheduling.cpu = integer(args.at("--cpu"), 0, 1023);
+        if (args.count("--fifo-priority"))
+            scheduling.fifo_priority = integer(args.at("--fifo-priority"), 1, 99);
+        const int duration = args.count("--duration-ms") ? integer(args.at("--duration-ms"), 1, 86400000) : 0;
+        const auto engine = run ? required("--engine") : std::string{};
+        const auto sha = run ? required("--engine-sha256") : std::string{};
+        const auto log = run ? required("--log") : std::string{};
+        if (args.count("--jump-engine") != args.count("--jump-engine-sha256"))
+            throw std::invalid_argument("Jump engine path and SHA-256 must be provided together");
+        std::signal(SIGINT, signal_stop);
+        std::signal(SIGTERM, signal_stop);
         Dl_info loaded{};
-        if(!dladdr(reinterpret_cast<void*>(&dmcan_context_create),&loaded)||!loaded.dli_fname)throw std::runtime_error("Cannot identify loaded SDK");
-        verify_sha256(loaded.dli_fname,fast_sdk_sha);
-        std::cout<<"SDK="<<loaded.dli_fname<<" sha256="<<fast_sdk_sha<<" engine="<<engine<<" sha256="<<sha<<'\n';
-        TensorRtPolicy network(engine,sha);
+        if (!dladdr(reinterpret_cast<void*>(&dmcan_context_create), &loaded) || !loaded.dli_fname)
+            throw std::runtime_error("Cannot identify loaded SDK");
+        verify_sha256(loaded.dli_fname, fast_sdk_sha);
+        if (recover_usb)
+            prepare_idle_usb(devices_config, stop_requested, std::cout);
+        if (check)
+            return check_communications(devices_config, ChassisConfig{}, duration ? duration : 12000);
+        std::cout << "SDK=" << loaded.dli_fname << " sha256=" << fast_sdk_sha << " engine=" << engine
+                  << " sha256=" << sha << '\n';
+        // 2. 校验并预热模型，建立推理线程和日志会话。
+        TensorRtPolicy network(engine, sha);
         std::unique_ptr<TensorRtPolicy> jump_network;
-        if(args.count("--jump-engine"))jump_network=std::make_unique<TensorRtPolicy>(required("--jump-engine"),required("--jump-engine-sha256"));
-        ChassisConfig chassis_config;chassis_config.rl.jump_model_available=bool(jump_network);
-        if(stop_requested.load())return 0;
-        PolicyWorker inference([&](const PolicyInput& input){
-            if(input.profile==PolicyProfile::Jump){if(!jump_network)throw std::runtime_error("Jump policy requested without its engine");return jump_network->run(input);}
+        if (args.count("--jump-engine"))
+            jump_network =
+                std::make_unique<TensorRtPolicy>(required("--jump-engine"), required("--jump-engine-sha256"));
+        ChassisConfig chassis_config;
+        chassis_config.rl.jump_model_available = bool(jump_network);
+        if (stop_requested.load())
+            return 0;
+        PolicyWorker inference([&](const PolicyInput& input) {
+            if (input.profile == PolicyProfile::Jump) {
+                if (!jump_network)
+                    throw std::runtime_error("Jump policy requested without its engine");
+                return jump_network->run(input);
+            }
             return network.run(input);
         });
-        LogFile file(log);
-        AsyncRecorder recorder([&](const ControlRecord& record){file.write(record);});
-        std::cout<<"CAN serial="<<devices_config.can_serial<<" hips=ch0 FD 1M/4M wheels=ch1 classic 1M\n";
-        LiveDevices devices(devices_config,chassis_config,&stop_requested);
-        RunSource source(devices,stop_requested,recorder);
-        auto started=std::chrono::steady_clock::now();
+        LogSession session(log, "jetson_control_live", std::vector<std::string>(argv, argv + argc));
+        LogFile file(log, session);
+        AsyncRecorder recorder([&](const ControlRecord& record) {
+            file.write(record);
+        });
+        std::cout << "CAN serial=" << devices_config.can_serial
+                  << " hips=ch0 FD 1M/4M wheels=ch1 classic 1M\n";
+        // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
+        LiveDevices devices(devices_config, chassis_config, &stop_requested);
+        RunSource source(devices, stop_requested, recorder);
+        auto started = std::chrono::steady_clock::now();
         ControlLoop loop(chassis_config);
-        const auto stats=loop.run(source,devices,stop_requested,&inference,[&](const ControlRecord& record){
-            recorder.enqueue(record);
-            if(duration && std::chrono::steady_clock::now()-started>=std::chrono::milliseconds(duration))stop_requested=true;
-        },scheduling);
-        // ControlLoop withdraws before joining a potentially slow inference worker.
-        inference.stop();recorder.stop();
-        std::cout<<"iterations="<<stats.iterations<<" motor_frames="<<devices.received_motor_frames()<<" late="<<stats.late_cycles
-            <<" maximum_lateness_ns="<<stats.maximum_lateness_ns<<" log_dropped="<<recorder.dropped()<<" log_errors="<<recorder.write_errors()
-            <<" exit_zero="<<stats.exit_zero_accepted<<"/"<<stats.exit_zero_attempts<<" exit_disable="<<stats.exit_disable_accepted<<"/"<<stats.exit_disable_attempts<<'\n';
-        return devices.failed()||loop.output_fault_latched()||recorder.write_errors()?1:0;
-    }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
+        const auto stats = loop.run(
+            source,
+            devices,
+            stop_requested,
+            &inference,
+            [&](const ControlRecord& record) {
+                auto observed = record;
+                observed.receiver = devices.diagnostics();
+                recorder.enqueue(observed);
+                if (duration &&
+                    std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(duration))
+                    stop_requested = true;
+            },
+            scheduling);
+        // 控制循环先撤出电机输出，再等待可能较慢的推理线程结束。
+        inference.stop();
+        recorder.stop();
+        std::cout << "iterations=" << stats.iterations << " motor_frames=" << devices.received_motor_frames()
+                  << " late=" << stats.late_cycles << " maximum_lateness_ns=" << stats.maximum_lateness_ns
+                  << " log_dropped=" << recorder.dropped() << " log_errors=" << recorder.write_errors()
+                  << " exit_zero=" << stats.exit_zero_accepted << "/" << stats.exit_zero_attempts
+                  << " exit_disable=" << stats.exit_disable_accepted << "/" << stats.exit_disable_attempts
+                  << '\n';
+        const bool control_ok = !devices.failed() && !loop.output_fault_latched() && !recorder.write_errors();
+        file.finish();
+        const bool complete = session.finish(
+            recorder.stats(), control_ok, control_ok ? "control_run_finished" : "control_or_recording_fault");
+        return control_ok && complete ? 0 : 1;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

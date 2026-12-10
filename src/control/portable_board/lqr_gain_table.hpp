@@ -13,9 +13,10 @@
 #define LQR_INPUT_WHEELS_HIPS_V1 1u
 
 typedef void (*lqr_gain_eval_t)(float lL, float lR, float K[40]);
+
 typedef struct {
-    const char *table_id;
-    const char *model;
+    const char* table_id;
+    const char* model;
     uint8_t machine_id;
     uint8_t state_schema;
     uint8_t input_schema;
@@ -32,7 +33,7 @@ typedef struct {
 } lqr_gain_desc_t;
 
 extern const lqr_gain_desc_t lqr_gain_big;
-const lqr_gain_desc_t *LQR_Gain_Info(void);
+const lqr_gain_desc_t* LQR_Gain_Info(void);
 uint8_t LQR_Gain_Eval(float lL, float lR, float K[40]);
 
 #endif

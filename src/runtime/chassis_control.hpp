@@ -5,22 +5,46 @@
 #include "safety_supervisor.hpp"
 
 namespace direct::control {
-// One owner thread per instance; all histories belong to that instance.
+// 每个实例由单一线程管理，历史状态互不共享。
 class ChassisControl {
 public:
     explicit ChassisControl(const ChassisConfig& config = {});
+    // feedback 为本拍反馈、request 为操作目标；返回本拍状态、力矩和推理请求。
     TickResult tick(const FeedbackFrame& feedback, const ControlRequest& request);
+    // 接收异步推理结果；now_ns 为当前单调纳秒，拒绝代次不符或过期动作。
     bool accept_policy(const PolicyResult& result, int64_t now_ns);
+    // 重置控制会话和数值历史，安全故障仍按原恢复流程处理。
     void reset();
+    // 通信异常、输出失败或停止时锁存原因并清理当前控制会话。
     void notify_transport_fault();
     void notify_output_failure(Status reason);
     void notify_stop();
-    void notify_output_result(const struct OutputRecord& record){lqr_.submission(record);}
-    Status fault_reason() const { return safety_.fault(); }
-    const LqrState& lqr_state() const { return lqr_.state(); }
-    const RlPdState& rl_pd() const { return rl_.pd_state(); }
-    const BoardDiagnostics& process_state()const{return lqr_.diagnostics();}
-    const ChassisConfig& config() const { return config_; }
+
+    // 将实际发送结果交回过程控制器，推进使能/撤出状态。
+    void notify_output_result(const struct OutputRecord& record) {
+        lqr_.submission(record);
+    }
+
+    Status fault_reason() const {
+        return safety_.fault();
+    }
+
+    const LqrState& lqr_state() const {
+        return lqr_.state();
+    }
+
+    const RlPdState& rl_pd() const {
+        return rl_.pd_state();
+    }
+
+    const BoardDiagnostics& process_state() const {
+        return lqr_.diagnostics();
+    }
+
+    const ChassisConfig& config() const {
+        return config_;
+    }
+
 private:
     void clear_session();
     void run_rl(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&, TickResult&);
@@ -31,13 +55,13 @@ private:
     JumpPolicySwitch jump_switch_;
     SafetySupervisor safety_;
     Mode active_ = Mode::Idle;
-    PolicyProfile action_profile_=PolicyProfile::Walk;
+    PolicyProfile action_profile_ = PolicyProfile::Walk;
     uint64_t generation_ = 0, sequence_ = 0, tick_ = 0;
     int64_t last_ns_ = -1, action_ns_ = 0;
     PolicyInput pending_input_{};
     std::array<float, action_size> action_{};
     TorqueCommand held_{};
-    int64_t fallen_since_ns_=-1,ready_lost_ns_=-1;
+    int64_t fallen_since_ns_ = -1, ready_lost_ns_ = -1;
     bool pending_ = false, action_ready_ = false, action_unused_ = false, rl_failed_ = false;
 };
 }

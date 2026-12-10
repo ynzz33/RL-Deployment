@@ -2,23 +2,35 @@
 #include "control/lqr/lqr_controller.hpp"
 #include <memory>
 #include "manual_bench_permit.hpp"
+
 namespace direct::control {
 struct OutputRecord;
+
 class BoardController {
 public:
     explicit BoardController(const ChassisConfig&);
     ~BoardController();
+    // 清空实例内部的过程历史与控制状态。
     void reset();
-    void observe(const FeedbackFrame&,const EstimatedFeedback&,const ControlRequest&,bool drive_permitted);
-    TorqueCommand step(const FeedbackFrame&,const EstimatedFeedback&,const ControlRequest&);
-    // Separate finite bench path; formal ChassisControl still requires real RC.
-    TorqueCommand step_manual_bench(const FeedbackFrame&,const EstimatedFeedback&,const ControlRequest&,const ManualBenchPermit&);
-    const LqrState& state()const;
-    const BoardDiagnostics& diagnostics()const;
-    bool waiting()const;
+    // 由反馈、估计状态和请求更新检测器；drive_permitted 决定驱动观测条件。
+    void observe(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&, bool drive_permitted);
+    // 按当前过程推进一拍，返回关节力矩。
+    TorqueCommand step(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&);
+    // 独立的限时台架入口；正式控制仍要求真实遥控。
+    TorqueCommand step_manual_bench(const FeedbackFrame&,
+                                    const EstimatedFeedback&,
+                                    const ControlRequest&,
+                                    const ManualBenchPermit&);
+    const LqrState& state() const;
+    const BoardDiagnostics& diagnostics() const;
+    bool waiting() const;
+    // 消费实际发送记录，确认过程输出的提交结果。
     void submission(const OutputRecord&);
+    // 取走一次性腿长目标重置请求，单位 m。
     std::optional<float> take_length_reset();
+
 private:
-    struct Impl;std::unique_ptr<Impl> impl_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 }

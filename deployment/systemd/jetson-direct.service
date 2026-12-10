@@ -1,0 +1,22 @@
+[Unit]
+Description=Jetson direct chassis control via physical RC
+After=local-fs.target systemd-udevd.service jetson-rl-external-4000.service
+Wants=systemd-udevd.service
+Conflicts=jetson-rl-external-4000.service
+RequiresMountsFor=/opt/jetson-direct /var/log
+
+[Service]
+Type=exec
+User=root
+Group=imca
+WorkingDirectory=/opt/jetson-direct/20261210-4000-5500
+ExecStart=/bin/sh /opt/jetson-direct/20261210-4000-5500/start_rc.sh
+LogsDirectory=jetson-direct
+LogsDirectoryMode=0750
+UMask=0027
+KillSignal=SIGINT
+TimeoutStopSec=20s
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

@@ -14,9 +14,13 @@ public:
     ~PolicyWorker();
     PolicyWorker(const PolicyWorker&) = delete;
     PolicyWorker& operator=(const PolicyWorker&) = delete;
+    // 提交最新 input；尚未开始的旧输入会被替换。
     void submit(const PolicyInput& input);
+    // 取走已完成结果；尚无结果时返回空。
     std::optional<PolicyResult> take_result();
+    // 唤醒并等待推理线程退出。
     void stop();
+
 private:
     void run();
     Inference inference_;

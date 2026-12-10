@@ -11,43 +11,53 @@
 #include <math.h>
 #include <string.h>
 
-
 thread_local control_condition_t control_condition;
 
-void Control_Condition_Reset(control_condition_t *state)
-{
+void Control_Condition_Reset(control_condition_t* state) {
     memset(state, 0, sizeof(*state));
 }
 
 /* 更新倒地候选，并分别累计零出力初判时的低高度接触时间与NORMAL运行异常时间。 */
-void Control_Condition_Observe(control_condition_t *state, const imu_state_t *imu,
-                               const leg_state_t *left, const leg_state_t *right,
-                               float height, uint8_t height_valid,
-                               uint8_t zero_effort, uint8_t normal_running, float elapsed_dt)
-{
+void Control_Condition_Observe(control_condition_t* state,
+                               const imu_state_t* imu,
+                               const leg_state_t* left,
+                               const leg_state_t* right,
+                               float height,
+                               uint8_t height_valid,
+                               uint8_t zero_effort,
+                               uint8_t normal_running,
+                               float elapsed_dt) {
     state->hint_available = 0u;
     state->body_contact_candidate = 0u;
     state->body_contact_confirmed = 0u;
     state->prepare_required = 0u;
     Fallen_Detection_Update(&fallen_detection, imu, left, right);
-    if (!fallen_detection.valid)
-    {
+    if (!fallen_detection.valid) {
         state->contact_elapsed = 0.0f;
         state->trigger_elapsed = 0.0f;
         return;
     }
     state->hint_available = (uint8_t)(zero_effort && height_valid);
-    state->body_contact_candidate = (uint8_t)(state->hint_available && height <= control_condition_param.body_contact_height);
-    state->contact_elapsed = state->body_contact_candidate ? fminf(state->contact_elapsed + elapsed_dt, control_condition_param.confirm_time) : 0.0f;
-    state->body_contact_confirmed = (uint8_t)(state->body_contact_candidate && state->contact_elapsed + 1.0e-6f >= control_condition_param.confirm_time);
+    state->body_contact_candidate =
+        (uint8_t)(state->hint_available && height <= control_condition_param.body_contact_height);
+    state->contact_elapsed = state->body_contact_candidate ? fminf(state->contact_elapsed + elapsed_dt,
+                                                                   control_condition_param.confirm_time)
+                                                           : 0.0f;
+    state->body_contact_confirmed =
+        (uint8_t)(state->body_contact_candidate &&
+                  state->contact_elapsed + 1.0e-6f >= control_condition_param.confirm_time);
 
-    state->trigger_elapsed = (normal_running && fallen_detection.abnormal) ? fminf(state->trigger_elapsed + elapsed_dt, fallen_detection_param.trigger_time) : 0.0f;
-    state->prepare_required = (uint8_t)(normal_running && fallen_detection.abnormal && state->trigger_elapsed + 1.0e-6f >= fallen_detection_param.trigger_time);
+    state->trigger_elapsed =
+        (normal_running && fallen_detection.abnormal)
+            ? fminf(state->trigger_elapsed + elapsed_dt, fallen_detection_param.trigger_time)
+            : 0.0f;
+    state->prepare_required =
+        (uint8_t)(normal_running && fallen_detection.abnormal &&
+                  state->trigger_elapsed + 1.0e-6f >= fallen_detection_param.trigger_time);
 }
 
 /* 锁存新的公共状态，标记已初判/有效，清normal_ready和异常连续计时。 */
-static void Condition_Enter(control_condition_t *state, control_condition_type_t next)
-{
+static void Condition_Enter(control_condition_t* state, control_condition_type_t next) {
     state->condition = next;
     state->started = 1u;
     state->valid = 1u;
@@ -56,10 +66,8 @@ static void Condition_Enter(control_condition_t *state, control_condition_type_t
 }
 
 /* 自起完成后按有效且已初始化的AIR结果交接FLIGHT或NORMAL；AIR未知则暂不交接。 */
-void Control_Condition_Recovery_Ready(control_condition_t *state)
-{
-    if (air_param.enabled && (!air_detection.valid || !air_detection.initialized))
-    {
+void Control_Condition_Recovery_Ready(control_condition_t* state) {
+    if (air_param.enabled && (!air_detection.valid || !air_detection.initialized)) {
         state->valid = 0u;
         return;
     }
@@ -68,15 +76,14 @@ void Control_Condition_Recovery_Ready(control_condition_t *state)
 
 /* 先处理请求/许可和检测有效性，再按FALLEN优先规则选择公共状态。
  * 已进入FALLEN需recovery_done才尝试交接；FLIGHT保留既有倒置与落地规则。 */
-void Control_Condition_Select(control_condition_t *state, const air_detection_t *air,
-                              uint8_t request, uint8_t drive,
-                              uint8_t recovery_done)
-{
-    if (!request || !drive)
-    {
+void Control_Condition_Select(control_condition_t* state,
+                              const air_detection_t* air,
+                              uint8_t request,
+                              uint8_t drive,
+                              uint8_t recovery_done) {
+    if (!request || !drive) {
         /* 短暂故障撤销本拍许可，保留恢复归属及原失败重试；退出投入才重新初判。 */
-        if (!request)
-        {
+        if (!request) {
             state->started = 0u;
         }
         state->valid = 0u;
@@ -85,66 +92,50 @@ void Control_Condition_Select(control_condition_t *state, const air_detection_t 
         return;
     }
     state->valid = 0u;
-    if (!fallen_detection.valid)
-    {
+    if (!fallen_detection.valid) {
         state->normal_ready = 0u;
         return;
     }
-    if (state->started && state->condition == CONTROL_FALLEN)
-    {
-        if (recovery_done)
-        {
+    if (state->started && state->condition == CONTROL_FALLEN) {
+        if (recovery_done) {
             Control_Condition_Recovery_Ready(state);
-        }
-        else
-        {
+        } else {
             state->valid = 1u;
         }
         return;
     }
     /* FALLEN选路必须先于高度候选等待和AIR有效性/初始化等待。
      * 保留原各状态触发条件，不把飞行中的普通腿姿偏差当作倒地。 */
-    if ((!state->started && (fallen_detection.inverted || fallen_detection.abnormal || state->body_contact_confirmed)) ||
-        (state->started && state->condition == CONTROL_NORMAL && state->normal_ready && (fallen_detection.inverted || state->prepare_required)) ||
-        (state->started && state->condition == CONTROL_FLIGHT && fallen_detection.upright < 0.0f))
-    {
+    if ((!state->started &&
+         (fallen_detection.inverted || fallen_detection.abnormal || state->body_contact_confirmed)) ||
+        (state->started && state->condition == CONTROL_NORMAL && state->normal_ready &&
+         (fallen_detection.inverted || state->prepare_required)) ||
+        (state->started && state->condition == CONTROL_FLIGHT && fallen_detection.upright < 0.0f)) {
         Condition_Enter(state, CONTROL_FALLEN);
         return;
     }
-    if (!state->started)
-    {
-        if (!state->hint_available || (state->body_contact_candidate && !state->body_contact_confirmed))
-        {
+    if (!state->started) {
+        if (!state->hint_available || (state->body_contact_candidate && !state->body_contact_confirmed)) {
             return;
         }
     }
-    if (air_param.enabled && (!air->valid || !air->initialized))
-    {
+    if (air_param.enabled && (!air->valid || !air->initialized)) {
         state->normal_ready = 0u;
         return;
     }
-    if (state->started && state->condition == CONTROL_FLIGHT)
-    {
-        if (!air_param.enabled || !air->flight)
-        {
+    if (state->started && state->condition == CONTROL_FLIGHT) {
+        if (!air_param.enabled || !air->flight) {
             Condition_Enter(state, CONTROL_NORMAL);
-        }
-        else
-        {
+        } else {
             state->valid = 1u;
         }
         return;
     }
-    if (air_param.enabled && air->flight)
-    {
+    if (air_param.enabled && air->flight) {
         Condition_Enter(state, CONTROL_FLIGHT);
-    }
-    else if (!state->started)
-    {
+    } else if (!state->started) {
         Condition_Enter(state, CONTROL_NORMAL);
-    }
-    else
-    {
+    } else {
         state->valid = 1u;
     }
 }

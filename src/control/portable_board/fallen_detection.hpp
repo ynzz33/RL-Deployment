@@ -20,18 +20,20 @@ typedef struct {
 } fallen_detection_param_t;
 
 typedef struct {
-    float upright;       /* 四元数重力朝向，负值表示倒置 */
-    uint8_t valid;       /* IMU、世界pitch和双腿几何均有效 */
-    uint8_t inverted;    /* 倒置或世界pitch超过原翻身阈值 */
-    uint8_t abnormal;    /* 原普通起立腿角/俯仰瞬时异常 */
+    float upright;    /* 四元数重力朝向，负值表示倒置 */
+    uint8_t valid;    /* IMU、世界pitch和双腿几何均有效 */
+    uint8_t inverted; /* 倒置或世界pitch超过原翻身阈值 */
+    uint8_t abnormal; /* 原普通起立腿角/俯仰瞬时异常 */
 } fallen_detection_t;
 
 extern thread_local fallen_detection_t fallen_detection;
 extern thread_local fallen_detection_param_t fallen_detection_param;
 const fallen_detection_param_t& Board_Default_fallen_detection_param();
 
-void Fallen_Detection_Reset(fallen_detection_t *state);
-void Fallen_Detection_Update(fallen_detection_t *state, const imu_state_t *imu,
-                             const leg_state_t *left, const leg_state_t *right);
+void Fallen_Detection_Reset(fallen_detection_t* state);
+void Fallen_Detection_Update(fallen_detection_t* state,
+                             const imu_state_t* imu,
+                             const leg_state_t* left,
+                             const leg_state_t* right);
 
 #endif

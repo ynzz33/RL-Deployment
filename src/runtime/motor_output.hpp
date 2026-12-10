@@ -3,12 +3,47 @@
 #include <atomic>
 
 namespace direct::control {
-enum class BusRole { Hips, Wheels };
+enum class BusRole {
+    Hips,
+    Wheels
+};
+
 struct MotorFrame {
     BusRole bus = BusRole::Hips;
     uint32_t id = 0;
     std::array<uint8_t, 8> data{};
 };
+enum class SendReason : uint8_t {
+    Unknown,
+    Accepted,
+    Stopped,
+    InputRejected,
+    LatchedFault,
+    DriverRejected,
+    InvalidBus
+};
+
+struct SendDetail {
+    bool available = false, driver_attempted = false;
+    SendReason reason = SendReason::Unknown;
+};
+enum class SubmissionKind : uint8_t {
+    Enable,
+    Torque,
+    Zero,
+    Disable
+};
+
+struct Submission {
+    int64_t begin_ns = 0, end_ns = 0;
+    BusRole bus = BusRole::Hips;
+    uint32_t id = 0;
+    SubmissionKind kind = SubmissionKind::Torque;
+    bool accepted = false;
+    Status status = Status::Idle;
+    SendDetail detail{};
+};
+
 struct OutputRecord {
     int64_t now_ns = 0;
     TorqueCommand requested{}, applied{};
@@ -21,22 +56,48 @@ struct OutputRecord {
     bool dispatched = false, fault_latched = false;
     bool interrupted = false, withdrawn = false;
     Status fault_status = Status::Idle;
+    // 最多记录 5 次力矩提交和 9 次撤出提交。
+    std::array<Submission, 14> submissions{};
+    unsigned submission_count = 0;
+    bool submission_trace_truncated = false;
 };
+
 class MotorSender {
 public:
     virtual ~MotorSender() = default;
-    // The implementation binds BusRole to a verified device identity.
-    // true means local transport acceptance, not remote execution.
+    // 实现层将总线角色绑定到已核验设备；true 仅表示本地传输接受，不代表电机执行。
     virtual bool send(const MotorFrame& frame) noexcept = 0;
-    virtual Status failure_status() const noexcept { return Status::TransportFault; }
+
+    virtual Status failure_status() const noexcept {
+        return Status::TransportFault;
+    }
+
+    virtual SendDetail last_send_detail() const noexcept {
+        return {};
+    }
 };
+
 class MotorOutput {
 public:
-    explicit MotorOutput(const ChassisConfig& config = {}) : config_(config) {}
+    explicit MotorOutput(const ChassisConfig& config = {}) : config_(config) {
+    }
+
+    // 按 tick 提交电机帧；sender 执行发送，stop 可中止非零输出，返回逐次提交记录。
     OutputRecord apply(const TickResult& tick, MotorSender& sender, const std::atomic<bool>* stop = nullptr);
-    void reset_fault() { fault_ = false; fault_status_ = Status::Idle; }
-    bool fault_latched() const { return fault_; }
+
+    // 仅在控制循环停止且故障原因解除后，清除输出侧故障锁存。
+    void reset_fault() {
+        fault_ = false;
+        fault_status_ = Status::Idle;
+    }
+
+    bool fault_latched() const {
+        return fault_;
+    }
+
+    // 将 adopted 关节力矩按 config 标定编码为四髋一轮组共 5 帧。
     static std::array<MotorFrame, 5> encode(const TorqueCommand& adopted, const ChassisConfig& config = {});
+
 private:
     ChassisConfig config_;
     bool fault_ = false;

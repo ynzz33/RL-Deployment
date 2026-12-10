@@ -10,32 +10,27 @@
 
 #define SLIP_NOISE_DT 0.001f
 
-
-
 /* 重新等待有效先验 */
-void Slip_Reset(slip_state_t *st)
-{
+void Slip_Reset(slip_state_t* st) {
     memset(st, 0, sizeof(*st));
 }
 
 /* 已验证反馈建先验；初始方差直接取固定参数，只检查新求出的门限。 */
-void Slip_Init(slip_state_t *st, float v0, float a0)
-{
+void Slip_Init(slip_state_t* st, float v0, float a0) {
     Slip_Reset(st);
     st->velocity = v0;
     st->acceleration = a0;
     st->covariance[0][0] = slip_param.p0_velocity;
     st->covariance[1][1] = slip_param.p0_acceleration;
     st->noise_scale = 1.0f;
-    st->limit = fmaxf(slip_param.gate_min, slip_param.gate * sqrtf(st->covariance[0][0] + slip_param.r_velocity));
+    st->limit =
+        fmaxf(slip_param.gate_min, slip_param.gate * sqrtf(st->covariance[0][0] + slip_param.r_velocity));
     st->initialized = 1u;
     st->valid = (uint8_t)(isfinite(st->limit) && st->limit > 0.0f);
 }
 
 /* 单观测Joseph修正 */
-static uint8_t Slip_Correct(slip_state_t *st, uint8_t axis,
-                            float innovation, float noise)
-{
+static uint8_t Slip_Correct(slip_state_t* st, uint8_t axis, float innovation, float noise) {
     float gain[2];
     float transform[2][2];
     float result[2][2];
@@ -44,29 +39,22 @@ static uint8_t Slip_Correct(slip_state_t *st, uint8_t axis,
 
     variance = st->covariance[axis][axis] + noise;
     /* 方差由当前协方差和噪声计算，是实际除数；这里只检查运算是否可用。 */
-    if (!isfinite(variance) || variance <= 0.0f)
-    {
+    if (!isfinite(variance) || variance <= 0.0f) {
         return 0u;
     }
-    for (uint8_t i = 0u; i < 2u; i++)
-    {
+    for (uint8_t i = 0u; i < 2u; i++) {
         gain[i] = st->covariance[i][axis] / variance;
-        for (uint8_t j = 0u; j < 2u; j++)
-        {
+        for (uint8_t j = 0u; j < 2u; j++) {
             transform[i][j] = (i == j ? 1.0f : 0.0f) - (j == axis ? gain[i] : 0.0f);
         }
     }
     st->velocity += gain[0] * innovation;
     st->acceleration += gain[1] * innovation;
-    for (uint8_t i = 0u; i < 2u; i++)
-    {
-        for (uint8_t j = 0u; j < 2u; j++)
-        {
+    for (uint8_t i = 0u; i < 2u; i++) {
+        for (uint8_t j = 0u; j < 2u; j++) {
             result[i][j] = gain[i] * noise * gain[j];
-            for (uint8_t m = 0u; m < 2u; m++)
-            {
-                for (uint8_t n = 0u; n < 2u; n++)
-                {
+            for (uint8_t m = 0u; m < 2u; m++) {
+                for (uint8_t n = 0u; n < 2u; n++) {
                     result[i][j] += transform[i][m] * st->covariance[m][n] * transform[j][n];
                 }
             }
@@ -76,13 +64,14 @@ static uint8_t Slip_Correct(slip_state_t *st, uint8_t axis,
     result[0][1] = cross;
     result[1][0] = cross;
     memcpy(st->covariance, result, sizeof(result));
-    return (uint8_t)(isfinite(st->velocity) && isfinite(st->acceleration) && isfinite(result[0][0]) && isfinite(result[1][1]) && isfinite(cross) && result[0][0] >= 0.0f && result[1][1] >= 0.0f);
+    return (uint8_t)(isfinite(st->velocity) && isfinite(st->acceleration) && isfinite(result[0][0]) &&
+                     isfinite(result[1][1]) && isfinite(cross) && result[0][0] >= 0.0f &&
+                     result[1][1] >= 0.0f);
 }
 
 /* 预测、加速度修正、轮速降权修正 */
-uint8_t Slip_Update_Contact(slip_state_t *st, float wheel_v, float imu_acc,
-                            float dt, uint8_t wheel_contact)
-{
+uint8_t Slip_Update_Contact(slip_state_t* st, float wheel_v, float imu_acc, float dt, uint8_t wheel_contact) {
+    // 结合轮速、IMU 加速度和接触状态更新滑移估计；dt 单位 s。
     float p00;
     float p01;
     float p10;
@@ -92,13 +81,13 @@ uint8_t Slip_Update_Contact(slip_state_t *st, float wheel_v, float imu_acc,
     float noise;
 
     st->valid = 0u;
-    if (!st->initialized)
-    {
+    if (!st->initialized) {
         Slip_Init(st, wheel_contact ? wheel_v : 0.0f, imu_acc);
         return st->valid;
     }
     scale = dt / SLIP_NOISE_DT;
-    p00 = st->covariance[0][0] + dt * (st->covariance[0][1] + st->covariance[1][0]) + dt * dt * st->covariance[1][1] + slip_param.q_velocity * scale;
+    p00 = st->covariance[0][0] + dt * (st->covariance[0][1] + st->covariance[1][0]) +
+          dt * dt * st->covariance[1][1] + slip_param.q_velocity * scale;
     p01 = st->covariance[0][1] + dt * st->covariance[1][1];
     p10 = st->covariance[1][0] + dt * st->covariance[1][1];
     p11 = st->covariance[1][1] + slip_param.q_acceleration * scale;
@@ -107,25 +96,23 @@ uint8_t Slip_Update_Contact(slip_state_t *st, float wheel_v, float imu_acc,
     st->covariance[0][1] = p01;
     st->covariance[1][0] = p10;
     st->covariance[1][1] = p11;
-    if (!Slip_Correct(st, 1u, imu_acc - st->acceleration, slip_param.r_acceleration))
-    {
+    if (!Slip_Correct(st, 1u, imu_acc - st->acceleration, slip_param.r_acceleration)) {
         Slip_Reset(st);
         return 0u;
     }
-    if (!wheel_contact)
-    {
+    if (!wheel_contact) {
         st->innovation = 0.0f;
         st->noise_scale = 1.0f;
         st->valid = 1u;
         return 1u;
     }
     st->innovation = wheel_v - st->velocity;
-    st->limit = fmaxf(slip_param.gate_min, slip_param.gate * sqrtf(st->covariance[0][0] + slip_param.r_velocity));
+    st->limit =
+        fmaxf(slip_param.gate_min, slip_param.gate * sqrtf(st->covariance[0][0] + slip_param.r_velocity));
     ratio = fabsf(st->innovation) / st->limit;
     st->noise_scale = fmaxf(1.0f, ratio * ratio);
     noise = slip_param.r_velocity * st->noise_scale;
-    if (!isfinite(st->limit) || st->limit <= 0.0f || !Slip_Correct(st, 0u, st->innovation, noise))
-    {
+    if (!isfinite(st->limit) || st->limit <= 0.0f || !Slip_Correct(st, 0u, st->innovation, noise)) {
         Slip_Reset(st);
         return 0u;
     }

@@ -9,24 +9,19 @@
 
 /* 单腿轴向力下限N：允许负值补偿，但不允许无限往下拉把腿卸掉。 */
 
-
-uint8_t Roll_Height_Available(void)
-{
+uint8_t Roll_Height_Available(void) {
     return (uint8_t)(roll_height_model.machine_id == MACHINE_ID_BIG_WHEELLEG);
 }
 
-void Roll_Height_Reset(roll_height_balance_t *state)
-{
+void Roll_Height_Reset(roll_height_balance_t* state) {
     memset(state, 0, sizeof(*state));
     LPF_Init(&state->lpf_omg_roll, machine->lqr.filter.lpf_alpha[2]);
     LPF_Init(&state->lpf_height_rate, machine->lqr.filter.lpf_alpha[3]);
 }
 
 /* 开始四态轴向控制一拍，设置控制/观察器许可并清本拍采样标志；失去许可则清历史。 */
-void Roll_Height_Begin_Tick(roll_height_balance_t *state, uint8_t permit, uint8_t observer_permit)
-{
-    if (!permit || !Roll_Height_Available())
-    {
+void Roll_Height_Begin_Tick(roll_height_balance_t* state, uint8_t permit, uint8_t observer_permit) {
+    if (!permit || !Roll_Height_Available()) {
         Roll_Height_Reset(state);
         return;
     }
@@ -36,15 +31,14 @@ void Roll_Height_Begin_Tick(roll_height_balance_t *state, uint8_t permit, uint8_
 }
 
 /* 输入F保持补偿前坐标；仅使用上一拍确认提交且未限矩的请求，不把FN估计当模型输入。 */
-static uint8_t Roll_Height_Observe(roll_height_balance_t *state, const float measurement[RH_NX])
-{
+static uint8_t Roll_Height_Observe(roll_height_balance_t* state, const float measurement[RH_NX]) {
 #if !MACHINE_ROLL_HEIGHT_OBSERVER_ENABLE
     (void)measurement;
     /* 清除历史偏置，避免停止学习后仍残留补偿。 */
     memset(&state->observer, 0, sizeof(state->observer));
     return 1u;
 #else
-    roll_height_observer_t *observer = &state->observer;
+    roll_height_observer_t* observer = &state->observer;
     float predicted[RH_NX];
     float innovation[RH_NX];
     float next[RH_NE];
@@ -53,42 +47,41 @@ static uint8_t Roll_Height_Observe(roll_height_balance_t *state, const float mea
     float bounded_common;
     float bounded_difference;
 
-    if (!observer->permit || !observer->seeded)
-    {
+    if (!observer->permit || !observer->seeded) {
         memcpy(observer->state, measurement, sizeof(observer->state));
         observer->seeded = observer->permit;
         return 1u; /* 失去支撑/发送失败/限矩时仅重对齐状态，保持偏置、不学习。 */
     }
-    for (uint8_t i = 0u; i < RH_NX; i++)
-    {
+    for (uint8_t i = 0u; i < RH_NX; i++) {
         predicted[i] = roll_height_model.f[i];
-        for (uint8_t j = 0u; j < RH_NX; j++)
-        {
+        for (uint8_t j = 0u; j < RH_NX; j++) {
             predicted[i] += roll_height_model.A[i][j] * observer->state[j];
         }
-        for (uint8_t j = 0u; j < RH_NU; j++)
-        {
+        for (uint8_t j = 0u; j < RH_NU; j++) {
             /* 上拍base_force已含trim/向心及-bias，回到同一名义support输入坐标，避免重复学习已知补偿。 */
-            predicted[i] += roll_height_model.B[i][j] * (state->force[j] + machine->lqr.roll_height.support_force[j] - state->lqr.base_force[j]);
+            predicted[i] +=
+                roll_height_model.B[i][j] *
+                (state->force[j] + machine->lqr.roll_height.support_force[j] - state->lqr.base_force[j]);
         }
         innovation[i] = measurement[i] - predicted[i];
     }
-    for (uint8_t i = 0u; i < RH_NE; i++)
-    {
+    for (uint8_t i = 0u; i < RH_NE; i++) {
         next[i] = i < RH_NX ? predicted[i] : observer->bias[i - RH_NX];
-        for (uint8_t j = 0u; j < RH_NX; j++)
-        {
+        for (uint8_t j = 0u; j < RH_NX; j++) {
             next[i] += roll_height_model.L[i][j] * innovation[j];
         }
-        if (!isfinite(next[i]))
-        {
+        if (!isfinite(next[i])) {
             return 0u;
         }
     }
     common = 0.5f * (next[RH_NX] + next[RH_NX + 1u]);
     difference = next[RH_NX] - next[RH_NX + 1u];
-    bounded_common = clampf(common, -machine->lqr.roll_height.roll_height_bias_common_max, machine->lqr.roll_height.roll_height_bias_common_max);
-    bounded_difference = clampf(difference, -machine->lqr.roll_height.roll_height_bias_diff_max, machine->lqr.roll_height.roll_height_bias_diff_max);
+    bounded_common = clampf(common,
+                            -machine->lqr.roll_height.roll_height_bias_common_max,
+                            machine->lqr.roll_height.roll_height_bias_common_max);
+    bounded_difference = clampf(difference,
+                                -machine->lqr.roll_height.roll_height_bias_diff_max,
+                                machine->lqr.roll_height.roll_height_bias_diff_max);
     memcpy(observer->state, next, sizeof(observer->state));
     observer->bias[0] = bounded_common + 0.5f * bounded_difference;
     observer->bias[1] = bounded_common - 0.5f * bounded_difference;
@@ -97,11 +90,13 @@ static uint8_t Roll_Height_Observe(roll_height_balance_t *state, const float mea
 }
 
 /* 几何投影、成对位置/速度参考和控制速度低通；不推进观测器。 */
-static uint8_t Roll_Height_State_Update(roll_height_balance_t *state, const lqr_state_t *lqr,
-                                      const leg_state_t *left, const leg_state_t *right,
-                                      const float length_ramp_target[RH_NU], const float length_rate_target[RH_NU])
-{
-    const leg_state_t *legs[2] = {left, right};
+static uint8_t Roll_Height_State_Update(roll_height_balance_t* state,
+                                        const lqr_state_t* lqr,
+                                        const leg_state_t* left,
+                                        const leg_state_t* right,
+                                        const float length_ramp_target[RH_NU],
+                                        const float length_rate_target[RH_NU]) {
+    const leg_state_t* legs[2] = {left, right};
     float projection = 0.0f;
     float velocity = 0.0f;
     float theta;
@@ -111,8 +106,7 @@ static uint8_t Roll_Height_State_Update(roll_height_balance_t *state, const lqr_
     float cos_roll;
     float cos_target[RH_NU];
 
-    for (uint8_t i = 0u; i < 2u; i++)
-    {
+    for (uint8_t i = 0u; i < 2u; i++) {
         theta = lqr->x[i == 0u ? LQR_X_THL : LQR_X_THR];
         omega = lqr->x[i == 0u ? LQR_X_DTHL : LQR_X_DTHR];
         length = legs[i]->output.virtual_leg_length;
@@ -131,8 +125,8 @@ static uint8_t Roll_Height_State_Update(roll_height_balance_t *state, const lqr_
     /* 固定腿角目标、roll目标为0：高度位置与速度来自同一长度参考。 */
     state->target[2] = 0.5f * (length_ramp_target[0] * cos_target[0] + length_ramp_target[1] * cos_target[1]);
     state->target[3] = 0.5f * (length_rate_target[0] * cos_target[0] + length_rate_target[1] * cos_target[1]);
-    if (!isfinite(state->x[2]) || !isfinite(state->height_rate_raw) || !isfinite(state->target[2]) || !isfinite(state->target[3]))
-    {
+    if (!isfinite(state->x[2]) || !isfinite(state->height_rate_raw) || !isfinite(state->target[2]) ||
+        !isfinite(state->target[3])) {
         return 0u;
     }
     state->x[1] = LPF_Update(&state->lpf_omg_roll, lqr->roll_rate);
@@ -141,8 +135,7 @@ static uint8_t Roll_Height_State_Update(roll_height_balance_t *state, const lqr_
 }
 
 /* 原支撑+向心-偏置-K误差；只生成补偿前左右F。 */
-static uint8_t Roll_Height_Force_Update(roll_height_balance_t *state, float turn_ff)
-{
+static uint8_t Roll_Height_Force_Update(roll_height_balance_t* state, float turn_ff) {
     float value;
     float raw_force[RH_NU];
     float common;
@@ -151,74 +144,68 @@ static uint8_t Roll_Height_Force_Update(roll_height_balance_t *state, float turn
     float fraction;
 
     state->lqr.height_trim = 0.0f;
-    if (MACHINE_HEIGHT_TRIM_ENABLE)
-    {
+    if (MACHINE_HEIGHT_TRIM_ENABLE) {
         fraction = clampf((state->target[2] - 0.14f) / (0.33f - 0.14f), 0.0f, 1.0f);
-        state->lqr.height_trim = MACHINE_HEIGHT_TRIM_LOW_N + fraction * (MACHINE_HEIGHT_TRIM_HIGH_N - MACHINE_HEIGHT_TRIM_LOW_N);
+        state->lqr.height_trim =
+            MACHINE_HEIGHT_TRIM_LOW_N + fraction * (MACHINE_HEIGHT_TRIM_HIGH_N - MACHINE_HEIGHT_TRIM_LOW_N);
     }
-    for (uint8_t i = 0u; i < RH_NU; i++)
-    {
-        state->lqr.base_force[i] = machine->lqr.roll_height.support_force[i] + state->lqr.height_trim + (i == 0u ? -turn_ff : turn_ff) - state->observer.bias[i];
+    for (uint8_t i = 0u; i < RH_NU; i++) {
+        state->lqr.base_force[i] = machine->lqr.roll_height.support_force[i] + state->lqr.height_trim +
+                                   (i == 0u ? -turn_ff : turn_ff) - state->observer.bias[i];
         value = state->lqr.base_force[i];
-        for (uint8_t j = 0u; j < RH_NX; j++)
-        {
+        for (uint8_t j = 0u; j < RH_NX; j++) {
             value += -roll_height_model.K[i][j] * (state->x[j] - state->target[j]);
         }
-        if (!isfinite(value))
-        {
+        if (!isfinite(value)) {
             return 0u;
         }
         raw_force[i] = value;
     }
     difference = 0.5f * raw_force[0] - 0.5f * raw_force[1];
     state->lqr.common_shift = 0.0f;
-    if (raw_force[0] < machine->lqr.roll_height.leg_force_min || raw_force[1] < machine->lqr.roll_height.leg_force_min)
-    {
+    if (raw_force[0] < machine->lqr.roll_height.leg_force_min ||
+        raw_force[1] < machine->lqr.roll_height.leg_force_min) {
         /* 触限时只抬升共模，保留原始差模；不修改roll/高度增益或偏置。 */
         common = 0.5f * raw_force[0] + 0.5f * raw_force[1];
         limited_common = fmaxf(common, machine->lqr.roll_height.leg_force_min + fabsf(difference));
         state->lqr.common_shift = limited_common - common;
         state->force[0] = limited_common + difference;
         state->force[1] = limited_common - difference;
-    }
-    else
-    {
+    } else {
         /* 未触限逐值保留原请求，避免无意义的分解/重组舍入。 */
         state->force[0] = raw_force[0];
         state->force[1] = raw_force[1];
     }
-    if (!isfinite(state->force[0]) || !isfinite(state->force[1]) || !isfinite(state->lqr.common_shift))
-    {
+    if (!isfinite(state->force[0]) || !isfinite(state->force[1]) || !isfinite(state->lqr.common_shift)) {
         return 0u;
     }
     return 1u;
 }
 
 /* 所有新计算异常统一清历史并拒绝本拍候选。 */
-static uint8_t Roll_Height_Fail(roll_height_balance_t *state)
-{
+static uint8_t Roll_Height_Fail(roll_height_balance_t* state) {
     Roll_Height_Reset(state);
     return 0u;
 }
 
 /* 由长度/横滚状态与目标求左右轴向力，并更新可选偏置观察器和力限幅诊断。 */
-uint8_t Roll_Height_Update(roll_height_balance_t *state, const lqr_state_t *lqr,
-                          const leg_state_t *left, const leg_state_t *right,
-                          const float length_ramp_target[RH_NU], const float length_rate_target[RH_NU], float turn_ff)
-{
+uint8_t Roll_Height_Update(roll_height_balance_t* state,
+                           const lqr_state_t* lqr,
+                           const leg_state_t* left,
+                           const leg_state_t* right,
+                           const float length_ramp_target[RH_NU],
+                           const float length_rate_target[RH_NU],
+                           float turn_ff) {
     float measurement[RH_NX];
 
-    if (!state->permit)
-    {
+    if (!state->permit) {
         return 0u;
     }
-    if (state->sampled)
-    {
+    if (state->sampled) {
         return state->valid;
     }
     state->sampled = 1u;
-    if (!Roll_Height_State_Update(state, lqr, left, right, length_ramp_target, length_rate_target))
-    {
+    if (!Roll_Height_State_Update(state, lqr, left, right, length_ramp_target, length_rate_target)) {
         return Roll_Height_Fail(state);
     }
 
@@ -228,12 +215,10 @@ uint8_t Roll_Height_Update(roll_height_balance_t *state, const lqr_state_t *lqr,
     measurement[2] = state->x[2];
     measurement[3] = state->height_rate_raw;
     /* 观测用原始速度，避免将控制低通的延迟误认为物理扰动。 */
-    if (!Roll_Height_Observe(state, measurement))
-    {
+    if (!Roll_Height_Observe(state, measurement)) {
         return Roll_Height_Fail(state);
     }
-    if (!Roll_Height_Force_Update(state, turn_ff))
-    {
+    if (!Roll_Height_Force_Update(state, turn_ff)) {
         return Roll_Height_Fail(state);
     }
     state->valid = 1u;

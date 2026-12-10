@@ -11,18 +11,23 @@
 
 /* 固件内部顺序保持不变，避免修改实机电机配置及反馈索引。 */
 typedef enum {
-    RL_MOTOR_L_FRONT = 0, RL_MOTOR_L_REAR, RL_MOTOR_R_FRONT, RL_MOTOR_R_REAR, RL_MOTOR_L_WHEEL, RL_MOTOR_R_WHEEL
+    RL_MOTOR_L_FRONT = 0,
+    RL_MOTOR_L_REAR,
+    RL_MOTOR_R_FRONT,
+    RL_MOTOR_R_REAR,
+    RL_MOTOR_L_WHEEL,
+    RL_MOTOR_R_WHEEL
 } rl_motor_index_t;
 
 /* 内部电机索引→网络[lf0,lf00,lfwheel,rf0,rf00,rfwheel]索引。 */
-static inline uint8_t RL_Action_Index(uint8_t motor_index)
-{
+static inline uint8_t RL_Action_Index(uint8_t motor_index) {
     static const uint8_t order[RL_ACTION_SIZE] = {0u, 1u, 3u, 4u, 2u, 5u};
     return order[motor_index];
 }
+
 typedef struct {
-    float pos[RL_LEG_MOTOR_NUM];     /* 首次分支锚定的模型连续角，rad；轮位置观测固定0 */
-    float vel[RL_ACTION_SIZE];      /* 同顺序四电机与两轮速度，rad/s */
-    uint8_t valid;                  /* 源反馈可用且本次模型映射结果有限 */
+    float pos[RL_LEG_MOTOR_NUM]; /* 首次分支锚定的模型连续角，rad；轮位置观测固定0 */
+    float vel[RL_ACTION_SIZE];   /* 同顺序四电机与两轮速度，rad/s */
+    uint8_t valid;               /* 源反馈可用且本次模型映射结果有限 */
 } rl_motor_state_t;
 #endif

@@ -6,7 +6,10 @@
 int main() {
     std::cout << std::unitbuf;
     damiao_handle* context = damiao_handle_create(DEV_USB2CANFD);
-    if (!context) { std::cerr << "context create failed\n"; return 1; }
+    if (!context) {
+        std::cerr << "context create failed\n";
+        return 1;
+    }
     std::cout << "context created\n";
     const int count = damiao_handle_find_devices(context);
     std::cout << "single-device count=" << count << '\n';

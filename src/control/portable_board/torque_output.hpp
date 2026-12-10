@@ -12,13 +12,12 @@
 
 /* 所有控制策略共用的候选输出，发送接口见task/control/control_output.c。 */
 typedef struct {
-    float   dm[DM_MOTOR_NUM];
-    float   dji[DJI_MOTOR_NUM];
+    float dm[DM_MOTOR_NUM];
+    float dji[DJI_MOTOR_NUM];
     uint8_t valid;
 } torque_output_t;
 
-static inline void Torque_Output_Clear(torque_output_t *t)
-{
+static inline void Torque_Output_Clear(torque_output_t* t) {
     memset(t, 0, sizeof(*t));
 }
 

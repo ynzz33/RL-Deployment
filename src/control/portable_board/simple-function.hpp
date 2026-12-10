@@ -14,20 +14,19 @@ typedef struct {
     float alpha;
 } lpf_t;
 
-void  LPF_Init(lpf_t *lp, float alpha);
-float LPF_Update(lpf_t *lp, float in);
-void  LPF_Reset(lpf_t *lp);
+void LPF_Init(lpf_t* lp, float alpha);
+float LPF_Update(lpf_t* lp, float in);
+void LPF_Reset(lpf_t* lp);
 
 /* 斜坡 (斜率限制): 按最大斜率线性逼近目标, 到位后直接跟随 */
 typedef struct {
-    float out;      /* 当前输出 */
-    float rate;     /* 最大斜率, 单位/秒 */
+    float out;  /* 当前输出 */
+    float rate; /* 最大斜率, 单位/秒 */
 } ramp_t;
 
-void  Ramp_Init(ramp_t *r, float rate);
-float Ramp_Update(ramp_t *r, float target, float dt);
-float Ramp_Reset(ramp_t *r, float value);
-float Ramp_Target_Update(ramp_t *r, float measured, float target, float rate, float dt);
-
+void Ramp_Init(ramp_t* r, float rate);
+float Ramp_Update(ramp_t* r, float target, float dt);
+float Ramp_Reset(ramp_t* r, float value);
+float Ramp_Target_Update(ramp_t* r, float measured, float target, float rate, float dt);
 
 #endif

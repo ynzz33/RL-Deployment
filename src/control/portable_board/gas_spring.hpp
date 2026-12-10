@@ -16,11 +16,11 @@
 float Gas_Spring_Force(float L0);
 
 typedef struct {
-    float force[2]; /* 实体伸腿力 */
+    float force[2];    /* 实体伸腿力 */
     float delta_dm[4]; /* 电机抵消量 */
     uint8_t valid;
 } gas_spring_result_t;
 
-void Gas_Spring_Prepare(const leg_state_t *left, const leg_state_t *right, gas_spring_result_t *result);
+void Gas_Spring_Prepare(const leg_state_t* left, const leg_state_t* right, gas_spring_result_t* result);
 
 #endif
