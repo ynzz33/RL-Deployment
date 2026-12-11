@@ -22,7 +22,7 @@ struct JumpPolicyConfig {
     float output_scale = 0.5f; // 仅作用于实际采用的 Jump 动作，乘在原有力矩限幅之后。
     uint64_t feedback_gap_us = 100000, takeoff_confirm_us = 30000, landing_confirm_us = 50000,
              landing_buffer_us = 200000,
-             total_timeout_us = 1400000;
+             total_timeout_us = 5000000;
 };
 
 struct RlConfig {

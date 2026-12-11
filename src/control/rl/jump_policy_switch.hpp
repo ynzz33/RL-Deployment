@@ -91,7 +91,7 @@ public:
                 phase = Armed;
             }
         }
-        // 训练配置max_jump_ticks=140，每策略拍10ms；超时不冒充落地。
+        // 总期限从触发起算，覆盖起跳、飞行和落地缓冲；超时不冒充落地。
         if (phase >= Takeoff && phase <= Landing && now - begin_ >= config_.total_timeout_us)
             phase = Fault;
         if (phase >= Takeoff && phase <= Landing && !valid)

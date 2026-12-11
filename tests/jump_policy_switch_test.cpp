@@ -42,6 +42,7 @@ int main() {
         require(tick(7, 80) && state.phase == JumpPolicySwitch::Landing, "5500 touchdown requires 50ms");
     };
     try {
+        require(JumpPolicyConfig{}.total_timeout_us == 5000000, "Jump total deadline is 5 seconds");
         takeoff();
         flight();
         tick(7, 35);
@@ -61,9 +62,46 @@ int main() {
         require(state.phase == JumpPolicySwitch::Fault && !tick(7, 80), "invalid landing feedback latches fault");
 
         takeoff();
-        for (int i = 0; i < 141; ++i)
-            tick(7, 80);
-        require(state.phase == JumpPolicySwitch::Fault, "unconfirmed takeoff times out");
+        const auto takeoff_begin = time - 10000;
+        while (time < takeoff_begin + 5000000)
+            require(tick(7, 80) && state.phase == JumpPolicySwitch::Takeoff,
+                    "unconfirmed takeoff remains active before the 5s deadline");
+        require(!tick(7, 80) && state.phase == JumpPolicySwitch::Fault,
+                "unconfirmed takeoff faults exactly at 5 seconds");
+
+        takeoff();
+        const auto late_landing_begin = time - 10000;
+        flight();
+        while (time < late_landing_begin + 2000000)
+            require(tick(7, 0) && state.phase == JumpPolicySwitch::Flight,
+                    "flight can continue beyond the former 1.4s deadline");
+        landing();
+        for (int i = 0; i < 19; ++i)
+            require(tick(7, 80) && state.phase == JumpPolicySwitch::Landing,
+                    "late landing still observes the 200ms buffer");
+        require(!tick(7, 80) && state.phase == JumpPolicySwitch::Armed,
+                "late landing completes normally before 5 seconds");
+
+        takeoff();
+        const auto flight_begin = time - 10000;
+        flight();
+        while (time < flight_begin + 5000000)
+            require(tick(7, 0) && state.phase == JumpPolicySwitch::Flight,
+                    "flight remains active before the 5s deadline");
+        require(!tick(7, 0) && state.phase == JumpPolicySwitch::Fault,
+                "unconfirmed landing faults exactly at 5 seconds");
+
+        takeoff();
+        const auto landing_deadline_begin = time - 10000;
+        flight();
+        while (time < landing_deadline_begin + 4800000)
+            tick(7, 0);
+        landing();
+        while (time < landing_deadline_begin + 5000000)
+            require(tick(7, 80) && state.phase == JumpPolicySwitch::Landing,
+                    "landing buffer shares the original jump deadline");
+        require(!tick(7, 80) && state.phase == JumpPolicySwitch::Fault,
+                "entering landing does not restart the total deadline");
         std::cout << "5500 jump transitions passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
