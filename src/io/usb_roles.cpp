@@ -1,4 +1,7 @@
 #include "usb_roles.hpp"
+#ifdef DIRECT_NATIVE_SOCKETCAN
+#include "can/socketcan_identity.hpp"
+#endif
 #include <fstream>
 #include <stdexcept>
 #ifdef __linux__
@@ -64,6 +67,9 @@ UsbRoles discover_usb_roles(const std::string& serial, const fs::path& sys, cons
     if (serial.empty())
         throw std::invalid_argument("CAN serial is required for USB discovery");
     UsbRoles roles;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    roles.can = discover_can_pair(serial, sys).adapter;
+#else
     for (const auto& entry : fs::directory_iterator(sys)) {
         const auto& path = entry.path();
         if (path.filename().string().find(':') == std::string::npos &&
@@ -72,6 +78,7 @@ UsbRoles discover_usb_roles(const std::string& serial, const fs::path& sys, cons
             select(roles.can, path, "CAN");
     }
     resolve_tty(roles.can, dev, "CAN", true);
+#endif
     const auto port = roles.can.sys.filename().string();
     const auto dot = port.rfind('.');
     if (dot == std::string::npos)

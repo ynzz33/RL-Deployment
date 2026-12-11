@@ -9,14 +9,22 @@ RequiresMountsFor=/opt/jetson-direct /var/log
 Type=exec
 User=root
 Group=imca
-WorkingDirectory=/opt/jetson-direct/20261211-auto-usb
-ExecStart=/bin/sh /opt/jetson-direct/20261211-auto-usb/start_rc.sh
+WorkingDirectory=/opt/jetson-direct/20261211-walk4400-lowh-wheeldr-822dec7
+ExecStart=/bin/sh /opt/jetson-direct/20261211-walk4400-lowh-wheeldr-822dec7/start_rc.sh
+RuntimeDirectory=jetson-direct
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 LogsDirectory=jetson-direct
 LogsDirectoryMode=0750
 UMask=0027
 KillSignal=SIGINT
 TimeoutStopSec=20s
 Restart=no
+# 仅在程序确认 CAN USB 会话失效并完成收尾后重建。普通退出及未知崩溃不自动投入。
+RestartForceExitStatus=75
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=30s
 
 [Install]
 WantedBy=multi-user.target

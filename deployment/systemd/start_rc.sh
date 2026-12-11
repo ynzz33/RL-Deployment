@@ -3,18 +3,28 @@
 set -eu
 release=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 program=$release/jetson_control_live
-walk=$release/policy4000.engine
+walk=$release/policy4400.engine
 jump=$release/policy5500.engine
 sdk=$release/sdk-fast
 can_serial=CCAF510254B034A6ABE2514654730054
-walk_hash=2362ea24d6dc51bd437be6a95521fc56ee5467ed6f1a5eed68a05375e15e746c
+walk_hash=bf5ff634476b8b9c3876b9cba188f889795e4a636f502ad66dc3ffce02f38ddc
 jump_hash=e62bfb23136609f334de7f0fd0dad75bc2c1358133f6546d96e460c477259711
-binary_hash=c696f7c954addaab9715e6cd1f4f2832bdfd0b3701834c422fff20a5084b92d1
+binary_hash=70a94a2aba49242ee4611184065dbc07e2d7e24cccafbc90a00686b26ae61951
 
 actual=$(sha256sum -- "$program")
 if [ "${actual%% *}" != "$binary_hash" ]; then
     echo 'Verified Jetson direct binary does not match release manifest.' >&2
     exit 1
+fi
+
+# systemd 仅在同一轮重启期间保留运行目录。恢复时不继承旧会话的出力许可。
+unset JETSON_DIRECT_USB_RECOVERY
+if [ -n "${RUNTIME_DIRECTORY:-}" ]; then
+    if [ -f "$RUNTIME_DIRECTORY/started" ]; then
+        export JETSON_DIRECT_USB_RECOVERY=1
+    else
+        : > "$RUNTIME_DIRECTORY/started"
+    fi
 fi
 
 logdir=$(mktemp -d /var/log/jetson-direct/session-XXXXXX)

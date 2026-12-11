@@ -243,7 +243,13 @@ bool DmCanReceiver::start(const std::vector<int>& indices, std::string& error, C
     return start_devices(devices, error);
 }
 
-bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& selections, std::string& error) {
+bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& selections, std::string& error,
+                                  bool defer_failure_close) {
+    const auto fail_start = [&] {
+        if (!defer_failure_close)
+            close();
+        return false;
+    };
     // 1. 核对扫描状态、设备索引和通道选择。
     std::vector<int> indices;
     for (const auto& selection : selections)
@@ -277,8 +283,7 @@ bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& selections
             (!dmcan_device_get(impl_->context, &device, index) || !device || !dmcan_device_open(device))) {
             impl_->open_failed = true;
             error = "打开设备索引 " + std::to_string(index) + " 失败；SDK异常清理被隔离，退出进程后由OS释放";
-            close();
-            return false;
+            return fail_start();
         }
         if (std::find(impl_->devices.begin(), impl_->devices.end(), device) == impl_->devices.end()) {
             impl_->devices.push_back(device);
@@ -293,8 +298,7 @@ bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& selections
         dmcan_channel_can_info_t info{};
         if (!dmcan_device_get_channel_baudrate(device, channel, &info)) {
             error = "设备 " + std::to_string(index) + " 无法读取波特率，未启用通道";
-            close();
-            return false;
+            return fail_start();
         }
         std::ostringstream out;
         out << "设备 " << index << " 通道=" << unsigned(channel) << " CANFD=" << info.canfd
@@ -306,13 +310,11 @@ bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& selections
             error = out.str() + (profile == ChannelProfile::DjiClassicCompatible
                                      ? "；需要经典 CAN 1M 或 CAN FD 1M/4M"
                                      : "；需要 CAN FD 1M/4M");
-            close();
-            return false;
+            return fail_start();
         }
         if (!dmcan_device_enable_channel(device, channel)) {
             error = out.str() + "；通道启用失败";
-            close();
-            return false;
+            return fail_start();
         }
         DmCanDeviceInfo confirmed{};
         confirmed.index = index;
@@ -352,6 +354,13 @@ DmCanStats DmCanReceiver::stats() const {
     result.usb_pending_bytes = stream.pending_bytes;
 #endif
     return result;
+}
+
+void DmCanReceiver::retire_disconnected() {
+    // SDK v1.1 会在 destroy 内再次取消已失效的 libusb transfer，触发 SIGABRT。
+    // 本进程不得再打开设备；由 OS 在退出时回收失效上下文。
+    impl_->context = nullptr;
+    close();
 }
 
 void DmCanReceiver::close() {

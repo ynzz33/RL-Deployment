@@ -3,7 +3,12 @@
 #include "io/can/usb_identity.hpp"
 #include "runtime/motor_frame_kind.hpp"
 #include "serial.hpp"
+#ifdef DIRECT_NATIVE_SOCKETCAN
+#include "io/can/socketcan_bus.hpp"
+#include <deque>
+#else
 #include <dmcan.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -37,15 +42,23 @@ struct Sent {
     bool fd, brs, after_stop;
 };
 
+#ifdef DIRECT_NATIVE_SOCKETCAN
+std::array<std::deque<CanFrame>, 2> incoming;
+std::atomic<bool> bus_off{false};
+std::atomic<bool> replace_link{false};
+#else
 dmcan_context context;
 dmcan_device_handle device;
 dev_recv_callback callback = nullptr;
 dev_err_callback error_callback = nullptr;
+#endif
 std::atomic<unsigned> sdk_errors{0};
 std::mutex mutex;
 std::array<std::vector<uint8_t>, 2> serial;
 std::vector<Sent> sent;
 std::atomic<unsigned> address{1};
+unsigned destroys = 0;
+bool detach_during_start = false;
 std::atomic<bool> serial_failure{false};
 std::atomic<bool> imu_only_failure{false};
 std::function<void()> after_next_send;
@@ -103,7 +116,7 @@ void imu() {
     bytes(0, imu_packet());
 }
 
-void remote(bool engaged, uint8_t right_switch = 3) {
+void remote(bool engaged, uint8_t right_switch = 3, bool rl = false) {
     std::vector<uint8_t> p(54);
     for (unsigned f = 0; f < 3; ++f) {
         auto* b = p.data() + f * 18;
@@ -112,13 +125,22 @@ void remote(bool engaged, uint8_t right_switch = 3) {
             channels |= uint64_t(1024) << (c * 11);
         for (unsigned j = 0; j < 6; ++j)
             b[j] = uint8_t(channels >> (j * 8));
-        b[5] |= uint8_t((engaged ? 3 : 2) << 6 | right_switch << 4);
+        b[5] |= uint8_t((rl ? 1 : engaged ? 3 : 2) << 6 | right_switch << 4);
         b[17] = 4;
     }
     bytes(1, p);
 }
 
 void motor(unsigned logical, unsigned state = 1, bool wrong_format = false, bool local_tx = false) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    CanFrame frame{};
+    frame.id = logical < 4 ? ChassisCalibration::hip_feedback_id[logical]
+                           : ChassisCalibration::wheel_feedback_id[logical - 4];
+    frame.can_fd = frame.brs = (logical < 4) ^ wrong_format;
+    frame.local_echo = local_tx;
+    frame.length = 8;
+    auto& payload = frame.data;
+#else
     usb_rx_frame_t raw{};
     raw.head.channel = logical < 4 ? 0 : 1;
     raw.head.dir = local_tx;
@@ -127,20 +149,34 @@ void motor(unsigned logical, unsigned state = 1, bool wrong_format = false, bool
     raw.head.dlc = 8;
     raw.head.canfd = (logical < 4) ^ wrong_format;
     raw.head.brs = raw.head.canfd;
+    auto& payload = raw.payload;
+#endif
     if (logical < 4) {
-        raw.payload[0] = uint8_t(state << 4 | ChassisCalibration::hip_control_id[logical]);
-        raw.payload[1] = 0x7f;
-        raw.payload[2] = 0xff;
-        raw.payload[3] = 0x7f;
-        raw.payload[4] = 0xf7;
-        raw.payload[5] = 0xff;
-        raw.payload[6] = 25;
-        raw.payload[7] = 25;
+        payload[0] = uint8_t(state << 4 | ChassisCalibration::hip_control_id[logical]);
+        payload[1] = 0x7f;
+        payload[2] = 0xff;
+        payload[3] = 0x7f;
+        payload[4] = 0xf7;
+        payload[5] = 0xff;
+        payload[6] = 25;
+        payload[7] = 25;
     } else {
-        raw.payload[0] = 0x10;
-        raw.payload[6] = 25;
+        payload[0] = 0x10;
+        payload[6] = 25;
     }
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    frame.kernel_timestamp_valid = true;
+    // 模拟一帧到达的先后顺序，避免 Windows 微秒级实时时钟把请求前后两帧量化到同一时刻。
+    const auto arrival = now() + 20000;
+    while (now() < arrival)
+        std::this_thread::yield();
+    frame.kernel_realtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::lock_guard<std::mutex> lock(mutex);
+    incoming[logical < 4 ? 0 : 1].push_back(frame);
+#else
     callback(&device, &raw);
+#endif
 }
 
 void all(bool engaged = true, int omit = -1) {
@@ -156,7 +192,8 @@ void all(bool engaged = true, int omit = -1) {
             motor(i);
 }
 
-template <class Predicate> ControlInput wait(LiveDevices& devices, Predicate predicate) {
+template <class Predicate> ControlInput wait(LiveDevices& devices, Predicate predicate,
+                                            unsigned line = __builtin_LINE()) {
     const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
     ControlInput input;
     do {
@@ -165,7 +202,11 @@ template <class Predicate> ControlInput wait(LiveDevices& devices, Predicate pre
             return input;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     } while (std::chrono::steady_clock::now() < limit);
-    throw std::runtime_error("Timed out waiting for mock I/O worker");
+    const auto d = devices.diagnostics();
+    throw std::runtime_error("Timed out waiting for mock I/O worker at " + std::to_string(line) +
+                             " frames=" + std::to_string(devices.received_motor_frames()) +
+                             " invalid=" + std::to_string(d.can_invalid) +
+                             " fault=" + std::to_string(unsigned(d.last_fault)));
 }
 
 MotorFrame enable(unsigned i = 0) {
@@ -189,12 +230,21 @@ struct Fixture {
     LiveDeviceConfig config;
     std::unique_ptr<LiveDevices> devices;
 
-    Fixture() {
+    explicit Fixture(bool recovering = false, bool paced = false) {
+        config.paced_trial = paced;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        config.hip_dev_id = 1; // 验证反向枚举与显式物理映射。
+        incoming = {};
+        bus_off = false;
+        replace_link = false;
+#else
         callback = nullptr;
         error_callback = nullptr;
+#endif
         sdk_errors = 0;
         sent.clear();
         opens = 0;
+        destroys = 0;
         enabled = 0;
         device_count = 1;
         address = 1;
@@ -214,6 +264,7 @@ struct Fixture {
         config.imu_device = paths[0];
         config.rc_device = paths[1];
         config.rc_verified = true;
+        config.recovering_usb = recovering;
         config.normal_pose_confirmed = true;
         devices = std::make_unique<LiveDevices>(config, ChassisConfig{}, &stopping);
     }
@@ -272,6 +323,8 @@ long Serial::read(uint8_t* data, std::size_t capacity, int, std::string&) {
 namespace direct::control {
 std::string dual_can_usb_address(const std::string& serial) {
     mock::check(serial == mock::name, "wrong USB serial");
+    if (!mock::address.load())
+        throw std::runtime_error("USB converter absent");
     return "1:" + std::to_string(mock::address.load());
 }
 }
@@ -281,6 +334,7 @@ namespace host_owner {
 std::map<int, std::pair<std::string, bool>> descriptors;
 std::set<std::string> locks;
 int next_descriptor = 20;
+#ifndef DIRECT_NATIVE_SOCKETCAN
 std::mutex frames_mutex;
 std::vector<DmCanFrame> frames;
 
@@ -298,6 +352,7 @@ void receive(dmcan_device_handle*, usb_rx_frame_t* raw) {
     std::lock_guard<std::mutex> lock(frames_mutex);
     frames.push_back(frame);
 }
+#endif
 }
 
 extern "C" int getpid() {
@@ -330,13 +385,28 @@ extern "C" int close(int fd) {
     return 0;
 }
 
+#ifndef DIRECT_NATIVE_SOCKETCAN
 namespace direct {
-struct DmCanReceiver::Impl {};
+struct DmCanReceiver::Impl {
+    bool closed = false;
+};
 
 DmCanReceiver::DmCanReceiver() : impl_(std::make_unique<Impl>()) {
 }
 
-DmCanReceiver::~DmCanReceiver() = default;
+DmCanReceiver::~DmCanReceiver() {
+    close();
+}
+
+void DmCanReceiver::close() {
+    if (!impl_->closed)
+        ++mock::destroys;
+    impl_->closed = true;
+}
+
+void DmCanReceiver::retire_disconnected() {
+    impl_->closed = true;
+}
 
 int DmCanReceiver::discover(std::string&, DeviceType type) {
     mock::check(type == DeviceType::Dual, "host owner did not request dual device");
@@ -348,7 +418,12 @@ int DmCanReceiver::index_for_serial(const std::string& serial, std::string&) con
     return 0;
 }
 
-bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& devices, std::string&) {
+bool DmCanReceiver::start_devices(const std::vector<DeviceSelection>& devices, std::string&, bool defer_close) {
+    mock::check(defer_close, "D11: SDK cleanup must wait for USB identity check");
+    if (mock::detach_during_start) {
+        mock::address = 0;
+        return false;
+    }
     mock::check(devices.size() == 2 && devices[0].channel == 0 && devices[1].channel == 1 &&
                     devices[0].profile == ChannelProfile::Fd1M4M &&
                     devices[1].profile == ChannelProfile::DjiClassicCompatible,
@@ -383,12 +458,15 @@ bool DmCanReceiver::send_frame(
 }
 }
 #endif
+#endif
+#ifndef DIRECT_NATIVE_SOCKETCAN
 extern "C" {
 void dmcan_context_create(dmcan_context** p) {
     *p = &mock::context;
 }
 
 void dmcan_context_destroy(dmcan_context*) {
+    ++mock::destroys;
 }
 
 int dmcan_find_devices_with_type(dmcan_context*, dmcan_device_type_t type) {
@@ -419,6 +497,10 @@ void dmcan_device_hook_err_callback(dmcan_device_handle*, dev_err_callback callb
 }
 
 bool dmcan_device_get_channel_baudrate(dmcan_device_handle*, uint8_t channel, dmcan_channel_can_info_t* p) {
+    if (mock::detach_during_start) {
+        mock::address = 0;
+        return false;
+    }
     p->channel = channel;
     p->canfd = true;
     p->can_baudrate = 1000000;
@@ -431,6 +513,7 @@ bool dmcan_device_enable_channel(dmcan_device_handle*, uint8_t channel) {
     return true;
 }
 
+#endif
 bool dmcan_device_send_can(dmcan_device_handle*,
                            uint8_t channel,
                            uint32_t id,
@@ -462,7 +545,11 @@ bool dmcan_device_send_can(dmcan_device_handle*,
     mock::fail_next = false;
     return result;
 }
+#ifndef DIRECT_NATIVE_SOCKETCAN
 }
+#else
+#include "socketcan_mock.inc"
+#endif
 
 namespace {
 using namespace mock;
@@ -679,10 +766,10 @@ void fault_and_stop() {
         all(true);
         check(f.devices->failed() && !f.devices->send(enable()), "wrong CAN format recovered automatically");
     }
-    {
+    for (unsigned changed : {2u, 0u}) {
         Fixture f;
         f.fresh();
-        address = 2;
+        address = changed;
         wait(*f.devices, [](const ControlInput& i) {
             return i.feedback.transport_fault;
         });
@@ -690,18 +777,46 @@ void fault_and_stop() {
         all(true);
         check(f.devices->failed() && !f.devices->send(enable()), "USB reconnection auto-resumed");
         ControlInput input{};
-        const auto deadline = now() + 1800000000;
-        while (now() < deadline && opens == 1) {
-            f.devices->read(now(), input);
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        check(opens == 2 && input.feedback.transport_fault && !f.devices->send(enable()),
-              "rebound adapter must still require successful withdrawal");
+        check(f.devices->usb_session_lost() && !f.devices->read(now() + 2500000000LL, input) && opens == 1,
+              "D11: same-process rediscovery of disconnected adapter");
         TickResult safe{};
         safe.disable_requested = true;
         const auto record = MotorOutput{}.apply(safe, *f.devices);
-        check(record.zero_accepted == 5 && record.disable_accepted == 4 && !f.devices->failed(),
-              "same-serial adapter could not clear the stale transport epoch");
+        check(record.zero_attempts == 5 && record.disable_attempts == 4 && !record.zero_accepted &&
+                  !record.disable_accepted && !f.devices->last_send_detail().driver_attempted &&
+                  !f.devices->confirm_withdrawal(), "D11: stale handle reported a successful withdrawal");
+        f.devices.reset();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        check(!LiveDevices::requires_process_exit() && destroys == 0, "native path invoked SDK cleanup");
+#else
+        check(destroys == 0 && LiveDevices::requires_process_exit(), "D11: destroyed stale SDK context");
+#endif
+    }
+    {
+        Fixture f;
+        f.stopping = true;
+        address = 0;
+        f.devices.reset();
+        check(destroys == 0, "D11: simultaneous stop and detach called destroy");
+    }
+    {
+        Fixture f;
+        f.devices.reset();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        check(destroys == 0, "native shutdown used SDK");
+#else
+        check(destroys == 1, "healthy teardown must still release SDK once");
+#endif
+        const auto previous_destroys = destroys;
+        detach_during_start = true;
+        bool rejected = false;
+        try {
+            LiveDevices lost_during_open(f.config);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        detach_during_start = false;
+        check(rejected && address == 0 && destroys == previous_destroys, "D11: SDK destroyed during failed startup");
     }
     {
         Fixture f;
@@ -951,6 +1066,56 @@ void imu_disconnect_held_switch() {
           "stable IMU recovery follows the held switch and requests all four confirmations");
 }
 
+// 以真实主循环验证首次撤出失败、重试、连续反馈和再次断开。
+void usb_session_lifecycle() {
+    using namespace mock;
+    Fixture f(true);
+    all(true);
+    fail_next = true;
+    ControlLoop loop;
+    const auto started = now();
+    int64_t withdrawn_at = -1, enabled_at = -1;
+    bool partial = false, confirmed = false, lost = false;
+    const auto stats = loop.run(*f.devices, *f.devices, f.stopping, nullptr, [&](const ControlRecord& r) {
+        if (!r.timing.valid)
+            return;
+        const auto current = now();
+        check(current - started < 3500000000LL, "D11: session failed to terminate");
+        if (r.output.withdrawn && withdrawn_at < 0) {
+            if (!partial) {
+                check(r.output.zero_accepted == 4 && r.output.fault_latched && f.devices->failed(),
+                      "D11: incomplete withdrawal did not inhibit output");
+                partial = true;
+            } else if (r.output.zero_accepted == 5 && r.output.disable_accepted == 4) {
+                check(!f.devices->failed(), "D11: complete withdrawal failed to clear transport epoch");
+                withdrawn_at = current;
+            }
+        }
+        if (r.output.enable_attempts) {
+            check(withdrawn_at >= 0 && current - withdrawn_at >= 200000000 && !r.control.permit &&
+                      r.output.enable_accepted == 4, "D11: premature enable or missing confirmations");
+            enabled_at = current;
+        }
+        if (r.control.permit) {
+            check(enabled_at >= 0 && r.feedback.hips_enabled, "D11: retained old motor permission");
+            confirmed = true;
+            address = 0;
+        }
+        if (f.devices->usb_session_lost() && r.feedback.transport_fault) {
+            lost = true;
+            check(!r.control.permit && !r.output.zero_accepted && !r.output.disable_accepted,
+                  "D11: dead device accepted withdrawal or output");
+        }
+        if (!lost)
+            all(true);
+    });
+    f.devices->stop_receiver();
+    check(partial && confirmed && lost && opens == 1 && destroys == 0 &&
+              stats.exit_zero_attempts == 5 && stats.exit_disable_attempts == 4 &&
+              !stats.exit_zero_accepted && !stats.exit_disable_accepted,
+          "D11: incomplete lifecycle or stale SDK cleanup");
+}
+
 void communication_recovery_without_switch_change() {
     using namespace mock;
     for (bool serial : {false, true}) {
@@ -967,7 +1132,7 @@ void communication_recovery_without_switch_change() {
         if (serial) {
             serial_failure = true;
         } else {
-#ifdef DIRECT_DEVICE_OWNER_HOST_TEST
+#if defined(DIRECT_DEVICE_OWNER_HOST_TEST) || defined(DIRECT_NATIVE_SOCKETCAN)
             ++sdk_errors;
 #else
             check(error_callback != nullptr, "missing SDK error callback");
@@ -1027,6 +1192,10 @@ int main() {
         imu_silence_reconnect();
         imu_disconnect_held_switch();
         communication_recovery_without_switch_change();
+        usb_session_lifecycle();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        native_socket_cases();
+#endif
         std::cout
             << "PASS live device routing, 200ms guards, serial and CAN recovery with current RC mode\n";
     } catch (const std::exception& e) {

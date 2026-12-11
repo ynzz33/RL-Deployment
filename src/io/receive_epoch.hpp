@@ -17,7 +17,8 @@ enum class DeviceFaultSource : uint8_t {
     RemoteSerial,
     UsbIdentity,
     Send,
-    ReceiverException
+    ReceiverException,
+    CanTxCompletion
 };
 
 struct LiveDeviceDiagnostics {

@@ -17,7 +17,7 @@ struct Model {
     int mtu = CANFD_MTU, poll_result = 1, poll_error = 0, read_error = 0, send_error = 0, fail_option = -1;
     short events = POLLIN;
     bool bad_interface = false, fail_socket = false, fail_bind = false, corrupt_settings = false,
-         timestamp = false, drops = false;
+         timestamp = false, drops = false, tx_filter = false;
     unsigned long fail_ioctl = 0;
     int message_flags = 0;
     ssize_t forced_send = -1;
@@ -78,7 +78,9 @@ int bind(int, const sockaddr*, socklen_t) {
     return 0;
 }
 
-int setsockopt(int, int, int option, const void*, socklen_t) {
+int setsockopt(int, int level, int option, const void* value, socklen_t length) {
+    if (level == SOL_CAN_RAW && option == CAN_RAW_FILTER)
+        model.tx_filter = !value && !length;
     if (option == model.fail_option) {
         errno = EOPNOTSUPP;
         return -1;
@@ -242,6 +244,17 @@ void serial_cases() {
 
 void open_cases() {
     std::string error;
+    model = {};
+    {
+        direct::SocketCan tx;
+        check(!tx.open("test", error, false, true, 44) && !model.sockets, "stale ifindex accepted");
+        check(tx.open("test", error, false, true, 3) && model.tx_filter, "TX socket received traffic");
+        const uint32_t id = 0x200;
+        model.fail_option = CAN_RAW_RECV_OWN_MSGS;
+        check(!tx.watch_transmit(&id, 1, error), "TX echo configuration failure ignored");
+        model.fail_option = CAN_RAW_FILTER;
+        check(!tx.open("test", error, true, true, 3), "TX receive filter failure ignored");
+    }
     model = {};
     {
         direct::SocketCan can;

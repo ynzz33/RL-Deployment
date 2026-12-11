@@ -61,7 +61,9 @@ public:
                std::string& error,
                ChannelProfile profile = ChannelProfile::Fd1M4M);
     // devices 指定设备/通道/配置要求；核对后启动接收，失败原因写入 error。
-    bool start_devices(const std::vector<DeviceSelection>& devices, std::string& error);
+    // 直连入口启动失败时先核对 USB 身份，由调用者决定正常关闭或隔离旧句柄。
+    bool start_devices(const std::vector<DeviceSelection>& devices, std::string& error,
+                       bool defer_failure_close = false);
     // 返回已核对的通道配置快照。
     std::vector<DmCanDeviceInfo> device_info() const;
     // 取走当前接收队列中的全部帧。
@@ -76,6 +78,8 @@ public:
                     uint8_t channel = 0) noexcept;
     // 结束接收并释放 SDK 资源。
     void close();
+    // 仅供即将退出的进程使用。解绑回调，禁止销毁已拔出的 SDK 句柄。
+    void retire_disconnected();
 
 private:
     struct Impl;

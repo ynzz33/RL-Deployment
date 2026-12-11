@@ -37,12 +37,31 @@ void run(const fs::path& root) {
     fs::create_directories(dev);
     fs::create_symlink("/dev/zero", dev / "ttyUSB0");
     fs::create_symlink("/dev/null", dev / "ttyUSB1");
+#ifndef DIRECT_NATIVE_SOCKETCAN
     fs::create_symlink("/dev/full", dev / "ttyACM0");
+#endif
     device(sys / "1-2.1", "05e3", "0608", "", "");
     std::ofstream(sys / "1-2.1" / "maxchild") << 4;
     device(sys / "1-2.1.1", "1a86", "7523", "8134", "ttyUSB1");
     device(sys / "1-2.1.2", "1a86", "7523", "0264", "ttyUSB0");
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    auto can = sys / "1-2.1.4";
+    device(can, "1d50", "606f", "0001", "");
+    std::ofstream(can / "serial") << "bound";
+    const auto iface = can / "1-2.1.4:1.0";
+    fs::create_directories(iface);
+    std::ofstream(iface / "bInterfaceNumber") << "00";
+    std::ofstream(iface / "uevent") << "DRIVER=gs_usb\n";
+    for (int i = 0; i < 2; ++i) {
+        const auto net = iface / "net" / ("can" + std::to_string(5 - i));
+        fs::create_directories(net);
+        std::ofstream(net / "type") << 280;
+        std::ofstream(net / "ifindex") << 8 + i;
+        std::ofstream(net / "dev_id") << i;
+    }
+#else
     device(sys / "1-2.1.4", "34b7", "6632", "0001", "ttyACM0");
+#endif
     const auto discover = [&] { return discover_usb_roles("bound", sys, dev); };
     const auto rejects = [&] {
         try { discover(); } catch (const std::runtime_error&) { return true; }

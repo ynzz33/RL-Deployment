@@ -37,7 +37,8 @@ void SocketCan::close() {
     stats_.drop_counter_enabled = false;
 }
 
-bool SocketCan::open(const std::string& interface, std::string& error, bool enable_fd) {
+bool SocketCan::open(const std::string& interface, std::string& error, bool enable_fd,
+                     bool transmit_only, unsigned expected_index) {
     // 1. 释放旧接口，检查名称并创建非阻塞套接字。
     close();
     error.clear();
@@ -48,6 +49,10 @@ bool SocketCan::open(const std::string& interface, std::string& error, bool enab
     const auto index = if_nametoindex(interface.c_str());
     if (!index) {
         failure(error, "if_nametoindex", errno);
+        return false;
+    }
+    if (expected_index && index != expected_index) {
+        failure(error, "CAN interface changed before bind", ENODEV);
         return false;
     }
     fd_ = socket(PF_CAN, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, CAN_RAW);
@@ -75,7 +80,10 @@ bool SocketCan::open(const std::string& interface, std::string& error, bool enab
         if (setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &enabled, sizeof enabled) < 0)
             return reject("CAN_RAW_FD_FRAMES");
     }
-    can_err_mask_t mask = CAN_ERR_MASK;
+    // 独立发送套接字不积压自己永远不会消费的反馈和错误帧。
+    if (transmit_only && setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_FILTER, nullptr, 0) < 0)
+        return reject("CAN_RAW_FILTER (TX only)");
+    can_err_mask_t mask = transmit_only ? 0 : CAN_ERR_MASK;
     if (setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &mask, sizeof mask) < 0)
         return reject("CAN_RAW_ERR_FILTER");
     const int enabled = 1;
@@ -91,6 +99,25 @@ bool SocketCan::open(const std::string& interface, std::string& error, bool enab
         return reject("CAN bind");
     fd_enabled_ = enable_fd;
     ++stats_.generation;
+    return true;
+}
+
+bool SocketCan::watch_transmit(const uint32_t* ids, std::size_t count, std::string& error) {
+    std::array<can_filter, 4> filters{};
+    if (fd_ < 0 || !ids || !count || count > filters.size()) {
+        error = "Invalid TX confirmation filter";
+        return false;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        filters[i].can_id = ids[i];
+        filters[i].can_mask = CAN_SFF_MASK | CAN_EFF_FLAG | CAN_RTR_FLAG;
+    }
+    const int enable = 1;
+    if (setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, &enable, sizeof enable) < 0 ||
+        setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_FILTER, filters.data(), count * sizeof(can_filter)) < 0) {
+        failure(error, "SocketCAN TX confirmation", errno);
+        return false;
+    }
     return true;
 }
 

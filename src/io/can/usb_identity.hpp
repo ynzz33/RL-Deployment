@@ -2,6 +2,6 @@
 #include <string>
 
 namespace direct::control {
-// 双路转换器身份：VID 34b7、PID 6632，同时精确匹配序列号和 USB 地址。
+// 由构建目标绑定对应的设备发现实现，返回指定序列号当前的 USB 总线和设备号。
 std::string dual_can_usb_address(const std::string& serial);
 }

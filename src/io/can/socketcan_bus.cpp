@@ -1,0 +1,245 @@
+#include "socketcan_bus.hpp"
+#include "robot/config/chassis_config.hpp"
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+
+namespace direct::control {
+namespace {
+template <typename Clock> int64_t clock_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
+constexpr unsigned burst_per_port = 32;
+}
+
+void CanTxWindow::submitted(uint32_t id, const std::array<uint8_t, 8>& data, int64_t now) noexcept {
+    if (!full())
+        pending_[size_++] = {id, data, now};
+}
+
+bool CanTxWindow::confirm(const CanFrame& frame) noexcept {
+    if (!frame.own_confirmation || !frame.local_echo || frame.error || frame.remote || frame.extended ||
+        frame.length != 8)
+        return false;
+    for (unsigned i = 0; i < size_; ++i) {
+        const auto& item = pending_[i];
+        if (frame.id != item.id || !std::equal(item.data.begin(), item.data.end(), frame.data.begin()))
+            continue;
+        for (unsigned j = i + 1; j < size_; ++j)
+            pending_[j - 1] = pending_[j];
+        --size_;
+        return true;
+    }
+    return false;
+}
+
+int64_t CanReceiveClock::convert(const CanFrame& frame, int64_t steady, int64_t wall) noexcept {
+    const auto offset = wall - steady;
+    const auto previous = offset_;
+    offset_ = offset;
+    // 两个时钟的偏移若跨越一拍，无法判定该批数据位于校时前还是校时后。
+    constexpr auto period = int64_t(ChassisConfig::dt * 1000000000.0f);
+    if (offset - previous >= period || previous - offset >= period) {
+        floor_ = steady;
+        return -1;
+    }
+    const auto upper = std::max(previous, offset);
+    if (!frame.kernel_timestamp_valid || frame.kernel_realtime_ns <= 0 ||
+        frame.kernel_realtime_ns > wall || frame.kernel_realtime_ns < upper + floor_ ||
+        frame.host_monotonic_ns < floor_)
+        return -1;
+    return std::min(frame.host_monotonic_ns, frame.kernel_realtime_ns - upper);
+}
+
+void SocketCanBus::open(const std::string& serial, const std::string& address, int hip_id, bool configure) {
+    if (hip_id != 0 && hip_id != 1)
+        throw std::invalid_argument("Missing physical hip dev_id");
+    pair_ = discover_can_pair(serial);
+    if (pair_.adapter.address != address)
+        throw std::runtime_error("CAN USB address changed before bind");
+    hip_ = unsigned(hip_id);
+    prepare_can_links(pair_, hip_, configure);
+    events_.open();
+    frames_.reserve(2 * burst_per_port);
+    std::string error;
+    // 先记录会话起点，再绑定 RX；第二路初始化期间第一路就可能收到反馈。
+    const auto opened = clock_ns<std::chrono::steady_clock>();
+    clock_.reset(opened, clock_ns<std::chrono::system_clock>());
+    for (unsigned role = 0; role < 2; ++role) {
+        const auto& port = pair_.ports[hip_ ^ role];
+        if (!rx_[role].open(port.name, error, role == 0, false, port.index) ||
+            !tx_[role].open(port.name, error, role == 0, true, port.index))
+            throw std::runtime_error(port.name + ": " + error);
+        constexpr uint32_t wheel_id = 0x200;
+        const auto& ids = ChassisCalibration::hip_control_id;
+        if (!tx_[role].watch_transmit(role == 0 ? ids.data() : &wheel_id, role == 0 ? ids.size() : 1, error))
+            throw std::runtime_error(port.name + ": " + error);
+        const auto options = rx_[role].stats();
+        if (!options.kernel_timestamp_enabled || !options.drop_counter_enabled)
+            throw std::runtime_error("SocketCAN RX timestamp or overflow diagnostics unavailable");
+    }
+    if (!same_session(serial))
+        throw std::runtime_error("SocketCAN identity changed while binding");
+    check_links();
+    if (!healthy())
+        throw std::runtime_error("SocketCAN link changed while binding");
+}
+
+void SocketCanBus::close() {
+    healthy_ = false;
+    events_.close();
+    for (auto& socket : rx_)
+        socket.close();
+    for (auto& socket : tx_)
+        socket.close();
+}
+
+bool SocketCanBus::same_session(const std::string& serial) const {
+    return pair_.matches(discover_can_pair(serial));
+}
+
+bool SocketCanBus::interface_removed() noexcept {
+    const auto event = events_.read(pair_);
+    if (event == LinkEvent::Removed) {
+        healthy_ = false;
+        return true;
+    }
+    if (event == LinkEvent::Interrupted) {
+        healthy_ = false;
+        ++counters_.errors;
+    } else if (event == LinkEvent::Changed) {
+        check_links();
+    }
+    return false;
+}
+
+void SocketCanBus::check_links() noexcept {
+    bool ok = false;
+    try {
+        ok = inspect_can_link(pair_.ports[hip_]).matches(true) &&
+             inspect_can_link(pair_.ports[hip_ ^ 1]).matches(false);
+    } catch (...) {
+        ok = false;
+    }
+    if (healthy_.exchange(ok) && !ok)
+        ++counters_.errors;
+}
+
+bool SocketCanBus::receive_one(unsigned role) {
+    CanFrame frame{};
+    std::string error;
+    const int result = rx_[role].receive(frame, 0, error);
+    if (result <= 0) {
+        if (result < 0)
+            ++counters_.errors;
+        return false;
+    }
+    ++counters_.callbacks;
+    if (frame.drop_counter_valid) {
+        counters_.queue_drops += uint32_t(frame.socket_drop_count - drops_[role]);
+        drops_[role] = frame.socket_drop_count;
+    }
+    if (frame.error) {
+        ++counters_.errors;
+        return true;
+    }
+    if (frame.local_echo || frame.own_confirmation)
+        return true;
+    if (frame.can_fd != (role == 0) || frame.brs != (role == 0) || frame.extended || frame.remote ||
+        frame.length != 8 || frame.error_state_indicator || !frame.kernel_timestamp_valid) {
+        ++counters_.invalid;
+        return true;
+    }
+
+    // SO_TIMESTAMPNS 属于实时时钟。按内核入队时刻换算，不能把读出旧帧时刻当作新反馈。
+    // 紧邻读取两个时钟。recvmsg 返回之后的解析、调度开销不能计入时钟偏移。
+    const auto steady = clock_ns<std::chrono::steady_clock>();
+    const auto wall = clock_ns<std::chrono::system_clock>();
+    const auto timestamp = clock_.convert(frame, steady, wall);
+    if (timestamp < 0) {
+        ++counters_.invalid;
+        return true;
+    }
+    DmCanFrame mapped{};
+    mapped.channel = uint8_t(role);
+    mapped.id = frame.id;
+    mapped.length = frame.length;
+    mapped.can_fd = frame.can_fd;
+    mapped.brs = frame.brs;
+    mapped.host_monotonic_ns = timestamp;
+    std::copy_n(frame.data.begin(), frame.length, mapped.data.begin());
+    frames_.push_back(mapped);
+    return true;
+}
+
+const std::vector<DmCanFrame>& SocketCanBus::take_frames() {
+    frames_.clear();
+    const auto before = counters_;
+    // 交替取帧，单次有界，防止一路积压拖住另一路及串口接收。
+    bool pending[] = {true, true};
+    for (unsigned i = 0; i < burst_per_port && (pending[0] || pending[1]); ++i)
+        for (unsigned role = 0; role < 2; ++role)
+            if (pending[role])
+                pending[role] = receive_one(role);
+    if (!healthy() || before.errors != counters_.errors || before.invalid != counters_.invalid ||
+        before.queue_drops != counters_.queue_drops)
+        frames_.clear();
+    return frames_;
+}
+
+bool SocketCanBus::drain_confirmations(unsigned role) noexcept {
+    try {
+        std::string error;
+        for (unsigned i = 0; i < burst_per_port && pending(role); ++i) {
+            CanFrame frame{};
+            const int got = tx_[role].receive(frame, 0, error);
+            if (got < 0)
+                return false;
+            if (!got)
+                break;
+            if (!frame.own_confirmation)
+                continue;
+            if (frame.can_fd != (role == 0) || frame.brs != (role == 0) || !windows_[role].confirm(frame))
+                return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool SocketCanBus::poll_tx(int64_t now, int64_t hip_timeout, int64_t wheel_timeout) noexcept {
+    const bool hip = drain_confirmations(0);
+    const bool wheel = drain_confirmations(1);
+    return hip && wheel && !windows_[0].expired(now, hip_timeout) && !windows_[1].expired(now, wheel_timeout);
+}
+
+bool SocketCanBus::tx_room(unsigned role, unsigned reserve) noexcept {
+    if (role >= windows_.size())
+        return false;
+    return windows_[role].available() > reserve ||
+           (drain_confirmations(role) && windows_[role].available() > reserve);
+}
+
+bool SocketCanBus::send_frame(int index, uint32_t id, const std::array<uint8_t, 8>& data,
+                              bool fd, bool brs, uint8_t channel) noexcept {
+    if (index != 0 || channel > 1 || fd != (channel == 0) || brs != fd || !tx_room(channel))
+        return false;
+    CanFrame frame{};
+    frame.id = id;
+    frame.can_fd = fd;
+    frame.brs = brs;
+    frame.length = 8;
+    std::copy(data.begin(), data.end(), frame.data.begin());
+    try {
+        std::string error;
+        const auto now = clock_ns<std::chrono::steady_clock>();
+        if (!tx_[channel].send(frame, error))
+            return false;
+        windows_[channel].submitted(id, data, now);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+}

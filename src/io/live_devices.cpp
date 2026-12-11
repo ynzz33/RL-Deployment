@@ -8,6 +8,10 @@
 #include "runtime/feedback_deadlines.hpp"
 #include "runtime/motor_frame_kind.hpp"
 #include "io/can/usb_identity.hpp"
+#ifdef DIRECT_NATIVE_SOCKETCAN
+#include "io/can/socketcan_bus.hpp"
+#include <iostream>
+#endif
 #include "io/usb_roles.hpp"
 #include <atomic>
 #include <chrono>
@@ -31,6 +35,7 @@ int64_t now_ns() {
 }
 
 constexpr uint8_t hip_channel = 0, wheel_channel = 1;
+std::atomic<bool> retired_sdk{false};
 
 class DeviceLock {
 public:
@@ -79,7 +84,17 @@ struct LiveDevices::Impl {
     DeviceLock can_lock;
     std::string can_address;
     const std::atomic<bool>* stop;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    SocketCanBus can;
+    int64_t batch_start = 0;
+    unsigned slot = 0;
+    int64_t hip_tx_timeout_ns = 0, wheel_tx_timeout_ns = 0;
+    bool tx_stalled = false, awaiting_withdrawal = false;
+    uint64_t withdrawal_epoch = 0;
+    std::atomic<uint64_t> tx_incidents{0};
+#else
     DmCanReceiver can;
+#endif
     Serial imu_serial, remote_serial;
     Hi229 imu_decoder;
     Dr16 remote_decoder;
@@ -88,7 +103,8 @@ struct LiveDevices::Impl {
     int can_index = -1;
     std::atomic<bool> stopping{false};
     std::atomic<bool> receiver_stopped{false};
-    int64_t reconnect_at_ns = -1;
+    std::atomic<bool> usb_lost{false};
+    bool terminal_reported = false;
     std::atomic<DeviceFaultSource> first_fault{DeviceFaultSource::None};
     std::atomic<DeviceFaultSource> last_fault{DeviceFaultSource::None};
     std::atomic<uint64_t> transport_fault_epoch{0};
@@ -117,6 +133,10 @@ struct LiveDevices::Impl {
         : options(config), can_lock(config.can_serial), can_address(dual_can_usb_address(config.can_serial)),
           stop(stop_flag), input(chassis), imu_timeout_ns(chassis.imu_timeout_ns),
           remote_timeout_ns(chassis.remote_timeout_ns) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        hip_tx_timeout_ns = chassis.active_dm_timeout_ns;
+        wheel_tx_timeout_ns = chassis.dji_timeout_ns;
+#endif
         if (!options.auto_usb && same_serial_device(config.imu_device, config.rc_device))
             throw std::invalid_argument("IMU and RC must use different serial devices");
         std::string error;
@@ -124,9 +144,22 @@ struct LiveDevices::Impl {
             throw std::runtime_error("IMU: " + error);
         if (!open_serial(false, error))
             throw std::runtime_error("DR16: " + error);
-        open_can();
-        imu_opened_ns = now_ns();
-        worker = std::thread(&Impl::receive, this);
+        // 恢复进程必须先完成新总线的归零、失能和新反馈验收。
+        if (config.recovering_usb)
+            ++transport_fault_epoch;
+        try {
+            open_can();
+            if (!same_can_session()) {
+                usb_lost = true;
+                throw std::runtime_error("CAN identity changed during startup");
+            }
+            imu_opened_ns = now_ns();
+            worker = std::thread(&Impl::receive, this);
+        } catch (...) {
+            if (usb_lost.load() || !same_can_session())
+                retire_transport();
+            throw;
+        }
     }
 
     // 每次重开都重新取设备身份；打开期间发生换口或重新枚举时作废该次绑定。
@@ -156,6 +189,10 @@ struct LiveDevices::Impl {
     }
 
     void open_can() {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        can.open(options.can_serial, can_address, options.hip_dev_id, options.configure_can);
+        can_index = 0;
+#else
         std::string error;
         const int count = can.discover(error, DmCanReceiver::DeviceType::Dual);
         if (count != 1)
@@ -168,14 +205,85 @@ struct LiveDevices::Impl {
         if (!can.start_devices(
                 {{can_index, DmCanReceiver::ChannelProfile::Fd1M4M, hip_channel},
                  {can_index, DmCanReceiver::ChannelProfile::DjiClassicCompatible, wheel_channel}},
-                error))
+                error, true))
             throw std::runtime_error("Chassis buses: " + error);
+#endif
+    }
+
+    bool same_can_session() const noexcept {
+        try {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+            return can.same_session(options.can_serial);
+#else
+            return dual_can_usb_address(options.can_serial) == can_address;
+#endif
+        } catch (...) {
+            return false;
+        }
+    }
+
+    void retire_transport() {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        can.close();
+#else
+        retired_sdk = true;
+        can.retire_disconnected();
+#endif
+    }
+
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    void tx_failure() noexcept {
+        if (!tx_stalled) {
+            tx_stalled = true;
+            ++tx_incidents;
+            fail(DeviceFaultSource::CanTxCompletion);
+        }
+        awaiting_withdrawal = false;
+    }
+
+    void collect_tx(int64_t now) noexcept {
+        if (!can.poll_tx(now, hip_tx_timeout_ns, wheel_tx_timeout_ns)) {
+            tx_failure();
+            return;
+        }
+        if (can.has_pending())
+            return;
+        tx_stalled = false;
+        if (awaiting_withdrawal) {
+            if (withdrawal_epoch == transport_fault_epoch.load() && can.healthy() && !receiver_stopped.load())
+                withdrawn_epoch.store(withdrawal_epoch);
+            awaiting_withdrawal = false;
+        }
+    }
+#endif
+
+    void stop_receiver() {
+        if (stopping.exchange(true))
+            return;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        // 仅在控制循环退出后有界等待最后的归零与失能回显，不在控制拍里阻塞。
+        const auto deadline = now_ns() + std::max(hip_tx_timeout_ns, wheel_tx_timeout_ns);
+        while (can.has_pending() && !usb_lost.load() && now_ns() < deadline) {
+            collect_tx(now_ns());
+            if (can.has_pending())
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        if (can.has_pending())
+            tx_failure();
+#endif
+        if (worker.joinable())
+            worker.join();
+        // 同时按停止和拔出，或拔出发生在下一次轮询前，也不能走正常 destroy。
+        if (usb_lost.load() || !same_can_session()) {
+            usb_lost = true;
+            retire_transport();
+        } else {
+            can.close();
+        }
     }
 
     ~Impl() {
-        stopping = true;
-        if (worker.joinable())
-            worker.join();
+        stop_receiver();
     }
 
     void note_fault(DeviceFaultSource source) noexcept {
@@ -190,50 +298,11 @@ struct LiveDevices::Impl {
     }
 
     bool io_fault() const noexcept {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        if (!can.healthy())
+            return true;
+#endif
         return receiver_stopped.load() || transport_fault_epoch.load() != withdrawn_epoch.load();
-    }
-
-    // 只在接收线程已退出且上一拍已走撤出路径时重建同一台转换器。
-    void reconnect_receiver(int64_t now) {
-        if (!receiver_stopped.load() || stopping.load() || (stop && stop->load()))
-            return;
-        if (reconnect_at_ns < 0)
-            reconnect_at_ns = now + ReceiveEpoch::reopen_interval_ns;
-        if (now < reconnect_at_ns)
-            return;
-        reconnect_at_ns = now + ReceiveEpoch::reopen_interval_ns;
-        if (worker.joinable())
-            worker.join();
-        try {
-            const auto address = dual_can_usb_address(options.can_serial);
-            open_can();
-            if (dual_can_usb_address(options.can_serial) != address)
-                throw std::runtime_error("CAN identity changed during recovery");
-            can_address = address;
-            can.take_frames();
-            Event discarded;
-            while (events.pop(discarded)) {
-            }
-            input.invalidate_imu();
-            input.invalidate_remote();
-            input.reset_motor_session();
-            imu_serial.close();
-            remote_serial.close();
-            imu_epoch.disconnected(now, 0);
-            remote_epoch.disconnected(now, 0);
-            reset_serial(true);
-            reset_serial(false);
-            publish_links();
-            retry_withdrawal_ns = 0;
-            ++transport_fault_epoch;
-            receiver_stopped = false;
-            worker = std::thread(&Impl::receive, this);
-            reconnect_at_ns = -1;
-        } catch (const std::exception&) {
-            can_index = -1;
-            receiver_stopped = true;
-            reconnect_at_ns = now_ns() + ReceiveEpoch::reopen_interval_ns;
-        }
     }
 
     bool imu_recovery_pending() const noexcept {
@@ -349,7 +418,7 @@ struct LiveDevices::Impl {
     }
 
     void collect() {
-        for (auto& frame : can.take_frames()) {
+        for (const auto& frame : can.take_frames()) {
             if (frame.device_index != can_index || frame.channel > wheel_channel ||
                 frame.can_fd != (frame.channel == hip_channel)) {
                 fail(DeviceFaultSource::CanFormat);
@@ -357,15 +426,15 @@ struct LiveDevices::Impl {
             }
             if (frame.direction_raw)
                 continue; // 本地发送完成不算电机反馈；将双路物理通道映射为髋/轮解码角色。
-            frame.device_index = frame.channel == hip_channel ? 0 : 1;
-            frame.channel = 0;
             Event event{};
             event.kind = Event::Kind::Motor;
             event.motor = frame;
+            event.motor.device_index = frame.channel == hip_channel ? 0 : 1;
+            event.motor.channel = 0;
             push(event);
         }
         const auto stats = can.stats();
-        // SDK 计数自打开以来累计；同一错误仅触发一次撤出。
+        // 计数自打开以来累计，同一错误仅触发一次撤出。
         if (stats.errors != can_errors.load() || stats.queue_drops != can_drops.load() ||
             stats.invalid != can_invalid.load()) {
             can_errors.store(stats.errors);
@@ -379,15 +448,27 @@ struct LiveDevices::Impl {
         auto identity_check = std::chrono::steady_clock::now();
         try {
             while (!stopping.load() && !(stop && stop->load(std::memory_order_acquire))) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+                if (can.interface_removed()) {
+                    usb_lost = true;
+                    fail(DeviceFaultSource::UsbIdentity);
+                    receiver_stopped = true;
+                    return;
+                }
+#endif
                 collect();
                 receive_serial(true);
                 receive_serial(false);
                 if (std::chrono::steady_clock::now() >= identity_check) {
-                    if (dual_can_usb_address(options.can_serial) != can_address) {
+                    if (!same_can_session()) {
+                        usb_lost = true;
                         fail(DeviceFaultSource::UsbIdentity);
                         receiver_stopped = true;
                         return;
                     }
+#ifdef DIRECT_NATIVE_SOCKETCAN
+                    can.check_links();
+#endif
                     identity_check = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
                 }
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -407,12 +488,125 @@ LiveDevices::LiveDevices(const LiveDeviceConfig& config,
 
 LiveDevices::~LiveDevices() = default;
 
+#ifdef DIRECT_NATIVE_SOCKETCAN
+void verify_socketcan_startup(LiveDevices& devices, const ChassisConfig& cfg,
+                              const std::atomic<bool>& stop, bool recovering_usb) {
+    using Clock = std::chrono::steady_clock;
+    const auto check = [](bool ok, const char* why) {
+        if (!ok)
+            throw std::runtime_error(why);
+    };
+    const auto sample = [&] {
+        ControlInput current{};
+        check(!stop.load() && devices.read(now_ns(), current), "D16 check: stop or receiver shutdown");
+        return current.feedback;
+    };
+    const auto healthy = [&](const FeedbackFrame& f) {
+        check(!f.transport_fault && !devices.failed(), "D16 check: transport fault");
+        return feedback_deadline_status(f, cfg, false) == Status::Running &&
+               !f.imu_recovery_pending && !f.hip_fault_confirmed && !f.hips_enabled;
+    };
+    const auto withdraw = [&] {
+        TickResult end{};
+        end.disable_requested = true;
+        MotorOutput sender(cfg);
+        const auto result = sender.apply(end, devices, &stop);
+        check(!result.fault_latched && !result.interrupted && result.disable_accepted == 4 &&
+                  result.zero_accepted == 5, "D16 check: failed 5+4 withdrawal");
+    };
+
+    // USB 重建时构造函数预置了待撤出代次。先完成该代次，不能当成新故障退出。
+    if (recovering_usb) {
+        const auto first = sample();
+        const auto diag = devices.diagnostics();
+        check(first.transport_fault && diag.transport_fault_epoch == 1 &&
+                  diag.first_fault == DeviceFaultSource::None, "D16 check: unexpected USB recovery fault");
+        const auto start = now_ns();
+        withdraw();
+        while (!devices.trial_tx_clear()) {
+            sample();
+            check(now_ns() - start <= cfg.active_dm_timeout_ns &&
+                      devices.diagnostics().first_fault == DeviceFaultSource::None,
+                  "D16 check: incomplete recovery withdrawal");
+            std::this_thread::sleep_for(std::chrono::microseconds(150));
+        }
+    }
+
+    // 有效遥控与档位分开处理，启动阶段不发使能，不缓存投入请求。
+    const auto deadline = Clock::now() + std::chrono::seconds(8);
+    auto since = Clock::now();
+    for (;;) {
+        if (!healthy(sample()))
+            since = Clock::now();
+        if (Clock::now() - since >= std::chrono::seconds(1))
+            break;
+        check(Clock::now() < deadline, "D16 check: RC/IMU/wheel availability");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::cout << "D16 RC/IMU/wheels fresh" << std::endl;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        check(healthy(sample()), "D16 check: inputs changed before withdrawal");
+        const auto start = now_ns();
+        if (pass == 0) {
+            for (const auto id : ChassisCalibration::hip_control_id) {
+                MotorFrame off{};
+                off.id = id;
+                off.data.fill(255);
+                off.data[7] = 253;
+                check(devices.send(off), "D16 check: disable submit");
+            }
+            MotorFrame zero{};
+            zero.bus = BusRole::Wheels;
+            zero.id = 0x200;
+            check(devices.send(zero), "D16 check: zero submit");
+        } else {
+            withdraw();
+        }
+        for (;;) {
+            const auto f = sample();
+            check(healthy(f) && now_ns() - start <= cfg.active_dm_timeout_ns,
+                  "D16 check: missing off state/echo");
+            bool ready = devices.trial_tx_clear();
+            for (unsigned i = 0; i < 4; ++i)
+                ready &= f.motor_received_ns[i] >= start && f.hip_status[i] == 0;
+            if (ready)
+                break;
+            std::this_thread::sleep_for(std::chrono::microseconds(150));
+        }
+        std::cout << "D16 verify pass=" << pass << " disabled=4/4 pending=0 elapsed_us="
+                  << (now_ns() - start) / 1000 << std::endl;
+    }
+    check(healthy(sample()), "D16 check: not ready");
+    std::cout << "D16 READY; following fresh RC switches" << std::endl;
+}
+#endif
+
 void LiveDevices::reset_leg_length(float value) {
     impl_->input.reset_leg_length(value);
 }
 
 bool LiveDevices::failed() const {
     return impl_->io_fault();
+}
+
+bool LiveDevices::trial_tx_clear() const noexcept {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    return !impl_->can.has_pending() && !impl_->awaiting_withdrawal && !impl_->io_fault();
+#else
+    return false;
+#endif
+}
+
+bool LiveDevices::usb_session_lost() const noexcept {
+    return impl_->usb_lost.load();
+}
+
+void LiveDevices::stop_receiver() {
+    impl_->stop_receiver();
+}
+
+bool LiveDevices::requires_process_exit() noexcept {
+    return retired_sdk.load();
 }
 
 Status LiveDevices::failure_status() const noexcept {
@@ -436,6 +630,9 @@ LiveDeviceDiagnostics LiveDevices::diagnostics() const noexcept {
     result.last_fault = x.last_fault.load();
     result.transport_fault_epoch = x.transport_fault_epoch.load();
     result.can_errors = x.can_errors.load();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    result.can_errors += x.tx_incidents.load();
+#endif
     result.can_drops = x.can_drops.load();
     result.can_invalid = x.can_invalid.load();
     result.imu_state = x.imu_state.load();
@@ -452,7 +649,12 @@ LiveDeviceDiagnostics LiveDevices::diagnostics() const noexcept {
 bool LiveDevices::read(int64_t now, ControlInput& result) {
     // 1. 消费接收队列，按会话代次更新或清除对应输入。
     auto& x = *impl_;
-    x.reconnect_receiver(now);
+    if (x.terminal_reported || x.stopping.load())
+        return false;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    x.collect_tx(now);
+    x.slot = 0;
+#endif
     const auto imu_disconnect = x.imu_disconnect_ns.load();
     const bool new_imu_disconnect = imu_disconnect != x.seen_imu_disconnect_ns;
     if (new_imu_disconnect) {
@@ -514,7 +716,12 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     now = std::max(now, now_ns());
     result.feedback = x.input.snapshot(now);
     x.observed_fault_epoch = x.transport_fault_epoch.load();
-    result.feedback.transport_fault |= x.receiver_stopped.load() || x.observed_fault_epoch != x.withdrawn_epoch.load();
+    // 最后一拍保留故障快照和撤出结果，下一拍结束控制循环。
+    x.terminal_reported = x.receiver_stopped.load();
+    result.feedback.transport_fault |= x.terminal_reported || x.observed_fault_epoch != x.withdrawn_epoch.load();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    result.feedback.transport_fault |= !x.can.healthy();
+#endif
     result.retry_withdrawal = result.feedback.transport_fault && now >= x.retry_withdrawal_ns;
     if (result.retry_withdrawal)
         x.retry_withdrawal_ns = now + ReceiveEpoch::reopen_interval_ns;
@@ -522,20 +729,40 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     result.feedback.imu_recovery_ready_ns = x.imu_recovery_ready_ns;
     result.feedback.imu_valid &= !result.feedback.imu_recovery_pending;
     result.request = x.input.request(now, x.options.rc_verified, x.options.normal_pose_confirmed);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    if (x.awaiting_withdrawal)
+        result.request = {};
+#endif
     return true;
 }
 
 bool LiveDevices::confirm_withdrawal() noexcept {
     auto& x = *impl_;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    if (!x.can.healthy())
+        return false;
+#endif
     if (x.stopping.load() || x.receiver_stopped.load() || (x.stop && x.stop->load()) ||
         x.observed_fault_epoch != x.transport_fault_epoch.load())
         return false;
     x.input.reset_motor_session();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    // 仍按原机制检查完整的 5+4 批次，驱动确认前不放行下一轮。
+    x.withdrawal_epoch = x.observed_fault_epoch;
+    x.awaiting_withdrawal = true;
+    x.collect_tx(now_ns());
+    return !x.tx_stalled;
+#else
     x.withdrawn_epoch.store(x.observed_fault_epoch);
     return true;
+#endif
 }
 
 bool LiveDevices::send(const MotorFrame& frame) noexcept {
+    return submit_frame(frame, SubmissionKind::Torque);
+}
+
+bool LiveDevices::submit_frame(const MotorFrame& frame, SubmissionKind kind) noexcept {
     // 1. 识别使能/撤出帧，检查停止、反馈和故障锁存。
     auto& x = *impl_;
     x.last_send = {true, false, SendReason::InputRejected};
@@ -546,8 +773,41 @@ bool LiveDevices::send(const MotorFrame& frame) noexcept {
     };
     const bool enable = dm_state_frame(frame, 0xfc);
     const bool withdrawing = withdrawal_frame(frame);
-    if (x.can_index < 0)
+    if (x.can_index < 0 || x.usb_lost.load() || x.stopping.load())
         return reject(Status::TransportFault, SendReason::LatchedFault);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    if (!withdrawing && x.awaiting_withdrawal)
+        return reject(Status::TransportFault, SendReason::LatchedFault);
+    // 正常帧按拍内的绝对时刻分发，撤出分支不等待。
+    if (x.options.paced_trial && (kind == SubmissionKind::Torque || kind == SubmissionKind::Enable)) {
+        if (!x.slot)
+            x.batch_start = now_ns();
+        if (x.slot >= 5)
+            return reject(Status::TransportFault, SendReason::InputRejected);
+        const auto deadline = x.batch_start + 180000LL * x.slot++;
+        while (now_ns() < deadline) {
+            if (x.stop && x.stop->load(std::memory_order_acquire))
+                return reject(Status::Stopped, SendReason::Stopped);
+            if (x.io_fault())
+                return reject(Status::TransportFault, SendReason::LatchedFault);
+        }
+        x.collect_tx(now_ns());
+        if (x.stop && x.stop->load(std::memory_order_acquire))
+            return reject(Status::Stopped, SendReason::Stopped);
+        if (x.io_fault() || x.usb_lost.load() || x.stopping.load() || x.awaiting_withdrawal)
+            return reject(Status::TransportFault, SendReason::LatchedFault);
+    }
+    // 髋端四个名额只给失能，轮端最后一个只给撤出归零。常规零力矩轮询不得占用。
+    const bool hips = frame.bus == BusRole::Hips;
+    const bool wheel_stop = kind == SubmissionKind::Zero && frame.bus == BusRole::Wheels && withdrawing;
+    const unsigned reserve = hips ? (dm_state_frame(frame, 0xfd) ? 0u : 4u) : (wheel_stop ? 0u : 1u);
+    if (!x.can.tx_room(hips ? hip_channel : wheel_channel, reserve)) {
+        x.tx_failure();
+        return reject(Status::TransportFault, SendReason::TxBacklog);
+    }
+#else
+    (void)kind;
+#endif
     const auto check_final_permission = [&] {
         if (x.stop && x.stop->load(std::memory_order_acquire))
             return reject(Status::Stopped, SendReason::Stopped);

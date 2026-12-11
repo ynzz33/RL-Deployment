@@ -1,0 +1,30 @@
+{
+  "release": "20261211-socketcan-d16-13a2fd77",
+  "entrypoint": "jetson_control_socketcan",
+  "program_sha256": "13a2fd77250c80acf440210e3f6be00f7dfd09719e1f12117b0b2456779ff066",
+  "build_source_sha256": "cb22b3ed3319b8ce60bba1607d8799affe295719fbc5c1cc79f1bd5ab31de201",
+  "initial_stop_switch_required": false,
+  "kernel": "6.8.12-1021-tegra",
+  "gs_usb": {
+    "source_sha256": "406b1b927708f9f652be7b3b864f0a76b49c695a12f0d2a784b6ae8d32532dcb",
+    "module_sha256": "5687802905f7e9526d7263c882659e073343b5428e7838ee09fa3304c555c62f",
+    "build_id": "ae315b710a2602e4da709a476bcd4d3a8b7c29ec",
+    "d16_len": 20,
+    "device": "DM-USB2FDCAN Dual 1004",
+    "hip_dev_id": 0,
+    "wheel_dev_id": 1,
+    "dlc": 8
+  },
+  "start_socketcan_sh_sha256": "e7565a679b443d083b7d2653412d87ee8212f58b65508e846b560a0e567aae7f",
+  "walk4400_engine_sha256": "bf5ff634476b8b9c3876b9cba188f889795e4a636f502ad66dc3ffce02f38ddc",
+  "jump5500_engine_sha256": "e62bfb23136609f334de7f0fd0dad75bc2c1358133f6546d96e460c477259711",
+  "cpu": 4,
+  "fifo_priority": 10,
+  "slot_us": 180,
+  "test_session": "YPwlla",
+  "tested_program_sha256": "287d5f4a15e082946c44daf65a2c4be4dc2011f0ca31f2769746f0f84c907676",
+  "tested_source_sha256": "c604f85c1b9d0fc25b7b72982df690f04beaeab7d64f12e87f0adaf919e3475f",
+  "tested_session_used_initial_stop_check": true,
+  "cold_boot_verified": false,
+  "hip_feedback_shortfall": 327
+}

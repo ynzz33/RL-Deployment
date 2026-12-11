@@ -1,6 +1,9 @@
 #include "idle_usb_recovery.hpp"
 #include "live_devices.hpp"
 #include "usb_roles.hpp"
+#ifdef DIRECT_NATIVE_SOCKETCAN
+#include "can/socketcan_link.hpp"
+#endif
 
 #include <array>
 #include <cerrno>
@@ -91,7 +94,9 @@ int standard_status(const std::string& path) {
 void require_unoccupied(const Topology& devices) {
     std::vector<std::string> args{"fuser"};
     args.insert(args.end(), devices.usb.begin(), devices.usb.end());
-    args.insert(args.end(), devices.tty.begin(), devices.tty.end());
+    for (const auto& tty : devices.tty)
+        if (!tty.empty())
+            args.push_back(tty);
     std::vector<char*> argv;
     for (auto& value : args)
         argv.push_back(value.data());
@@ -124,7 +129,7 @@ bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& s
         throw std::runtime_error("Another controller owns the converter, or the lock is invalid");
     const auto old = topology(config);
     require_unoccupied(old);
-    const std::array<std::string, 5> controllers{"jetson_control_live", "lqr_bench", "jetson_rl",
+    const std::array<std::string, 6> controllers{"jetson_control_live", "jetson_control_socketcan", "lqr_bench", "jetson_rl",
                                                    "leg_geometry_bench", "dji_dual_pulse"};
     for (const auto& entry : fs::directory_iterator("/proc")) {
         const auto pid = entry.path().filename().string();
@@ -148,6 +153,13 @@ bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& s
     if (!old.dedicated || !verified.dedicated || verified.usb != old.usb || verified.tty != old.tty || stop.load())
         throw std::runtime_error("USB identity changed or stop requested before recovery");
     require_unoccupied(old);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    // fuser 无法证明网络接口空闲。仅在转换器仍属同一组且双通道均 DOWN 时允许启动期复位。
+    const auto pair = discover_can_pair(config.can_serial);
+    if (usb_path(pair.adapter.sys) != verified.usb[2] || inspect_can_link(pair.ports[0]).up ||
+        inspect_can_link(pair.ports[1]).up)
+        throw std::runtime_error("Refuse hub reset: SocketCAN ports active or identity changed");
+#endif
     if (stop.load())
         throw std::runtime_error("Stop requested before reset");
     const auto begin = Clock::now();

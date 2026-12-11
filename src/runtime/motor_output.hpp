@@ -20,7 +20,8 @@ enum class SendReason : uint8_t {
     InputRejected,
     LatchedFault,
     DriverRejected,
-    InvalidBus
+    InvalidBus,
+    TxBacklog
 };
 
 struct SendDetail {
@@ -68,6 +69,11 @@ public:
     virtual ~MotorSender() = default;
     // 实现层将总线角色绑定到已核验设备；true 仅表示本地传输接受，不代表电机执行。
     virtual bool send(const MotorFrame& frame) noexcept = 0;
+
+    // 单独使能时的零力矩轮询与正式撤出可能字节完全相同。
+    virtual bool submit_frame(const MotorFrame& frame, SubmissionKind) noexcept {
+        return send(frame);
+    }
 
     // 实机发送器在归零和失能全部提交后复核故障代次。
     virtual bool confirm_withdrawal() noexcept {

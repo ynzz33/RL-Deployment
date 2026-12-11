@@ -32,9 +32,12 @@ public:
     SocketCan(const SocketCan&) = delete;
     SocketCan& operator=(const SocketCan&) = delete;
     // interface 为接口名，enable_fd 选择是否支持 FD；失败原因写入 error。
-    bool open(const std::string& interface, std::string& error, bool enable_fd = false);
+    bool open(const std::string& interface, std::string& error, bool enable_fd = false,
+              bool transmit_only = false, unsigned expected_index = 0);
     // 关闭接口，保留累计诊断统计。
     void close();
+    // 仅给控制发送端启用本套接字的发送确认。接收端仍独立处理电机反馈。
+    bool watch_transmit(const uint32_t* ids, std::size_t count, std::string& error);
     // frame 接收一帧，timeout_ms 为等待毫秒数；0 立即检查，负数不设超时。
     // 返回 1 表示收到帧，0 表示本次无帧，-1 表示错误并填写 error。
     int receive(CanFrame& frame, int timeout_ms, std::string& error);

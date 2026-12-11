@@ -63,7 +63,7 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
         item.begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now().time_since_epoch())
                             .count();
-        item.accepted = sender.send(frame);
+        item.accepted = sender.submit_frame(frame, kind);
         item.end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();

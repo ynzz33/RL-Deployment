@@ -9,7 +9,7 @@ constexpr int O_RDONLY = 0, O_RDWR = 2, O_CREAT = 0x40, O_NOCTTY = 0x100, O_NONB
               O_NOFOLLOW = 0x20000, O_CLOEXEC = 0x80000;
 constexpr int LOCK_EX = 2, LOCK_NB = 4;
 constexpr int PF_CAN = 29, AF_CAN = 29, SOCK_RAW = 3, SOCK_CLOEXEC = 0x80000, SOCK_NONBLOCK = 0x800;
-constexpr int CAN_RAW = 1, SOL_CAN_RAW = 101, CAN_RAW_ERR_FILTER = 2, CAN_RAW_FD_FRAMES = 5;
+constexpr int CAN_RAW = 1, SOL_CAN_RAW = 101, CAN_RAW_FILTER = 1, CAN_RAW_ERR_FILTER = 2, CAN_RAW_FD_FRAMES = 5;
 constexpr int SOL_SOCKET = 1, SO_TIMESTAMPNS = 35, SCM_TIMESTAMPNS = 35, SO_RXQ_OVFL = 40;
 constexpr int MSG_DONTWAIT = 0x40, MSG_TRUNC = 0x20, MSG_CTRUNC = 8, MSG_DONTROUTE = 4, MSG_CONFIRM = 0x800;
 constexpr short POLLIN = 1, POLLERR = 8, POLLHUP = 16, POLLNVAL = 32;
@@ -29,6 +29,10 @@ struct termios2 {
 };
 
 using can_err_mask_t = uint32_t;
+constexpr int CAN_RAW_RECV_OWN_MSGS = 4;
+struct can_filter {
+    uint32_t can_id, can_mask;
+};
 constexpr uint32_t CAN_ERR_MASK = 0x1fffffff, CAN_EFF_MASK = 0x1fffffff, CAN_SFF_MASK = 0x7ff;
 constexpr uint32_t CAN_EFF_FLAG = 0x80000000, CAN_RTR_FLAG = 0x40000000, CAN_ERR_FLAG = 0x20000000;
 constexpr unsigned CAN_MAX_DLEN = 8, CANFD_MAX_DLEN = 64;
