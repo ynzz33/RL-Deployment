@@ -131,7 +131,11 @@ LoopStats ControlLoop::run(FeedbackProvider& source,
                 if (auto result = policy->take_result())
                     core_.accept_policy(*result, input.feedback.now_ns);
             }
-            const auto result = core_.tick(input.feedback, input.request);
+            auto result = core_.tick(input.feedback, input.request);
+            if (input.retry_withdrawal && input.feedback.transport_fault && result.fault_latched) {
+                result.disable_requested = true;
+                result.dispatch = true;
+            }
             if (result.leg_length_reset)
                 source.reset_leg_length(*result.leg_length_reset);
             if (stop.load(std::memory_order_acquire))
@@ -142,7 +146,7 @@ LoopStats ControlLoop::run(FeedbackProvider& source,
             const auto output = motors_.apply(result, sender, &stop);
             const auto output_end = Clock::now();
             core_.notify_output_result(output);
-            if (output.fault_latched)
+            if (output.fault_latched || output.fault_status != Status::Idle)
                 core_.notify_output_failure(output.fault_status);
             if (output.interrupted)
                 core_.notify_stop();

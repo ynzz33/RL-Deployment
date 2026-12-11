@@ -176,8 +176,10 @@ ControlRequest read_request(const Table& row) {
         request.mode = Mode::Lqr;
     else if (mode == "rl")
         request.mode = Mode::Rl;
+    else if (mode == "compensation")
+        request.mode = Mode::Compensation;
     else if (mode != "idle")
-        throw std::runtime_error("Mode must be idle, lqr or rl");
+        throw std::runtime_error("Mode must be idle, lqr, rl or compensation");
     request.operator_enabled = row.flag("enabled");
     request.output_permitted = row.flag("permit");
     request.normal_balance = row.flag("normal");

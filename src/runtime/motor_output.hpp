@@ -55,6 +55,7 @@ struct OutputRecord {
     unsigned disable_attempts = 0, disable_accepted = 0;
     bool dispatched = false, fault_latched = false;
     bool interrupted = false, withdrawn = false;
+    // 可恢复的发送前反馈拦截也记录原因，不锁存发送器。
     Status fault_status = Status::Idle;
     // 最多记录 5 次力矩提交和 9 次撤出提交。
     std::array<Submission, 14> submissions{};
@@ -67,6 +68,11 @@ public:
     virtual ~MotorSender() = default;
     // 实现层将总线角色绑定到已核验设备；true 仅表示本地传输接受，不代表电机执行。
     virtual bool send(const MotorFrame& frame) noexcept = 0;
+
+    // 实机发送器在归零和失能全部提交后复核故障代次。
+    virtual bool confirm_withdrawal() noexcept {
+        return false;
+    }
 
     virtual Status failure_status() const noexcept {
         return Status::TransportFault;

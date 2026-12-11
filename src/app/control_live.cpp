@@ -1,6 +1,7 @@
 // 正式设备入口：解析参数、建立日志与设备，再启动控制循环。
 #include "io/live_devices.hpp"
 #include "io/idle_usb_recovery.hpp"
+#include "io/usb_roles.hpp"
 #include "io/file_identity.hpp"
 #include "control/rl/tensorrt_policy.hpp"
 #include "diagnostics/async_recorder.hpp"
@@ -42,8 +43,9 @@ void usage() {
         << "jetson_control_live --check-communications --can-serial DUAL_SERIAL --imu PATH --rc PATH\n"
         << "  [--duration-ms N] observes feedback only; no model, motor enable, or motor commands.\n"
         << "  [--recover-idle-usb] startup only, requires a physically disarmed chassis.\n"
+        << "  Use --auto-usb in place of --imu PATH --rc PATH to match the adapters on the CAN hub.\n"
         << "Dual converter: channel 0 = hips FD 1M/4M; channel 1 = wheels classic CAN 1M.\n"
-        << "Real actuator control. RC DOWN after startup is required before selecting an engaged mode.\n";
+        << "Real actuator control. Startup and communication recovery follow the fresh RC switch position.\n";
 }
 
 int integer(const std::string& text, int minimum, int maximum) {
@@ -64,7 +66,7 @@ struct LogFile {
             throw std::runtime_error("Cannot exclusively create control log");
         if (std::fprintf(
                 file,
-                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s\n",
+                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns,receiver_last_fault,transport_fault_epoch,can_errors,can_queue_drops,can_invalid\n",
                 record_audit_columns) < 0 ||
             std::fflush(file) != 0) {
             std::fclose(file);
@@ -194,7 +196,27 @@ struct LogFile {
             if (std::fprintf(file, ",%llu", static_cast<unsigned long long>(count)) < 0)
                 throw std::runtime_error("Log receiver counters write failed");
         write_record_audit(file, record);
-        if (std::fprintf(file, "\n") < 0 || std::fflush(file) != 0)
+        if (std::fprintf(file,
+                         ",%u,%u,%u,%u",
+                         unsigned(p.compensation_requested),
+                         unsigned(p.spring_model_valid),
+                         unsigned(p.gravity_model_valid),
+                         unsigned(p.compensation_saturated)) < 0)
+            throw std::runtime_error("Log compensation write failed");
+        vector(p.spring_delta);
+        vector(p.gravity_delta);
+        if (std::fprintf(file,
+                         ",%u,%lld",
+                         unsigned(f.imu_recovery_pending),
+                         static_cast<long long>(f.imu_recovery_ready_ns)) < 0)
+            throw std::runtime_error("Log IMU recovery write failed");
+        if (std::fprintf(file, ",%u,%llu,%llu,%llu,%llu\n",
+                         unsigned(receiver.last_fault),
+                         static_cast<unsigned long long>(receiver.transport_fault_epoch),
+                         static_cast<unsigned long long>(receiver.can_errors),
+                         static_cast<unsigned long long>(receiver.can_drops),
+                         static_cast<unsigned long long>(receiver.can_invalid)) < 0 ||
+            std::fflush(file) != 0)
             throw std::runtime_error("Log flush failed");
         session.sync(file);
     }
@@ -224,7 +246,9 @@ private:
     AsyncRecorder& recorder_;
 };
 
-int check_communications(const LiveDeviceConfig& devices_config, const ChassisConfig& config, int duration_ms) {
+int check_communications(const LiveDeviceConfig& devices_config,
+                         const ChassisConfig& config,
+                         int duration_ms) {
     const auto start = std::chrono::steady_clock::now();
     LiveDevices devices(devices_config, config, &stop_requested);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(duration_ms);
@@ -239,8 +263,8 @@ int check_communications(const LiveDeviceConfig& devices_config, const ChassisCo
         ControlInput input{};
         devices.read(ns, input);
         const auto& f = input.feedback;
-        const std::array<int64_t, 4> stamp{f.imu_received_ns, f.remote_received_ns,
-                                          f.motor_received_ns[4], f.motor_received_ns[5]};
+        const std::array<int64_t, 4> stamp{
+            f.imu_received_ns, f.remote_received_ns, f.motor_received_ns[4], f.motor_received_ns[5]};
         for (unsigned i = 0; i < stamp.size(); ++i) {
             if (stamp[i] > last[i]) {
                 last[i] = stamp[i];
@@ -251,16 +275,17 @@ int check_communications(const LiveDeviceConfig& devices_config, const ChassisCo
             return timestamp >= 0 && f.now_ns >= timestamp && f.now_ns - timestamp <= timeout;
         };
         const bool current = !f.transport_fault && f.imu_valid && f.remote_valid &&
-                             fresh(stamp[0], config.imu_timeout_ns) && fresh(stamp[1], config.remote_timeout_ns) &&
+                             fresh(stamp[0], config.imu_timeout_ns) &&
+                             fresh(stamp[1], config.remote_timeout_ns) &&
                              fresh(stamp[2], config.dji_timeout_ns) && fresh(stamp[3], config.dji_timeout_ns);
         if (current) {
             if (!ready) {
                 consecutive_begin = now;
-                std::cout << "communications_ready_ms=" << std::chrono::duration<double, std::milli>(now - start).count()
-                          << std::endl;
+                std::cout << "communications_ready_ms="
+                          << std::chrono::duration<double, std::milli>(now - start).count() << std::endl;
             }
-            longest_ready_ms = std::max(longest_ready_ms,
-                                       std::chrono::duration<double, std::milli>(now - consecutive_begin).count());
+            longest_ready_ms = std::max(
+                longest_ready_ms, std::chrono::duration<double, std::milli>(now - consecutive_begin).count());
         } else if (ready) {
             lost_after_ready = true;
         }
@@ -273,7 +298,10 @@ int check_communications(const LiveDeviceConfig& devices_config, const ChassisCo
               << " longest_ready_ms=" << longest_ready_ms << " io_fault=" << devices.failed()
               << " lost_after_ready=" << lost_after_ready
               << " first_fault=" << static_cast<unsigned>(diagnostics.first_fault) << " motor_commands=0\n";
-    return ready && !lost_after_ready && longest_ready_ms >= 1000 && !devices.failed() && !stop_requested.load() ? 0 : 1;
+    return ready && !lost_after_ready && longest_ready_ms >= 1000 && !devices.failed() &&
+                   !stop_requested.load()
+               ? 0
+               : 1;
 }
 }
 
@@ -286,6 +314,7 @@ int main(int argc, char** argv) {
         // 1. 解析运行参数，核对设备身份、遥控确认和调度要求。
         std::map<std::string, std::string> args;
         bool run = false, check = false, recover_usb = false, rc_verified = false, normal = false;
+        bool auto_usb = false;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
             if (option == "--run") {
@@ -300,6 +329,10 @@ int main(int argc, char** argv) {
                 if (recover_usb)
                     throw std::invalid_argument("Duplicate --recover-idle-usb");
                 recover_usb = true;
+            } else if (option == "--auto-usb") {
+                if (auto_usb)
+                    throw std::invalid_argument("Duplicate --auto-usb");
+                auto_usb = true;
             } else if (option == "--rc-verified") {
                 rc_verified = true;
             } else if (option == "--normal-pose-confirmed") {
@@ -331,8 +364,14 @@ int main(int argc, char** argv) {
         };
         LiveDeviceConfig devices_config;
         devices_config.can_serial = required("--can-serial");
-        devices_config.imu_device = required("--imu");
-        devices_config.rc_device = required("--rc");
+        devices_config.auto_usb = auto_usb;
+        if (auto_usb) {
+            if (args.count("--imu") || args.count("--rc"))
+                throw std::invalid_argument("Choose either --auto-usb or explicit serial paths");
+        } else {
+            devices_config.imu_device = required("--imu");
+            devices_config.rc_device = required("--rc");
+        }
         devices_config.rc_verified = rc_verified;
         devices_config.normal_pose_confirmed = normal;
         LoopScheduling scheduling;
@@ -352,6 +391,23 @@ int main(int argc, char** argv) {
         if (!dladdr(reinterpret_cast<void*>(&dmcan_context_create), &loaded) || !loaded.dli_fname)
             throw std::runtime_error("Cannot identify loaded SDK");
         verify_sha256(loaded.dli_fname, fast_sdk_sha);
+        if (auto_usb) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (!stop_requested.load()) {
+                try {
+                    const auto roles = discover_usb_roles(devices_config.can_serial);
+                    std::cout << "USB roles: IMU=" << roles.imu.tty << " RC=" << roles.remote.tty
+                              << " CAN=" << roles.can.tty << " hub=" << roles.hub.filename() << std::endl;
+                    break;
+                } catch (const std::runtime_error&) {
+                    if (std::chrono::steady_clock::now() >= deadline)
+                        throw;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                }
+            }
+            if (stop_requested.load())
+                return 0;
+        }
         if (recover_usb)
             prepare_idle_usb(devices_config, stop_requested, std::cout);
         if (check)

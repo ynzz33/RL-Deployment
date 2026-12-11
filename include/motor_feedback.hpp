@@ -70,12 +70,20 @@ public:
         hips_ = {};
     }
 
+    void reset_hip(unsigned index) {
+        hips_[index] = {};
+    }
+
+    // 保留接收时间，下一帧有效轮反馈重新建立连续角基线。
+    void reset_wheel_continuity();
+
 private:
     MotorProfile profile_;
     int hip_device_, wheel_device_;
     bool configured_ = false;
     std::array<HipFeedback, 4> hips_{};
     std::array<WheelFeedback, 2> wheels_{};
+    std::array<bool, 2> reseed_wheel_{};
 };
 
 // 本工程内的旧车标定快照，位于 src/motor_profile.cpp；不链接 H7 工程。

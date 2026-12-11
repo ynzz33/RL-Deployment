@@ -1,5 +1,6 @@
 #include "idle_usb_recovery.hpp"
 #include "live_devices.hpp"
+#include "usb_roles.hpp"
 
 #include <array>
 #include <cerrno>
@@ -25,9 +26,6 @@ namespace direct::control {
 namespace {
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
-constexpr auto external_hub = "1-2.1";
-constexpr auto prefix = "/dev/serial/by-path/platform-3610000.usb-usb-0:2.1.";
-const fs::path usb_sysfs = "/sys/bus/usb/devices";
 
 class FileDescriptor {
 public:
@@ -60,38 +58,20 @@ std::string usb_path(const fs::path& sys) {
 }
 
 struct Topology {
+    bool dedicated = false;
     std::array<std::string, 4> usb; // Hub, RC, CAN, IMU.
     std::array<std::string, 3> tty;
 };
 
 Topology topology(const LiveDeviceConfig& config) {
-    const auto hub = usb_sysfs / external_hub;
-    const std::array<std::string, 3> suffix{"1", "2", "3"};
-    if (field(hub / "idVendor") != "05e3" || field(hub / "idProduct") != "0608" || field(hub / "maxchild") != "4")
-        throw std::runtime_error("Unverified recovery hub");
-    for (const auto& entry : fs::directory_iterator(usb_sysfs)) {
-        const auto name = entry.path().filename().string();
-        if (name.rfind(std::string(external_hub) + '.', 0) == 0 && name.find(':') == std::string::npos &&
-            name != "1-2.1.1" && name != "1-2.1.2" && name != "1-2.1.3")
-            throw std::runtime_error("Unexpected device below recovery hub: " + name);
-    }
+    const auto roles = discover_usb_roles(config.can_serial);
     Topology result;
-    result.usb[0] = usb_path(hub);
-    for (unsigned i = 0; i < result.tty.size(); ++i) {
-        const auto sys = usb_sysfs / (std::string(external_hub) + '.' + suffix[i]);
-        const auto selected = std::string(prefix) + suffix[i] + (i == 1 ? ":1.3" : ":1.0-port0");
-        if ((i == 1 && (field(sys / "idVendor") != "34b7" || field(sys / "idProduct") != "6632" ||
-                        field(sys / "serial") != config.can_serial)) ||
-            (i != 1 && (field(sys / "idVendor") != "1a86" || field(sys / "idProduct") != "7523" ||
-                        field(sys / "bcdDevice") != (i == 0 ? "8134" : "0264"))))
-            throw std::runtime_error("Unexpected device role below recovery hub: " + selected);
-        result.tty[i] = fs::canonical(selected).string();
-        if (!fs::is_character_file(result.tty[i]))
-            throw std::runtime_error("Invalid device node: " + selected);
-        result.usb[i + 1] = usb_path(sys);
-    }
-    if (fs::canonical(config.rc_device) != result.tty[0] || fs::canonical(config.imu_device) != result.tty[2])
-        throw std::runtime_error("Configured serial ports are not on the verified recovery hub");
+    result.dedicated = roles.dedicated_hub;
+    result.usb = {usb_path(roles.hub), usb_path(roles.remote.sys), usb_path(roles.can.sys), usb_path(roles.imu.sys)};
+    result.tty = {roles.remote.tty, roles.can.tty, roles.imu.tty};
+    if (!config.auto_usb && (!same_serial_device(config.rc_device, result.tty[0]) ||
+                             !same_serial_device(config.imu_device, result.tty[2])))
+        throw std::runtime_error("Configured serial paths do not match the verified IMU and RC");
     return result;
 }
 
@@ -164,7 +144,8 @@ bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& s
         return false;
     if (rc != ETIMEDOUT || imu != ETIMEDOUT)
         throw std::runtime_error("Both USB serial devices must time out before a grouped recovery is allowed");
-    if (topology(config).usb != old.usb || stop.load())
+    const auto verified = topology(config);
+    if (!old.dedicated || !verified.dedicated || verified.usb != old.usb || verified.tty != old.tty || stop.load())
         throw std::runtime_error("USB identity changed or stop requested before recovery");
     require_unoccupied(old);
     if (stop.load())
@@ -184,7 +165,8 @@ bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& s
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
-        if (fresh.usb[1] != old.usb[1] && fresh.usb[2] != old.usb[2] && fresh.usb[3] != old.usb[3]) {
+        if (fresh.dedicated && fresh.usb[0] == old.usb[0] && fresh.usb[1] != old.usb[1] &&
+            fresh.usb[2] != old.usb[2] && fresh.usb[3] != old.usb[3]) {
             if (standard_status(fresh.usb[1]) || standard_status(fresh.usb[2]) || standard_status(fresh.usb[3]))
                 throw std::runtime_error("USB device still fails status query after reset");
             log << "idle_usb_recovery reset_count=1 nodes_ready_ms="

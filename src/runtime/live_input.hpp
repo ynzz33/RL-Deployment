@@ -11,13 +11,27 @@ public:
     explicit LiveInput(const ChassisConfig& config = {});
     // 消费新电机帧，更新反馈和故障状态。
     void motor(const DmCanFrame& frame);
-    // sample 为原始 IMU 样本，received_ns 为主机接收单调纳秒。
-    void imu(const ImuSample& sample, int64_t received_ns);
+    // sample 为原始 IMU 样本，received_ns 为主机接收单调纳秒；接受新样本时返回 true。
+    bool imu(const ImuSample& sample, int64_t received_ns);
     // sample 为遥控候选帧，received_ns 为接收单调纳秒；更新释放/投入条件。
     void remote(const Dr16Sample& sample, int64_t received_ns);
     void invalidate_transport();
     void invalidate_imu();
+    // 仅在串口重新打开且旧输入已清空后允许建立新的传感器计数基线。
+    void imu_reopened() {
+        imu_valid_ = false;
+        if (imu_counter_fault_) {
+            imu_counter_seen_ = false;
+            imu_counter_fault_ = false;
+        }
+    }
     void invalidate_remote();
+    // 撤出后丢弃跨故障的圈数和使能反馈，等待各电机的新样本。
+    void reset_motor_session() {
+        motors_.reset_hips();
+        motors_.reset_wheel_continuity();
+        enable_since_.fill(-1);
+    }
 
     void reset_leg_length(float value) {
         leg_length_ = std::clamp(value, config_.min_leg_length, config_.max_leg_length);
@@ -28,6 +42,7 @@ public:
         enable_since_.fill(requested_ns);
     }
 
+    // 每次提交使能都重建该髋的反馈基线，拒绝早于 requested_ns 的反馈。
     void hip_enable_requested(uint32_t control_id, int64_t requested_ns);
     // 根据当前时刻和 enable_request 检查输出所需的反馈有效性。
     Status output_status(int64_t now_ns, bool enable_request) const;
@@ -48,7 +63,6 @@ private:
     int64_t imu_ns_ = -1, remote_ns_ = -1, request_ns_ = -1;
     float leg_length_;
     bool imu_valid_ = false, remote_valid_ = false, transport_valid_ = true;
-    bool released_since_start_ = false;
     bool motor_fault_latched_ = false;
     bool imu_counter_seen_ = false, imu_counter_fault_ = false;
     uint64_t imu_duplicates_ = 0, imu_backwards_ = 0, imu_wraps_ = 0;

@@ -10,6 +10,7 @@ namespace direct::control {
 struct LiveDeviceConfig {
     std::string can_serial, imu_device, rc_device;
     bool rc_verified = false, normal_pose_confirmed = false;
+    bool auto_usb = false;
 };
 
 // I/O 线程接收事件，控制线程独占 LiveInput 状态。
@@ -26,6 +27,7 @@ public:
     void reset_leg_length(float value) override;
     // 最终检查后提交 frame；true 仅表示驱动接受，详细结果由 last_send_detail 提供。
     bool send(const MotorFrame& frame) noexcept override;
+    bool confirm_withdrawal() noexcept override;
     Status failure_status() const noexcept override;
     SendDetail last_send_detail() const noexcept override;
     bool failed() const;

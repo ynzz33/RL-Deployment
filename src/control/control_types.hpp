@@ -11,7 +11,8 @@ namespace direct::control {
 enum class Mode {
     Idle,
     Lqr,
-    Rl
+    Rl,
+    Compensation
 };
 
 // 机器人关节顺序：左前髋、左后髋、右前髋、右后髋，再接左轮、右轮。
@@ -22,12 +23,14 @@ struct FeedbackFrame {
     std::array<int64_t, 6> motor_received_ns{-1, -1, -1, -1, -1, -1};
     ImuSample imu{};
     int64_t imu_received_ns = -1;
+    int64_t imu_recovery_ready_ns = -1;
     int64_t remote_received_ns = -1;
     bool remote_valid = false;
     bool hip_fault_confirmed = false;
     std::array<uint8_t, 4> hip_status{};
     bool transport_fault = false;
     bool motors_valid = false, hips_enabled = false, imu_valid = false;
+    bool imu_recovery_pending = false;
     bool imu_sensor_counter_fault = false;
     uint64_t imu_duplicate_packets = 0, imu_counter_backwards = 0, imu_counter_wraps = 0;
 };
@@ -39,6 +42,7 @@ struct ControlRequest {
     bool operator_enabled = false, output_permitted = false, normal_balance = false;
     bool spin = false;
     bool jump = false, jump_policy_standby = false;
+    bool prearm_only = false; // 允许四髋使能，不请求控制力矩。
 };
 
 struct TorqueCommand {
@@ -86,7 +90,8 @@ enum class Status {
     PolicyTimeout,
     PermissionRevoked,
     WaitingObservation,
-    PolicyUnavailable
+    PolicyUnavailable,
+    ArmedNoTorque
 };
 
 struct TickResult {

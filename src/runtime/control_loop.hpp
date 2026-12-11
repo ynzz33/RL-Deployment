@@ -10,6 +10,7 @@ namespace direct::control {
 struct ControlInput {
     FeedbackFrame feedback{};
     ControlRequest request{};
+    bool retry_withdrawal = false;
 };
 
 class FeedbackProvider {

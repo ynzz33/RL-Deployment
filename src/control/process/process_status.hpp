@@ -12,7 +12,8 @@ enum class BoardRoute {
     Jump,
     Stair,
     WithdrawWait,
-    Failed
+    Failed,
+    Compensation
 };
 
 struct BoardDiagnostics {

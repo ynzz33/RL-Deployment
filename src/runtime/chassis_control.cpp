@@ -199,11 +199,12 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     lqr_.observe(in, state, request, time_ok && request.output_permitted);
     out.process = lqr_.diagnostics();
     // 2. 检查时间、操作目标及安全许可。
-    const bool request_ok =
-        std::isfinite(request.velocity) && std::isfinite(request.yaw_rate) &&
-        std::isfinite(request.leg_length) && request.leg_length >= config_.min_leg_length &&
-        request.leg_length <= config_.max_leg_length &&
-        (request.mode == Mode::Idle || request.mode == Mode::Lqr || request.mode == Mode::Rl);
+    const bool request_ok = std::isfinite(request.velocity) && std::isfinite(request.yaw_rate) &&
+                            std::isfinite(request.leg_length) &&
+                            request.leg_length >= config_.min_leg_length &&
+                            request.leg_length <= config_.max_leg_length &&
+                            (request.mode == Mode::Idle || request.mode == Mode::Lqr ||
+                             request.mode == Mode::Rl || request.mode == Mode::Compensation);
     Status failure = Status::Running;
     if (!time_ok)
         failure = Status::TimeDiscontinuity;
@@ -218,14 +219,15 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         safety = safety_.decision();
     } else
         safety = safety_.evaluate(in, request, state.imu.valid);
-    if (safety.permit && (!state.motor_valid || (request.mode == Mode::Lqr && !state.valid))) {
+    if (safety.permit && (!state.motor_valid || (request.mode != Mode::Rl && !state.valid))) {
         safety_.trip(Status::InvalidFeedback);
         safety = safety_.decision();
     }
     if (!safety.permit) {
         if (active_ != Mode::Idle)
             clear_session();
-        out.dispatch = had_output || safety.withdraw;
+        // 单独使能时沿用 H7 的零力矩轮询，让 DM 继续反馈。
+        out.dispatch = had_output || safety.withdraw || safety.status == Status::ArmedNoTorque;
         out.disable_requested = safety.withdraw;
         out.enable_requested = safety.enable_requested;
         out.status = safety.status;
@@ -233,7 +235,7 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         out.generation = generation_;
         return out;
     }
-    // 3. 处理模式切换，计算 LQR 或 RL 候选输出。
+    // 3. 处理模式切换，计算 LQR、RL 或独立补偿的候选输出。
     if (active_ != request.mode) {
         clear_session();
         active_ = request.mode;
@@ -242,7 +244,7 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     out.generation = generation_;
     out.status = Status::Running;
     out.permit = true;
-    if (request.mode == Mode::Lqr) {
+    if (request.mode == Mode::Lqr || request.mode == Mode::Compensation) {
         held_ = lqr_.step(in, state, request);
         out.process = lqr_.diagnostics();
         out.leg_length_reset = lqr_.take_length_reset();

@@ -34,5 +34,7 @@ private:
     int64_t last_now_ns_ = -1, fault_since_ns_ = -1, release_received_ns_ = -1;
     bool release_seen_ = false, pending_withdraw_ = false, enable_sent_ = false;
     bool enable_requested_ = false;
+    bool prearm_previous_ = false;
+    int64_t healthy_since_ns_ = -1;
 };
 }

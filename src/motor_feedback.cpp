@@ -70,6 +70,13 @@ MotorFeedbackDecoder::MotorFeedbackDecoder(const MotorProfile& p, int hip_device
 void MotorFeedbackDecoder::reset() {
     hips_ = {};
     wheels_ = {};
+    reseed_wheel_.fill(false);
+}
+
+void MotorFeedbackDecoder::reset_wheel_continuity() {
+    reseed_wheel_.fill(true);
+    for (auto& wheel : wheels_)
+        wheel.continuity_valid = false;
 }
 
 void MotorFeedbackDecoder::mark_discontinuity() {
@@ -152,6 +159,10 @@ bool MotorFeedbackDecoder::feed(const DmCanFrame& frame) {
                 return false;
             if (be16(data) >= 8192u)
                 return false;
+            if (reseed_wheel_[i]) {
+                w = {};
+                reseed_wheel_[i] = false;
+            }
             if (!w.seen)
                 w.continuity_valid = true;
             else if (frame.host_monotonic_ns - w.received_ns > kOfflineNs)

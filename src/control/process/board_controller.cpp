@@ -417,12 +417,48 @@ struct BoardController::Impl {
         return input;
     }
 
+    TorqueCommand compute_compensation() {
+        TorqueCommand result{};
+        waiting_ = false;
+        diagnostic.route = BoardRoute::Compensation;
+        // 腿的竖直投影会随摆角变短；独立补偿不使用 LQR 的低高度起立判据。
+        if (!frame.nonfallen_drive_permit || !fallen_detection.valid || fallen_detection.inverted) {
+            diagnostic.route = fallen_detection.inverted ? BoardRoute::Inverted : BoardRoute::Failed;
+            publish();
+            return result;
+        }
+        const bool spring = GAS_SPRING_COMP_ENABLE && config.spring_compensation && model.compensation.spring;
+        const bool gravity = config.gravity_compensation && model.compensation.gravity;
+        frame.compensation_requested =
+            uint8_t((spring ? LEG_COMP_SPRING : 0) | (gravity ? LEG_COMP_GRAVITY_WORLD : 0));
+        Leg_Compensation_Prepare(
+            &frame.compensation, &frame.left, &frame.right, &frame.imu, frame.compensation_requested);
+        // 关闭重力时，叠加器接收有效的零项；实时诊断仍保留实际模型状态。
+        gravity_comp_result_t zero_gravity{};
+        zero_gravity.valid = 1;
+        const auto& gravity_term = gravity ? frame.compensation.gravity : zero_gravity;
+        const float base[4]{};
+        compensation_debug_t debug{};
+        result.valid = Leg_Compensation_Apply_Mode(&frame.compensation.spring,
+                                                    &gravity_term,
+                                                    base,
+                                                    model.hip.dm_trq_clamp,
+                                                    uint8_t(spring),
+                                                    result.hips.data(),
+                                                    &debug);
+        publish();
+        diagnostic.compensation_saturated = debug.saturated;
+        return result;
+    }
+
     TorqueCommand compute(const FeedbackFrame& in,
                           const EstimatedFeedback& state,
                           const ControlRequest& request) {
         // 1. 更新观测，切入本实例状态并识别跳跃手势沿。
         observe(in, state, request, true);
         ModelScope scope(globals, model);
+        if (request.mode == Mode::Compensation)
+            return compute_compensation();
         torque_output_t torque{};
         waiting_ = false;
         diagnostic.jump_rejected = request.jump && !model.jump.process.confirmed;

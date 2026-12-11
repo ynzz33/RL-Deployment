@@ -10,10 +10,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <unistd.h>
 #ifdef DIRECT_DEVICE_OWNER_HOST_TEST
@@ -38,11 +40,15 @@ struct Sent {
 dmcan_context context;
 dmcan_device_handle device;
 dev_recv_callback callback = nullptr;
+dev_err_callback error_callback = nullptr;
+std::atomic<unsigned> sdk_errors{0};
 std::mutex mutex;
 std::array<std::vector<uint8_t>, 2> serial;
 std::vector<Sent> sent;
 std::atomic<unsigned> address{1};
 std::atomic<bool> serial_failure{false};
+std::atomic<bool> imu_only_failure{false};
+std::function<void()> after_next_send;
 bool fail_next = false, stop_next = false;
 unsigned opens = 0, enabled = 0, tick = 0;
 unsigned delay_next_ms = 0;
@@ -97,7 +103,7 @@ void imu() {
     bytes(0, imu_packet());
 }
 
-void remote(bool engaged) {
+void remote(bool engaged, uint8_t right_switch = 3) {
     std::vector<uint8_t> p(54);
     for (unsigned f = 0; f < 3; ++f) {
         auto* b = p.data() + f * 18;
@@ -106,7 +112,7 @@ void remote(bool engaged) {
             channels |= uint64_t(1024) << (c * 11);
         for (unsigned j = 0; j < 6; ++j)
             b[j] = uint8_t(channels >> (j * 8));
-        b[5] |= uint8_t((engaged ? 3 : 2) << 6 | 3 << 4);
+        b[5] |= uint8_t((engaged ? 3 : 2) << 6 | right_switch << 4);
         b[17] = 4;
     }
     bytes(1, p);
@@ -185,12 +191,16 @@ struct Fixture {
 
     Fixture() {
         callback = nullptr;
+        error_callback = nullptr;
+        sdk_errors = 0;
         sent.clear();
         opens = 0;
         enabled = 0;
         device_count = 1;
         address = 1;
         serial_failure = false;
+        imu_only_failure = false;
+        after_next_send = {};
         fail_next = false;
         stop_next = false;
         delay_next_ms = 0;
@@ -248,7 +258,7 @@ bool Serial::open(const std::string& path, unsigned baud, bool parity, std::stri
 }
 
 long Serial::read(uint8_t* data, std::size_t capacity, int, std::string&) {
-    if (mock::serial_failure.load())
+    if (mock::serial_failure.load() || (fd_ == 0 && mock::imu_only_failure.load()))
         return -1;
     std::lock_guard<std::mutex> l(mock::mutex);
     auto& q = mock::serial[unsigned(fd_)];
@@ -359,7 +369,9 @@ std::vector<DmCanFrame> DmCanReceiver::take_frames() {
 }
 
 DmCanStats DmCanReceiver::stats() const {
-    return {};
+    DmCanStats stats{};
+    stats.errors = mock::sdk_errors.load();
+    return stats;
 }
 
 bool DmCanReceiver::send_frame(
@@ -402,7 +414,8 @@ void dmcan_device_hook_recv_callback(dmcan_device_handle*, dev_recv_callback cal
     mock::callback = callback;
 }
 
-void dmcan_device_hook_err_callback(dmcan_device_handle*, dev_err_callback) {
+void dmcan_device_hook_err_callback(dmcan_device_handle*, dev_err_callback callback) {
+    mock::error_callback = callback;
 }
 
 bool dmcan_device_get_channel_baudrate(dmcan_device_handle*, uint8_t channel, dmcan_channel_can_info_t* p) {
@@ -434,6 +447,8 @@ bool dmcan_device_send_can(dmcan_device_handle*,
     f.id = id;
     std::copy_n(data, 8, f.data.begin());
     mock::sent.push_back({f, channel, fd, brs, mock::stop->load()});
+    if (mock::after_next_send)
+        std::exchange(mock::after_next_send, {})();
     if (mock::stop_next) {
         mock::stop_next = false;
         *mock::stop = true;
@@ -515,6 +530,49 @@ void routing_and_enable() {
           "accepted wheel submit lost driver-call provenance");
 }
 
+void repeated_enable_reseeds_feedback() {
+    Fixture f;
+    f.fresh();
+    TickResult arm;
+    arm.enable_requested = true;
+    MotorOutput output;
+    check(output.apply(arm, *f.devices, &f.stopping).enable_accepted == 4, "first enable batch");
+    for (unsigned i = 0; i < 4; ++i)
+        motor(i);
+    const auto initial = wait(*f.devices, [](const ControlInput& input) {
+        return input.feedback.hips_enabled && input.feedback.motors_valid;
+    });
+    // 模拟实车只有髋反馈中断，DJI 轮反馈持续主动回传。
+    while (now() - initial.feedback.now_ns <= 205000000) {
+        const auto wheels_at = now();
+        motor(4);
+        motor(5);
+        wait(*f.devices, [&](const ControlInput& input) {
+            return input.feedback.motor_received_ns[4] >= wheels_at &&
+                   input.feedback.motor_received_ns[5] >= wheels_at;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto refreshed = now();
+    all(true, 2);
+    wait(*f.devices, [&](const ControlInput& input) {
+        return input.feedback.imu_received_ns >= refreshed && input.feedback.remote_received_ns >= refreshed &&
+               input.feedback.motor_received_ns[4] >= refreshed && input.feedback.motor_received_ns[5] >= refreshed;
+    });
+    check(output.apply(arm, *f.devices, &f.stopping).enable_accepted == 4, "second enable batch");
+    for (unsigned i = 0; i < 4; ++i)
+        motor(i);
+    const auto renewed = wait(*f.devices, [&](const ControlInput& input) {
+        return input.feedback.hips_enabled &&
+               std::all_of(input.feedback.motor_received_ns.begin(),
+                           input.feedback.motor_received_ns.begin() + 4,
+                           [&](int64_t received) {
+                               return received - initial.feedback.motor_received_ns[0] > 200000000;
+                           });
+    });
+    check(renewed.feedback.motors_valid, "repeated enable must establish valid post-request hip feedback");
+}
+
 void deadlines() {
     for (int source = 0; source < 4; ++source) {
         Fixture f;
@@ -574,6 +632,16 @@ void fault_and_stop() {
         });
         (void)input;
         check(!f.devices->send(MotorOutput::encode(torque())[0]), "send fault recovered automatically");
+        TickResult safe{};
+        safe.disable_requested = true;
+        fail_next = true;
+        const auto incomplete = output.apply(safe, *f.devices);
+        check(incomplete.zero_accepted == 4 && incomplete.fault_latched && f.devices->failed(),
+              "failed withdrawal must remain inhibited");
+        f.devices->read(now(), input);
+        const auto retry = output.apply(safe, *f.devices);
+        check(retry.zero_accepted == 5 && retry.disable_accepted == 4 && !retry.fault_latched &&
+                  !f.devices->failed(), "verified withdrawal did not release the transport barrier");
     }
     {
         Fixture f;
@@ -621,6 +689,19 @@ void fault_and_stop() {
         address = 1;
         all(true);
         check(f.devices->failed() && !f.devices->send(enable()), "USB reconnection auto-resumed");
+        ControlInput input{};
+        const auto deadline = now() + 1800000000;
+        while (now() < deadline && opens == 1) {
+            f.devices->read(now(), input);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(opens == 2 && input.feedback.transport_fault && !f.devices->send(enable()),
+              "rebound adapter must still require successful withdrawal");
+        TickResult safe{};
+        safe.disable_requested = true;
+        const auto record = MotorOutput{}.apply(safe, *f.devices);
+        check(record.zero_accepted == 5 && record.disable_accepted == 4 && !f.devices->failed(),
+              "same-serial adapter could not clear the stale transport epoch");
     }
     {
         Fixture f;
@@ -737,14 +818,217 @@ void receive_only_reconnect() {
           "shutdown waited for reconnect interval");
 }
 
+void imu_silence_reconnect() {
+    using namespace mock;
+    Fixture f;
+    f.fresh();
+    ChassisControl core;
+    MotorOutput output;
+    remote(true, 2);
+    auto input = wait(*f.devices, [](const ControlInput& i) { return i.request.prearm_only; });
+    auto tick = core.tick(input.feedback, input.request);
+    check(tick.enable_requested && output.apply(tick, *f.devices).enable_accepted == 4,
+          "standalone enable begins before IMU silence");
+
+    const auto fresh_imu_at = now();
+    const auto last_packet = imu_packet();
+    bytes(0, last_packet);
+    for (unsigned i = 0; i < 4; ++i)
+        motor(i);
+    input = wait(*f.devices, [&](const ControlInput& i) {
+        return i.feedback.hips_enabled && i.feedback.imu_valid && i.feedback.imu_received_ns >= fresh_imu_at;
+    });
+    tick = core.tick(input.feedback, input.request);
+    check(tick.status == Status::ArmedNoTorque, "standalone enable is confirmed");
+    const auto last_imu = input.feedback.imu_received_ns;
+    bool withdrawn = false;
+    const auto end = now() + 4200000000LL;
+    while (now() < end) {
+        const auto refreshed = now();
+        remote(true, 2);
+        motor(4);
+        motor(5);
+        // 短时间重复旧数据；已有字节不代表姿态计数前进。
+        if (refreshed - last_imu < 120000000)
+            bytes(0, last_packet);
+        input = wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.remote_received_ns >= refreshed &&
+                   i.feedback.motor_received_ns[4] >= refreshed && i.feedback.motor_received_ns[5] >= refreshed;
+        });
+        tick = core.tick(input.feedback, input.request);
+        const auto d = f.devices->diagnostics();
+        if (input.feedback.now_ns - last_imu <= 3000000000LL)
+            check(d.imu_reopen_attempts == 0, "IMU must wait for the full 3s silence before reopening");
+        if (tick.disable_requested) {
+            check(!withdrawn && tick.status == Status::ImuTimeout && d.imu_reopen_attempts == 0,
+                  "IMU timeout withdraws before any reopen");
+            check(output.apply(tick, *f.devices).disable_accepted == 4, "all hips disabled before reopening");
+            withdrawn = true;
+        }
+        if (d.imu_reopen_attempts && d.imu_state == ReceiveLinkState::WaitingValid) {
+            check(d.imu_reopen_attempts == 1 && d.remote_reopen_attempts == 0 &&
+                      d.imu_serial_errors == 0 && !input.feedback.imu_valid,
+                  "only IMU reopens after silence, and an open tty is not valid feedback");
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(withdrawn && f.devices->diagnostics().imu_reopen_attempts == 1,
+          "silence triggers a receive-only reopen");
+    const auto received_after_open = now();
+    imu();
+    input = wait(*f.devices, [&](const ControlInput& i) {
+        return i.feedback.imu_valid && i.feedback.imu_received_ns >= received_after_open;
+    });
+    tick = core.tick(input.feedback, input.request);
+    check(tick.fault_latched && !tick.enable_requested && !tick.permit,
+          "the first resumed packet cannot immediately enable with the same remote position");
+}
+
+void imu_disconnect_held_switch() {
+    using namespace mock;
+    Fixture f;
+    f.fresh();
+    ChassisControl core;
+    MotorOutput output;
+    // 在当前拍第一条驱动提交后制造单路断开，第二条应在调用驱动前被拒绝。
+    after_next_send = [&] {
+        imu_only_failure = true;
+        const auto deadline = now() + 200000000;
+        while (!f.devices->diagnostics().imu_serial_errors && now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    TickResult run{};
+    run.dispatch = run.permit = true;
+    run.candidate = torque();
+    const auto rejected = output.apply(run, *f.devices);
+    check(rejected.accepted[0] && rejected.attempted[1] && !rejected.accepted[1] && !rejected.attempted[2] &&
+              !rejected.submissions[1].detail.driver_attempted && rejected.fault_status == Status::ImuTimeout,
+          "late IMU read error blocks the remaining force frames before the driver");
+    check(rejected.withdrawn && rejected.zero_accepted == 5 && rejected.disable_accepted == 4 &&
+              !output.fault_latched() && !f.devices->failed(),
+          "IMU-only guard rejection withdraws without a permanent output latch");
+    core.notify_output_failure(rejected.fault_status);
+    imu_only_failure = false;
+
+    const auto reopened_by = now() + 1800000000;
+    while (now() < reopened_by) {
+        const auto d = f.devices->diagnostics();
+        if (d.imu_reopen_attempts && d.imu_state == ReceiveLinkState::WaitingValid)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const auto reopened = f.devices->diagnostics();
+    check(reopened.imu_reopen_attempts == 1 && reopened.remote_reopen_attempts == 0 && !reopened.fault_latched,
+          "hard IMU read error reopens only the IMU");
+
+    const auto refresh = [&](bool left_middle) {
+        const auto issued = now();
+        imu();
+        remote(left_middle, 2);
+        motor(4);
+        motor(5);
+        return wait(*f.devices, [&](const ControlInput& input) {
+            return input.feedback.imu_received_ns >= issued && input.feedback.remote_received_ns >= issued &&
+                   input.feedback.motor_received_ns[4] >= issued && input.feedback.motor_received_ns[5] >= issued;
+        });
+    };
+    auto input = refresh(true);
+    auto tick = core.tick(input.feedback, input.request);
+    check(input.feedback.imu_recovery_pending && tick.fault_latched && !tick.enable_requested,
+          "first frame after reopen does not establish recovery");
+    const auto stable_by = now() + 650000000;
+    do {
+        input = refresh(true);
+        tick = core.tick(input.feedback, input.request);
+        check(!tick.permit, "recovery must not skip new hip enable confirmation");
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    } while (!tick.enable_requested && now() < stable_by);
+    check(input.feedback.imu_valid && input.feedback.imu_recovery_ready_ns > 0,
+          "continuous fresh frames qualify IMU recovery");
+    check(!tick.fault_latched && tick.enable_requested && !tick.permit &&
+              output.apply(tick, *f.devices).enable_accepted == 4,
+          "stable IMU recovery follows the held switch and requests all four confirmations");
+}
+
+void communication_recovery_without_switch_change() {
+    using namespace mock;
+    for (bool serial : {false, true}) {
+        Fixture f;
+        ChassisControl core;
+        MotorOutput output;
+        all(true);
+        auto input = wait(*f.devices, [](const ControlInput& i) {
+            return i.feedback.imu_valid && i.request.operator_enabled && i.feedback.motors_valid;
+        });
+        auto result = core.tick(input.feedback, input.request);
+        check(result.enable_requested && !result.permit && output.apply(result, *f.devices).enable_accepted == 4,
+              "current RC mode can request enable directly after startup");
+        if (serial) {
+            serial_failure = true;
+        } else {
+#ifdef DIRECT_DEVICE_OWNER_HOST_TEST
+            ++sdk_errors;
+#else
+            check(error_callback != nullptr, "missing SDK error callback");
+            error_callback(&device, nullptr);
+#endif
+        }
+        input = wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.transport_fault && (!serial || f.devices->diagnostics().remote_serial_errors);
+        });
+        serial_failure = false;
+        result = core.tick(input.feedback, input.request);
+        check(result.disable_requested && !result.permit, "fault did not withdraw");
+        const auto withdrawn = output.apply(result, *f.devices);
+        check(withdrawn.zero_accepted == 5 && withdrawn.disable_accepted == 4,
+              "all withdrawal submissions must precede recovery");
+        const auto expected_epoch = f.devices->diagnostics().transport_fault_epoch;
+        if (serial) {
+            const auto deadline = now() + 1800000000;
+            while (now() < deadline && f.devices->diagnostics().remote_state == ReceiveLinkState::Disconnected)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto stable_start = now();
+        do {
+            const auto sample_time = now();
+            imu();
+            remote(true);
+            motor(4);
+            motor(5);
+            input = wait(*f.devices, [&](const ControlInput& i) {
+                return i.feedback.remote_received_ns >= sample_time && i.feedback.imu_received_ns >= sample_time &&
+                       i.feedback.motor_received_ns[4] >= sample_time && i.feedback.motor_received_ns[5] >= sample_time;
+            });
+            result = core.tick(input.feedback, input.request);
+            check(!result.permit && !result.candidate.valid, "stale enable or torque reused during recovery");
+            if (result.enable_requested)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        } while (now() - stable_start < 900000000);
+        check(result.enable_requested && now() - stable_start >= 200000000 &&
+                  f.devices->diagnostics().transport_fault_epoch == expected_epoch,
+              "stable links should re-enable once without counting an old SDK error again");
+        check(output.apply(result, *f.devices).enable_accepted == 4, "recovery enable failed");
+        all(true);
+        input = wait(*f.devices, [](const ControlInput& i) { return i.feedback.hips_enabled; });
+        result = core.tick(input.feedback, input.request);
+        check(!result.fault_latched && !result.enable_requested, "fresh hip confirmations did not resume control");
+    }
+}
+
 int main() {
     try {
         routing_and_enable();
+        repeated_enable_reseeds_feedback();
         deadlines();
         fault_and_stop();
         receive_only_reconnect();
+        imu_silence_reconnect();
+        imu_disconnect_held_switch();
+        communication_recovery_without_switch_change();
         std::cout
-            << "PASS actual dual LiveDevices routing, 200ms guards, receive-only serial reconnect/epoch clearing and persistent output lock\n";
+            << "PASS live device routing, 200ms guards, serial and CAN recovery with current RC mode\n";
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
         return 1;

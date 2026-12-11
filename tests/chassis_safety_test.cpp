@@ -120,6 +120,10 @@ void timeouts() {
                   !result.candidate.valid && result.disable_requested,
               "over-deadline source withdraws even if online flag stayed true");
         check(!core.tick(feedback(start + deadline + 2), request()).permit, "fresh data alone cannot rearm");
+        const auto ready_at = start + 2 * deadline + 2;
+        const auto stopped = core.tick(feedback(ready_at), ControlRequest{});
+        check(!stopped.permit && !stopped.enable_requested && stopped.status == Status::Idle,
+              "current DOWN request must stay disabled after communication recovers");
     }
 }
 
@@ -209,7 +213,7 @@ void fault_rearm() {
         rearmed = core.tick(feedback(start + 6000000 + int64_t(i) * 1000000), request());
     check(rearmed.permit, "rearmed control waits for renewed public observation before output");
     core.notify_transport_fault();
-    check(!core.tick(feedback(start + 70000000), request()).permit, "transport fault cannot auto-recover");
+    check(!core.tick(feedback(start + 70000000), request()).permit, "transport fault needs fresh samples");
 }
 
 void rl_terminal_latch() {
@@ -368,6 +372,45 @@ void stale_enable_confirmation() {
           "enabled report older than 200ms cannot activate DM or reset feedback age");
 }
 
+void prearm_after_feedback_expiry() {
+    constexpr int64_t ms = 1000000;
+    ChassisControl core;
+    auto prearm = request();
+    prearm.operator_enabled = prearm.output_permitted = false;
+    prearm.prearm_only = true;
+    auto in = feedback(start);
+    in.hips_enabled = in.motors_valid = false;
+    check(core.tick(in, prearm).enable_requested, "standalone DM enable requested");
+
+    const auto confirmed = start + ms;
+    check(core.tick(feedback(confirmed), prearm).status == Status::ArmedNoTorque,
+          "standalone DM enable confirmed");
+
+    const auto expiry = confirmed + deadline + 1;
+    in = feedback(expiry);
+    std::fill_n(in.motor_received_ns.begin(), 4, confirmed);
+    auto result = core.tick(in, prearm);
+    check(result.status == Status::WaitingEnable && !result.permit && !result.fault_latched &&
+              !result.enable_requested,
+          "standalone enable uses no running DM timeout or repeated command");
+
+    const auto engage = expiry + ms;
+    in = feedback(engage);
+    std::fill_n(in.motor_received_ns.begin(), 4, confirmed);
+    result = core.tick(in, request());
+    check(result.enable_requested && !result.permit, "engage requires a fresh enable after prearm expiry");
+
+    in = feedback(engage + deadline + 1);
+    in.remote_received_ns = engage;
+    result = core.tick(in, prearm);
+    check(result.status == Status::RemoteTimeout && result.fault_latched &&
+              result.disable_requested && !result.permit,
+          "RC expiry while awaiting enable withdraws immediately");
+    result = core.tick(feedback(in.now_ns + ms), prearm);
+    check(result.fault_latched && !result.enable_requested && !result.permit,
+          "returning RC frames alone cannot restore standalone enable");
+}
+
 void premature_rearm() {
     for (unsigned cause = 0; cause < 3; ++cause) {
         ChassisControl core;
@@ -391,12 +434,11 @@ void premature_rearm() {
         const auto recovered = core.tick(feedback(start + 4000000), request());
         check(!recovered.permit && recovered.fault_latched,
               "healthy data after a premature off/on must not automatically rearm");
-        core.tick(feedback(start + 5000000), off);
-        auto explicit_rearm = core.tick(feedback(start + 6000000), request());
-        check(!explicit_rearm.fault_latched, "new healthy off/on explicitly acknowledges the fault");
-        for (unsigned i = 1; i <= 60 && !explicit_rearm.permit; ++i)
-            explicit_rearm = core.tick(feedback(start + 6000000 + int64_t(i) * 1000000), request());
-        check(explicit_rearm.permit, "new healthy off/on and public observation restore output");
+        auto recovered_tick = recovered;
+        for (int i = 5; i <= 206 && !recovered_tick.enable_requested; ++i)
+            recovered_tick = core.tick(feedback(start + int64_t(i) * 1000000), request());
+        check(recovered_tick.enable_requested && !recovered_tick.permit,
+              "stable communication starts a new arming cycle without a release");
     }
 }
 }
@@ -417,8 +459,9 @@ int main() {
         std::cout << "PASS withdrawal after enable-only startup\n";
         stale_enable_confirmation();
         std::cout << "PASS stale enable acknowledgement rejection\n";
+        prearm_after_feedback_expiry();
         premature_rearm();
-        std::cout << "PASS unhealthy off/on cannot queue an automatic rearm\n";
+        std::cout << "PASS communication stability and fresh enable barriers\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << '\n';
         return 1;

@@ -49,35 +49,39 @@ void LiveInput::motor(const DmCanFrame& frame) {
 }
 
 void LiveInput::hip_enable_requested(uint32_t control_id, int64_t requested_ns) {
-    for (unsigned i = 0; i < 4; ++i)
-        if (ChassisCalibration::hip_control_id[i] == control_id)
+    for (unsigned i = 0; i < 4; ++i) {
+        if (ChassisCalibration::hip_control_id[i] == control_id) {
+            motors_.reset_hip(i);
             enable_since_[i] = requested_ns;
+            return;
+        }
+    }
 }
 
-void LiveInput::imu(const ImuSample& sample, int64_t received) {
+bool LiveInput::imu(const ImuSample& sample, int64_t received) {
     if (received < 0 || received < imu_ns_ || !finite(sample.quaternion) || !finite(sample.euler_deg) ||
         !finite(sample.gyro_deg_s) || !finite(sample.acc_g))
-        return;
+        return false;
     float norm = 0;
     for (float q : sample.quaternion)
         norm += q * q;
     if (!std::isfinite(norm) || norm < 1e-6f)
-        return;
+        return false;
     // 重复传感器包不能刷新旧姿态的有效时间。
     if (imu_counter_fault_)
-        return;
+        return false;
     if (imu_counter_seen_) {
         const uint32_t advance = sample.sensor_ms - imu_.sensor_ms;
         if (!advance) {
             ++imu_duplicates_;
-            return;
+            return false;
         }
         // 允许正常 32 位计数回绕，不把旧包/计数复位猜成新样本；重启后重建基线。
         if (advance >= 0x80000000u) {
             ++imu_backwards_;
             imu_counter_fault_ = true;
             imu_valid_ = false;
-            return;
+            return false;
         }
         if (sample.sensor_ms < imu_.sensor_ms)
             ++imu_wraps_;
@@ -86,6 +90,7 @@ void LiveInput::imu(const ImuSample& sample, int64_t received) {
     imu_ = sample;
     imu_ns_ = received;
     imu_valid_ = true;
+    return true;
 }
 
 void LiveInput::remote(const Dr16Sample& sample, int64_t received) {
@@ -95,17 +100,14 @@ void LiveInput::remote(const Dr16Sample& sample, int64_t received) {
     for (int channel : sample.channels)
         if (std::abs(channel) > 660)
             return;
-    // 只在操作员释放沿重建多圈连续性，之后必须收到新电机反馈才能再次投入。
+    // 停止沿重置连续角基线，保留轮组最后一帧真实反馈时间。
     if (sample.s1 == 2 && (!remote_valid_ || remote_.s1 != 2)) {
-        motors_.reset();
-        enable_since_.fill(-1);
+        reset_motor_session();
         motor_fault_latched_ = false;
     }
     remote_ = sample;
     remote_ns_ = received;
     remote_valid_ = true;
-    if (sample.s1 == 2)
-        released_since_start_ = true; // 必须是启动后实际收到的关闭包。
 }
 
 void LiveInput::invalidate_transport() {
@@ -119,7 +121,6 @@ void LiveInput::invalidate_imu() {
 
 void LiveInput::invalidate_remote() {
     remote_valid_ = false;
-    released_since_start_ = false;
 }
 
 FeedbackFrame LiveInput::snapshot(int64_t now) const {
@@ -159,20 +160,21 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     if (request_ns_ >= 0 && now > request_ns_)
         dt = float(now - request_ns_) * 1e-9f;
     request_ns_ = now;
-    if (!rc_verified || !released_since_start_ || remote_ns_ < 0)
+    if (!rc_verified || !online)
         return command;
     const auto& rc = remote_;
-    // LQR/行走 RL 沿用旧车遥控语义；排除 PACE2，对应拨杆位置保持待机。
-    if (rc.s1 == 3 && rc.s2 != 1) {
-        command.mode = Mode::Lqr;
-        command.operator_enabled = rc.s2 == 3;
+    // 左中右上恢复独立补偿，右中投入LQR，右下仅使能。
+    if (rc.s1 == 3) {
+        command.mode = rc.s2 == 1 ? Mode::Compensation : Mode::Lqr;
+        command.operator_enabled = rc.s2 != 2;
+        command.prearm_only = transport_valid_ && rc.s2 == 2;
     } else if (rc.s1 == 1) {
         command.mode = Mode::Rl;
         command.operator_enabled = true;
         command.spin = rc.s2 == 2;
         command.jump_policy_standby = rc.s2 == 1;
     }
-    command.jump = rc.channels[3] >= 330 && rc.channels[0] <= -330;
+    command.jump = command.mode != Mode::Compensation && rc.channels[3] >= 330 && rc.channels[0] <= -330;
     command.output_permitted = transport_valid_ && command.operator_enabled;
     const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
     command.velocity = vx * (vx >= 0 ? config_.rc.vel_max : config_.rc.vel_max_rev);
@@ -181,12 +183,10 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.velocity = 0;
         command.yaw_rate = 15;
     }
-    if (online) {
-        leg_length_ = std::clamp(leg_length_ + axis(rc.wheel, config_.rc.deadband_len) * config_.rc.len_rate *
-                                                   dt * 0.3f,
-                                 config_.min_leg_length,
-                                 config_.max_leg_length);
-    }
+    leg_length_ = std::clamp(leg_length_ + axis(rc.wheel, config_.rc.deadband_len) * config_.rc.len_rate *
+                                               dt * 0.3f,
+                             config_.min_leg_length,
+                             config_.max_leg_length);
     if (!command.operator_enabled)
         leg_length_ = config_.rc.len_init;
     command.leg_length = leg_length_;

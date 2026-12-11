@@ -5,6 +5,8 @@
 #include "io/can/device_identity.hpp"
 #include "hi229.hpp"
 #include "dr16.hpp"
+#include "runtime/motor_frame_kind.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -95,8 +97,8 @@ void mapping_and_cadence() {
     remote.s1 = 3;
     remote.s2 = 3;
     input.remote(remote, base);
-    check(!input.request(base, true, true).operator_enabled,
-          "startup engaged switch cannot authorize without observed DOWN");
+    check(input.request(base, true, true).operator_enabled && !input.request(base, false, true).operator_enabled,
+          "startup follows the verified current switch");
     remote.s1 = 2;
     input.remote(remote, base + 1000000);
     core.tick(input.snapshot(base + 1000000), input.request(base + 1000000, true, true));
@@ -136,32 +138,209 @@ void mapping_and_cadence() {
     check(!result.permit && result.disable_requested && result.fault_latched &&
               result.status == Status::RemoteTimeout,
           "real RC expiry must latch RemoteTimeout, not silently become operator-idle");
+    input.reset_motor_session();
+    input.invalidate_remote();
     fill(input, base + 204500000, 4);
     input.remote(remote, base + 204500000);
     result = core.tick(input.snapshot(base + 204500000), input.request(base + 204500000, true, true));
     check(!result.permit && result.fault_latched,
-          "restored RC packets in engaged position cannot automatically resume control");
+          "the first restored RC packet cannot immediately resume control");
     check(!input.request(base + 204000000, false, true).output_permitted, "unverified RC never authorizes");
-    // 新的明确关闭沿丢弃不可信的旧编码器连续性。
-    remote.s1 = 2;
-    input.remote(remote, base + 205000000);
-    core.tick(input.snapshot(base + 205000000), input.request(base + 205000000, true, true));
-    fill(input, base + 206000000, 4);
-    remote.s1 = 3;
-    input.remote(remote, base + 207000000);
-    result = core.tick(input.snapshot(base + 207000000), input.request(base + 207000000, true, true));
+    for (unsigned i = 1; i <= 200; ++i) {
+        const auto time = base + 204500000 + int64_t(i) * 1000000;
+        fill(input, time, i + 4);
+        input.remote(remote, time);
+        result = core.tick(input.snapshot(time), input.request(time, true, true));
+        if (i < 200)
+            check(!result.enable_requested && !result.permit, "recovering data cannot bypass stability time");
+    }
     check(result.enable_requested && !result.permit,
           "rearm after deadline requires new post-request DM status");
     input.begin_enable();
-    fill(input, base + 208000000, 5);
-    input.remote(remote, base + 208000000);
-    result = core.tick(input.snapshot(base + 208000000), input.request(base + 208000000, true, true));
+    fill(input, base + 406000000, 205);
+    input.remote(remote, base + 406000000);
+    result = core.tick(input.snapshot(base + 406000000), input.request(base + 406000000, true, true));
     for (unsigned i = 1; i <= 60 && !result.candidate.valid; ++i) {
-        const auto time = base + 208000000 + int64_t(i) * 1000000;
+        const auto time = base + 406000000 + int64_t(i) * 1000000;
         result = core.tick(input.snapshot(time), input.request(time, true, true));
     }
     check(result.permit && result.candidate.valid,
-          "operator release reseeds pure-math feedback without auto-recovery");
+          "held engaged switch resumes after stable data and new hip confirmations");
+}
+
+void standalone_enable_and_stop() {
+    constexpr int64_t ms = 1000000;
+    LiveInput input;
+    ChassisControl core;
+    MotorOutput output;
+    Sender sender;
+    Dr16Sample remote{};
+    remote.s1 = 3;
+    remote.s2 = 2;
+    fill(input, base);
+    input.remote(remote, base);
+    check(input.request(base, true, true).prearm_only, "left middle selects standalone enable on startup");
+
+    remote.s1 = 2;
+    input.remote(remote, base + ms);
+    core.tick(input.snapshot(base + ms), input.request(base + ms, true, true));
+    remote.s1 = 3;
+    input.remote(remote, base + 2 * ms);
+    check(!input.request(base + 2 * ms, false, true).prearm_only, "standalone enable requires verified RC");
+    auto command = input.request(base + 2 * ms, true, true);
+    check(command.prearm_only && !command.operator_enabled && !command.output_permitted,
+          "left middle/right down separates enable from torque");
+    auto result = core.tick(input.snapshot(base + 2 * ms), command);
+    check(result.enable_requested && !result.permit && !result.dispatch, "prearm only requests enable");
+    input.begin_enable(base + 2 * ms);
+    auto record = output.apply(result, sender);
+    check(record.enable_accepted == 4 && sender.frames.size() == 4, "prearm sends only four enable frames");
+    for (const auto& frame : sender.frames)
+        check(frame.bus == BusRole::Hips && frame.data[7] == 0xfc, "prearm must not transmit force");
+
+    fill(input, base + 3 * ms, 2);
+    result = core.tick(input.snapshot(base + 3 * ms), input.request(base + 3 * ms, true, true));
+    check(result.status == Status::ArmedNoTorque && !result.permit && !result.enable_requested &&
+              result.dispatch && !result.candidate.valid,
+          "confirmed standalone enable polls with zero torque");
+    for (unsigned step = 4; step <= 224; ++step) {
+        sender.frames.clear();
+        record = output.apply(result, sender);
+        check(sender.frames.size() == 5 && record.enable_attempts == 0 && record.disable_attempts == 0 &&
+                  std::all_of(sender.frames.begin(), sender.frames.end(), withdrawal_frame),
+              "standalone mode only sends zero torque frames");
+        const auto time = base + step * ms;
+        fill(input, time, step);
+        input.remote(remote, time);
+        result = core.tick(input.snapshot(time), input.request(time, true, true));
+        check(result.status == Status::ArmedNoTorque && !result.permit && !result.enable_requested,
+              "standalone mode stays armed beyond 200ms without retrying enable");
+    }
+
+    remote.s2 = 3;
+    input.remote(remote, base + 225 * ms);
+    result = core.tick(input.snapshot(base + 225 * ms), input.request(base + 225 * ms, true, true));
+    check(!result.enable_requested && !result.fault_latched && result.status != Status::WaitingEnable,
+          "fresh hip confirmation is reusable when engaging LQR");
+    for (int64_t time = base + 226 * ms; time <= base + 285 * ms && !result.candidate.valid; time += ms)
+        result = core.tick(input.snapshot(time), input.request(time, true, true));
+    check(result.permit && result.candidate.valid, "both switches middle engage LQR");
+
+    remote.s1 = 2;
+    const auto stop = base + 286 * ms;
+    const auto before = input.snapshot(stop);
+    input.remote(remote, stop);
+    const auto after = input.snapshot(stop);
+    check(after.motor_received_ns[4] == before.motor_received_ns[4] &&
+              after.motor_received_ns[5] == before.motor_received_ns[5] && !after.hips_enabled &&
+              !after.motors_valid,
+          "operator stop preserves wheel timestamps and clears hip enable feedback");
+    result = core.tick(after, input.request(stop, true, true));
+    check(result.status == Status::Idle && !result.permit && !result.fault_latched &&
+              result.disable_requested,
+          "normal stop withdraws without falsely latching DJI timeout");
+    record = output.apply(result, sender);
+    check(record.disable_accepted == 4 && !record.applied.valid, "stop sends zero and four disable requests");
+}
+
+void compensation_mode() {
+    constexpr int64_t ms = 1000000;
+    LiveInput input;
+    ChassisControl core;
+    MotorOutput output;
+    Sender sender;
+    Dr16Sample remote{};
+    remote.s1 = 3;
+    remote.s2 = 1;
+    remote.channels[3] = 400;
+    remote.channels[0] = -400;
+    fill(input, base);
+    input.remote(remote, base);
+    check(input.request(base, true, true).mode == Mode::Compensation, "startup can select compensation");
+    remote.s1 = 2;
+    input.remote(remote, base + ms);
+    core.tick(input.snapshot(base + ms), input.request(base + ms, true, true));
+    fill(input, base + 2 * ms, 2);
+    for (unsigned i = 0; i < 4; ++i)
+        input.motor(hip(i, base + 2 * ms, 0));
+    remote.s1 = 3;
+    input.remote(remote, base + 2 * ms);
+    const auto request = input.request(base + 2 * ms, true, true);
+    check(request.mode == Mode::Compensation && request.operator_enabled && request.output_permitted &&
+              !request.jump && !request.jump_policy_standby && !request.prearm_only,
+          "left middle/right up restores compensation only");
+    auto result = core.tick(input.snapshot(base + 2 * ms), request);
+    check(result.enable_requested && !result.permit, "compensation needs fresh enable confirmation");
+    input.begin_enable(base + 2 * ms);
+    check(output.apply(result, sender).enable_accepted == 4, "compensation enables hips");
+    fill(input, base + 3 * ms, 3);
+    result = core.tick(input.snapshot(base + 3 * ms), input.request(base + 3 * ms, true, true));
+    check(result.permit && result.candidate.valid && result.process.route == BoardRoute::Compensation &&
+              !result.policy_requested && !result.leg_length_reset,
+          "compensation reaches hip output without wheel test or policy");
+    const auto& p = result.process;
+    check(p.compensation_requested == 5 && p.spring_model_valid && p.gravity_model_valid,
+          "configured spring and world gravity compensation preserved");
+    bool nonzero = false;
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto expected = std::clamp(p.spring_delta[i] + p.gravity_delta[i],
+                                         -ChassisCalibration::hip_torque_max,
+                                         ChassisCalibration::hip_torque_max);
+        check(std::abs(result.candidate.hips[i] - expected) < 1e-5f, "compensation model sum");
+        nonzero |= std::abs(expected) > 1e-3f;
+    }
+    check(nonzero && result.candidate.wheels == std::array<float, 2>{}, "compensation commands hips only");
+    const auto applied = output.apply(result, sender);
+    check(applied.submission_count == 5 && applied.accepted[4] && withdrawal_frame(applied.frames[4]),
+          "actual wheel group stays zero in compensation");
+    auto rearward = input.snapshot(base + 4 * ms);
+    rearward.hip_position = {0.45643273f, 1.98546875f, 0.49066034f, 1.9749223f};
+    result = core.tick(rearward, input.request(base + 4 * ms, true, true));
+    check(result.permit && result.candidate.valid && result.process.route == BoardRoute::Compensation,
+          "upright rearward pose remains eligible despite low vertical projection");
+    remote.s1 = 2;
+    input.remote(remote, base + 5 * ms);
+    result = core.tick(input.snapshot(base + 5 * ms), input.request(base + 5 * ms, true, true));
+    check(!result.permit && result.disable_requested && !result.fault_latched &&
+              output.apply(result, sender).disable_accepted == 4,
+          "DOWN withdraws compensation");
+    ChassisControl inverted_core;
+    auto inverted = rearward;
+    inverted.motor_received_ns.fill(inverted.now_ns);
+    inverted.imu.quaternion = {0, 0, -1, 0};
+    result = inverted_core.tick(inverted, request);
+    check(!result.permit && !result.candidate.valid && result.fault_latched && result.disable_requested &&
+              result.process.route == BoardRoute::Inverted,
+          "inverted posture withdraws compensation");
+    rearward.now_ns += ms;
+    result = inverted_core.tick(rearward, request);
+    check(!result.permit && result.fault_latched, "upright alone does not rearm after posture fault");
+}
+
+void restored_normal_rl_commands() {
+    LiveInput input;
+    Dr16Sample rc{};
+    rc.s1 = 2;
+    rc.s2 = 3;
+    input.remote(rc, base);
+    input.request(base, true, true);
+    input.reset_leg_length(0.30f);
+    rc.s1 = 1;
+    rc.channels[1] = 400;
+    rc.channels[2] = -400;
+    input.remote(rc, base + 10000000);
+    const auto walk = input.request(base + 10000000, true, true);
+    check(walk.mode == Mode::Rl && walk.velocity > 0 && walk.yaw_rate > 0 &&
+              std::abs(walk.leg_length - 0.30f) < 1e-6f && !walk.jump_policy_standby,
+          "normal walk travel commands and manually selected height restored");
+    rc.s2 = 1;
+    rc.channels[3] = 400;
+    rc.channels[0] = -400;
+    input.remote(rc, base + 20000000);
+    const auto jump = input.request(base + 20000000, true, true);
+    check(jump.mode == Mode::Rl && jump.jump_policy_standby && jump.jump &&
+              std::abs(jump.leg_length - 0.30f) < 1e-6f,
+          "original dual-switch jump standby and stick trigger restored");
 }
 
 uint16_t crc16(const uint8_t* p, std::size_t size, uint16_t crc = 0) {
@@ -362,6 +541,9 @@ void imu_counter_continuity() {
     check(input.snapshot(base + 4000000).imu_sensor_counter_fault &&
               !input.snapshot(base + 4000000).imu_valid,
           "counter fault cleared by new frame/release/invalidate");
+    input.imu_reopened();
+    check(!input.snapshot(base + 5000000).imu_valid && input.imu(imu(1), base + 6000000),
+          "a flushed re-opened port can establish a new counter baseline");
     LiveInput wrapped;
     wrapped.imu(imu(0xfffffffeu), base);
     wrapped.imu(imu(1), base + 1000000);
@@ -382,6 +564,9 @@ int main() {
         identity();
         serial_protocol_path();
         mapping_and_cadence();
+        standalone_enable_and_stop();
+        compensation_mode();
+        restored_normal_rl_commands();
         late_send_and_enable_barriers();
         final_output_deadlines();
         coalesced_motor_fault();

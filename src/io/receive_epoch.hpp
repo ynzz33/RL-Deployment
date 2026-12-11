@@ -27,6 +27,9 @@ struct LiveDeviceDiagnostics {
                      remote_state = ReceiveLinkState::WaitingValid;
     uint64_t imu_generation = 0, remote_generation = 0, imu_reopen_attempts = 0, remote_reopen_attempts = 0;
     uint64_t imu_serial_errors = 0, remote_serial_errors = 0;
+    uint64_t can_errors = 0, can_drops = 0, can_invalid = 0;
+    uint64_t transport_fault_epoch = 0;
+    DeviceFaultSource last_fault = DeviceFaultSource::None;
 };
 
 // 仅管理接收会话，不清除执行器或控制故障锁存。
@@ -58,13 +61,13 @@ public:
         return true;
     }
 
-    // 标记断开并安排下一次重连，now 为单调纳秒。
-    void disconnected(int64_t now) noexcept {
+    // 标记断开并安排下一次重连。时间及等待间隔单位均为纳秒。
+    void disconnected(int64_t now, int64_t delay_ns = reopen_interval_ns) noexcept {
         if (state_ != ReceiveLinkState::Disconnected)
             ++generation_;
         state_ = ReceiveLinkState::Disconnected;
         last_valid_ = -1;
-        retry_at_ = now + reopen_interval_ns;
+        retry_at_ = now + delay_ns;
     }
 
     // 判断当前单调时刻是否到达重连时间。
