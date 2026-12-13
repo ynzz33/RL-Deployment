@@ -20,9 +20,18 @@ struct CanLink {
     }
 };
 
-// 从 rtnetlink 核对实际位时序、模式和接口编号。只在明确允许时配置 DOWN 的端口。
-CanLink inspect_can_link(const CanPort& port);
-void prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure);
+// 同一条 RTM_GETLINK 回复中的接口累计值，与套接字溢出计数分开。
+struct CanRxSnapshot {
+    int64_t sampled_ns = 0;
+    uint64_t packets = 0, dropped = 0, errors = 0;
+    unsigned bits = 0; // 0 表示不可用，不将读取失败解释成零丢弃。
+    bool already_up = false;
+};
+CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx = nullptr);
+// 按物理 dev_id 返回上线核验时的快照。只在明确允许时配置 DOWN 的端口。
+std::array<CanRxSnapshot, 2> prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure);
+// 在启动恢复已取得设备独占权时关闭已核对的两路接口。
+void quiesce_can_links(const CanPair& pair);
 
 // 通知与周期性身份复核互补，区分同一接口的状态变化和接口消失。
 enum class LinkEvent { None, Changed, Interrupted, Removed };

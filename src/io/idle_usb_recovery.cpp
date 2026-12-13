@@ -10,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <linux/usbdevice_fs.h>
 #include <linux/usb/ch9.h>
@@ -118,6 +119,23 @@ void require_unoccupied(const Topology& devices) {
 }
 }
 
+bool serial_usb_timed_out(const std::string& serial, const std::string& can_address, bool imu) noexcept {
+    try {
+        const auto roles = discover_usb_roles(serial);
+        if (!roles.dedicated_hub || roles.can.address != can_address)
+            return false;
+        const auto& selected = imu ? roles.imu : roles.remote;
+        if (standard_status(usb_path(selected.sys)) != ETIMEDOUT)
+            return false;
+        const auto after = discover_usb_roles(serial);
+        const auto& current = imu ? after.imu : after.remote;
+        return after.dedicated_hub && after.can.address == can_address && current.sys == selected.sys &&
+               current.address == selected.address && current.tty == selected.tty;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& stop, std::ostream& log) {
     if (geteuid() != 0)
         throw std::runtime_error("Idle USB recovery requires complete USB device ownership checks");
@@ -143,22 +161,51 @@ bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& s
     }
     if (stop.load())
         throw std::runtime_error("Stop requested before recovery");
-    const auto rc = standard_status(old.usb[1]), imu = standard_status(old.usb[3]);
+    // 启动进程独立复核两路。并行请求仍分别保留原有的 400 ms 超时。
+    auto rc_status = std::async(std::launch::async, standard_status, old.usb[1]);
+    const auto imu = standard_status(old.usb[3]);
+    const auto rc = rc_status.get();
     log << "idle_usb_precheck rc_errno=" << rc << " imu_errno=" << imu << std::endl;
     if (rc == 0 && imu == 0)
         return false;
-    if (rc != ETIMEDOUT || imu != ETIMEDOUT)
+    if (rc != ETIMEDOUT || imu != ETIMEDOUT) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        if (!config.idle_usb_reset_marker.empty() && (rc == ETIMEDOUT || imu == ETIMEDOUT))
+            throw SocketCanStartupRetry("USB serial status incomplete: retry without hub reset");
+#endif
         throw std::runtime_error("Both USB serial devices must time out before a grouped recovery is allowed");
+    }
     const auto verified = topology(config);
     if (!old.dedicated || !verified.dedicated || verified.usb != old.usb || verified.tty != old.tty || stop.load())
         throw std::runtime_error("USB identity changed or stop requested before recovery");
     require_unoccupied(old);
 #ifdef DIRECT_NATIVE_SOCKETCAN
-    // fuser 无法证明网络接口空闲。仅在转换器仍属同一组且双通道均 DOWN 时允许启动期复位。
     const auto pair = discover_can_pair(config.can_serial);
-    if (usb_path(pair.adapter.sys) != verified.usb[2] || inspect_can_link(pair.ports[0]).up ||
-        inspect_can_link(pair.ports[1]).up)
-        throw std::runtime_error("Refuse hub reset: SocketCAN ports active or identity changed");
+    if (usb_path(pair.adapter.sys) != verified.usb[2])
+        throw std::runtime_error("Refuse hub reset: SocketCAN identity changed");
+    if (!config.idle_usb_reset_marker.empty()) {
+        // 自动重启保留该标记；一次启动故障只允许一次组复位。
+        const int marker = ::open(config.idle_usb_reset_marker.c_str(),
+                                  O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (marker < 0) {
+            const int error = errno;
+            if (error == EEXIST)
+                throw std::runtime_error("Idle USB hub reset already attempted for this startup failure");
+            throw std::system_error(error, std::generic_category(), "Record idle USB recovery attempt");
+        }
+        ::close(marker);
+        // 已取得转换器锁并确认没有控制器或串口占用。清理由上次退出遗留的 UP 接口。
+        if (config.configure_can)
+            quiesce_can_links(pair);
+    }
+    if (inspect_can_link(pair.ports[0]).up || inspect_can_link(pair.ports[1]).up)
+        throw std::runtime_error("Refuse hub reset: SocketCAN ports are active");
+    log << "idle_usb_recovery CAN down verified: " << pair.ports[0].name << " " << pair.ports[1].name << std::endl;
+    const auto current = topology(config);
+    if (!current.dedicated || current.usb != verified.usb || current.tty != verified.tty ||
+        !pair.matches(discover_can_pair(config.can_serial)))
+        throw std::runtime_error("USB identity changed while quiescing CAN links");
+    require_unoccupied(current);
 #endif
     if (stop.load())
         throw std::runtime_error("Stop requested before reset");

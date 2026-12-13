@@ -21,6 +21,9 @@ struct DmCanFrame {
 struct DmCanStats {
     uint64_t callbacks = 0, errors = 0, queue_drops = 0, invalid = 0, usb_fragmented_blocks = 0,
              usb_pending_bytes = 0;
+    uint64_t clock_steps = 0, clock_discards = 0; // SocketCAN 校时诊断，不计入 invalid。
+    uint64_t invalid_format = 0, timestamp_missing = 0, timestamp_invalid = 0;
+    int last_invalid_role = -1; // SocketCAN 逻辑通道，0 髋、1 轮，-1 尚无拒收。
 };
 
 struct DmCanDeviceInfo {

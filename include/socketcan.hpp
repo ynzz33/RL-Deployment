@@ -41,6 +41,8 @@ public:
     // frame 接收一帧，timeout_ms 为等待毫秒数；0 立即检查，负数不设超时。
     // 返回 1 表示收到帧，0 表示本次无帧，-1 表示错误并填写 error。
     int receive(CanFrame& frame, int timeout_ms, std::string& error);
+    // 仅 poll 超时或 recvmsg 返回 EAGAIN 能证明读到队尾。信号中断不算。
+    bool observed_empty() const noexcept { return observed_empty_; }
     // 发送一次，不阻塞、不自动重试；成功仅表示内核已接收，并非电机已执行。
     bool send(const CanFrame& frame, std::string& error);
 
@@ -51,6 +53,7 @@ public:
 private:
     int fd_ = -1;
     bool fd_enabled_ = false;
+    bool observed_empty_ = false;
     SocketCanStats stats_{};
 };
 }

@@ -4,6 +4,9 @@
 #include "socketcan_link.hpp"
 #include <array>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace direct::control {
@@ -32,27 +35,36 @@ private:
 // 将内核入队时间映射到控制时钟。时钟跳变时作废旧时间域内的积压帧。
 class CanReceiveClock {
 public:
+    static constexpr int64_t invalid = -1, discarded = -2;
     void reset(int64_t steady, int64_t wall) noexcept {
         floor_ = steady;
         offset_ = wall - steady;
+        draining_.fill(false);
     }
-    int64_t convert(const CanFrame& frame, int64_t steady, int64_t wall) noexcept;
+    void observed_empty(unsigned role) noexcept { draining_[role] = false; }
+    uint64_t steps() const noexcept { return steps_; }
+    int64_t convert(const CanFrame& frame, int64_t steady, int64_t wall, unsigned role) noexcept;
 private:
     int64_t floor_ = 0, offset_ = 0;
+    int64_t old_floor_ = 0, old_offset_ = 0;
+    std::array<bool, 2> draining_{};
+    uint64_t steps_ = 0;
 };
 
 // 只适配传输。输出沿用原有逻辑通道 0（髋）与 1（轮），不解码电机协议。
 class SocketCanBus {
 public:
+    ~SocketCanBus();
     void open(const std::string& serial, const std::string& address, int hip_id, bool configure);
+    void report_ready_rx() const noexcept;
     void close();
     bool same_session(const std::string& serial) const;
-    // 仅接收线程调用，控制线程只访问发送套接字及原子健康标志。
-    void check_links() noexcept;
+    // 接收线程只消费非阻塞通知；返回总线会话是否已经消失。
     bool interface_removed() noexcept;
     const std::vector<DmCanFrame>& take_frames();
-    DmCanStats stats() const noexcept { return counters_; }
-    bool healthy() const noexcept { return healthy_.load(); }
+    DmCanStats stats() const noexcept;
+    bool healthy() const noexcept;
+    bool removed() const noexcept { return verification_.load().state == LinkState::Removed; }
     // 仅控制线程读取 TX 回显。成功是驱动完成，不能代替设备使能反馈。
     bool poll_tx(int64_t now, int64_t hip_timeout, int64_t wheel_timeout) noexcept;
     unsigned pending(unsigned role) const noexcept { return windows_[role].size(); }
@@ -62,6 +74,19 @@ public:
                     bool fd, bool brs, uint8_t channel) noexcept;
 
 private:
+    enum class LinkState : uint32_t { Invalid, Valid, Pending, Removed };
+    struct LinkVerification {
+        uint32_t generation = 0;
+        LinkState state = LinkState::Invalid;
+    };
+    static_assert(std::atomic<LinkVerification>::is_always_lock_free,
+                  "SocketCAN health publication must not block the receiver");
+
+    bool links_match() const noexcept;
+    std::array<CanRxSnapshot, 2> sample_rx() const noexcept;
+    void report_rx(const char* stage, const std::array<CanRxSnapshot, 2>& samples) const noexcept;
+    void monitor_links(const std::string& serial);
+    void stop_monitor();
     CanPair pair_;
     CanLinkEvents events_;
     unsigned hip_ = 0;
@@ -69,10 +94,15 @@ private:
     std::array<CanTxWindow, 2> windows_;
     bool drain_confirmations(unsigned role) noexcept;
     std::array<uint32_t, 2> drops_{};
-    std::atomic<bool> healthy_{false};
+    std::atomic<LinkVerification> verification_{};
+    std::atomic<uint64_t> monitor_errors_{0};
     std::vector<DmCanFrame> frames_;
     DmCanStats counters_{};
     CanReceiveClock clock_;
     bool receive_one(unsigned role);
+    std::mutex monitor_mutex_;
+    std::condition_variable monitor_wait_;
+    bool monitor_stopping_ = false;
+    std::thread monitor_;
 };
 }

@@ -5,6 +5,10 @@
 #include "serial.hpp"
 #ifdef DIRECT_NATIVE_SOCKETCAN
 #include "io/can/socketcan_bus.hpp"
+#include "runtime/feedback_deadlines.hpp"
+#ifdef DIRECT_TEST_CAN_CLOCK
+namespace direct::control { extern std::atomic<int64_t> test_wall_shift_ns; }
+#endif
 #include <deque>
 #else
 #include <dmcan.h>
@@ -46,6 +50,8 @@ struct Sent {
 std::array<std::deque<CanFrame>, 2> incoming;
 std::atomic<bool> bus_off{false};
 std::atomic<bool> replace_link{false};
+std::atomic<bool> block_link_probe{false};
+std::atomic<bool> link_probe_waiting{false};
 #else
 dmcan_context context;
 dmcan_device_handle device;
@@ -60,6 +66,7 @@ std::atomic<unsigned> address{1};
 unsigned destroys = 0;
 bool detach_during_start = false;
 std::atomic<bool> serial_failure{false};
+std::atomic<bool> block_imu_open{false}, imu_open_waiting{false};
 std::atomic<bool> imu_only_failure{false};
 std::function<void()> after_next_send;
 bool fail_next = false, stop_next = false;
@@ -172,6 +179,9 @@ void motor(unsigned logical, unsigned state = 1, bool wrong_format = false, bool
         std::this_thread::yield();
     frame.kernel_realtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
+#ifdef DIRECT_TEST_CAN_CLOCK
+    frame.kernel_realtime_ns += test_wall_shift_ns.load();
+#endif
     std::lock_guard<std::mutex> lock(mutex);
     incoming[logical < 4 ? 0 : 1].push_back(frame);
 #else
@@ -230,13 +240,17 @@ struct Fixture {
     LiveDeviceConfig config;
     std::unique_ptr<LiveDevices> devices;
 
-    explicit Fixture(bool recovering = false, bool paced = false) {
+    explicit Fixture(bool recovering = false, bool paced = false,
+                     decltype(LiveDeviceConfig::serial_timeout_probe) probe = nullptr) {
+        config.serial_timeout_probe = probe;
         config.paced_trial = paced;
 #ifdef DIRECT_NATIVE_SOCKETCAN
         config.hip_dev_id = 1; // 验证反向枚举与显式物理映射。
         incoming = {};
         bus_off = false;
         replace_link = false;
+        block_link_probe = false;
+        link_probe_waiting = false;
 #else
         callback = nullptr;
         error_callback = nullptr;
@@ -302,6 +316,13 @@ void Serial::close() {
 
 bool Serial::open(const std::string& path, unsigned baud, bool parity, std::string&) {
     fd_ = path == mock::paths[0] ? 0 : 1;
+    if (fd_ == 0 && mock::block_imu_open.load()) {
+        mock::imu_open_waiting = true;
+        const auto limit = mock::now() + 2000000000LL;
+        while (mock::block_imu_open.load() && mock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        mock::imu_open_waiting = false;
+    }
     mock::check(baud == (fd_ == 0 ? 921600u : 100000u) && parity == (fd_ == 1), "serial contracts changed");
     std::lock_guard<std::mutex> l(mock::mutex);
     mock::serial[unsigned(fd_)].clear();
@@ -765,6 +786,11 @@ void fault_and_stop() {
         });
         all(true);
         check(f.devices->failed() && !f.devices->send(enable()), "wrong CAN format recovered automatically");
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        const auto diag = f.devices->diagnostics();
+        check(diag.can_invalid_format == 1 && !diag.can_timestamp_missing && !diag.can_timestamp_invalid &&
+              diag.can_last_invalid_role == 0, "hip format error classified as a time fault");
+#endif
     }
     for (unsigned changed : {2u, 0u}) {
         Fixture f;
@@ -888,7 +914,9 @@ void receive_only_reconnect() {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     serial_failure = true;
     wait(*f.devices, [&](const ControlInput&) {
-        return f.devices->diagnostics().imu_state == ReceiveLinkState::Disconnected;
+        const auto diag = f.devices->diagnostics();
+        return diag.imu_state == ReceiveLinkState::Disconnected &&
+               diag.remote_state == ReceiveLinkState::Disconnected;
     });
     serial_failure = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -998,6 +1026,43 @@ void imu_silence_reconnect() {
     tick = core.tick(input.feedback, input.request);
     check(tick.fault_latched && !tick.enable_requested && !tick.permit,
           "the first resumed packet cannot immediately enable with the same remote position");
+}
+
+// 传感器复位，USB 串口仍有连续的合法报文。只允许重开后重新建立计数基线。
+void imu_counter_restart_connected() {
+    using namespace mock;
+    Fixture f;
+    mock::tick = 100000;
+    const auto initial = f.fresh().feedback;
+    f.devices->monitor_runtime_serial();
+    mock::tick = 0;
+    imu();
+    auto input = wait(*f.devices, [](const ControlInput& i) { return i.feedback.imu_sensor_counter_fault; });
+    check(input.feedback.imu_counter_backwards == 1 && !input.feedback.imu_valid &&
+          input.feedback.imu_received_ns == initial.imu_received_ns, "counter reset refreshed IMU age");
+    check(!f.devices->send(enable()) && f.devices->failure_status() == Status::ImuTimeout,
+          "backward counter allowed enable");
+    const auto deadline = now() + 4500000000LL;
+    while (now() < deadline) {
+        all(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        check(f.devices->read(now(), input), "IMU reset requested group restart");
+        const auto d = f.devices->diagnostics();
+        if (!d.imu_reopen_attempts)
+            check(input.feedback.imu_sensor_counter_fault && !input.feedback.imu_valid &&
+                  initial.imu_received_ns == input.feedback.imu_received_ns,
+                  "new packet cleared IMU reset before port was reopened");
+        if (input.feedback.imu_valid) {
+            check(!input.feedback.imu_sensor_counter_fault && input.feedback.imu_counter_backwards == 1 &&
+                  input.feedback.imu.sensor_ms < initial.imu.sensor_ms && d.imu_reopen_attempts == 1 &&
+                  !d.imu_serial_errors && !d.remote_reopen_attempts && !f.devices->serial_restart_requested(),
+                  "IMU reset did not recover with one isolated reopen");
+            std::cout << "IMU counter reset to fresh sample (ms): "
+                      << (input.feedback.imu_received_ns - initial.imu_received_ns) / 1000000 << '\n';
+            return;
+        }
+    }
+    throw std::runtime_error("continuous serial input blocked IMU counter reset recovery");
 }
 
 void imu_disconnect_held_switch() {
@@ -1140,7 +1205,10 @@ void communication_recovery_without_switch_change() {
 #endif
         }
         input = wait(*f.devices, [&](const ControlInput& i) {
-            return i.feedback.transport_fault && (!serial || f.devices->diagnostics().remote_serial_errors);
+            const auto diag = f.devices->diagnostics();
+            return i.feedback.transport_fault && (!serial ||
+                   (diag.remote_state == ReceiveLinkState::Disconnected &&
+                    diag.imu_state == ReceiveLinkState::Disconnected));
         });
         serial_failure = false;
         result = core.tick(input.feedback, input.request);
@@ -1151,7 +1219,9 @@ void communication_recovery_without_switch_change() {
         const auto expected_epoch = f.devices->diagnostics().transport_fault_epoch;
         if (serial) {
             const auto deadline = now() + 1800000000;
-            while (now() < deadline && f.devices->diagnostics().remote_state == ReceiveLinkState::Disconnected)
+            while (now() < deadline &&
+                   (f.devices->diagnostics().remote_state == ReceiveLinkState::Disconnected ||
+                    f.devices->diagnostics().imu_state == ReceiveLinkState::Disconnected))
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         const auto stable_start = now();
@@ -1182,8 +1252,27 @@ void communication_recovery_without_switch_change() {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        if (argc == 2 && std::string(argv[1]) == "--imu-counter-reset") {
+            imu_counter_restart_connected();
+            return 0;
+        }
+#ifdef DIRECT_TEST_CAN_CLOCK
+        if (argc == 2 && std::string(argv[1]) == "--clock-transition") {
+            clock_transition_cases();
+            return 0;
+        }
+#endif
+        if (argc == 2 && std::string(argv[1]) == "--measure-paired-recovery") {
+            measure_paired_recovery();
+            return 0;
+        }
+#else
+        (void)argc;
+        (void)argv;
+#endif
         routing_and_enable();
         repeated_enable_reseeds_feedback();
         deadlines();

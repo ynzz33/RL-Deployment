@@ -2,14 +2,37 @@
 #include "robot/config/chassis_config.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <stdexcept>
 
 namespace direct::control {
+#ifdef DIRECT_TEST_CAN_CLOCK
+std::atomic<int64_t> test_wall_shift_ns{0};
+#endif
 namespace {
 template <typename Clock> int64_t clock_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
+#ifdef DIRECT_TEST_CAN_CLOCK
+template <> int64_t clock_ns<std::chrono::system_clock>() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::system_clock::now().time_since_epoch()).count() + test_wall_shift_ns.load();
+}
+#endif
 constexpr unsigned burst_per_port = 32;
+constexpr auto period_ns = int64_t(ChassisConfig::dt * 1000000000.0f);
+
+struct ClockPair { int64_t steady, wall; };
+
+ClockPair sample_clocks() noexcept {
+    // 读两个时钟之间若被抢占一拍，重采一次。取 wall 之前的 steady，保守估计帧龄。
+    using Steady = std::chrono::steady_clock;
+    using Wall = std::chrono::system_clock;
+    const ClockPair pair{clock_ns<Steady>(), clock_ns<Wall>()};
+    if (clock_ns<Steady>() - pair.steady >= period_ns)
+        return {clock_ns<Steady>(), clock_ns<Wall>()};
+    return pair;
+}
 }
 
 void CanTxWindow::submitted(uint32_t id, const std::array<uint8_t, 8>& data, int64_t now) noexcept {
@@ -33,22 +56,71 @@ bool CanTxWindow::confirm(const CanFrame& frame) noexcept {
     return false;
 }
 
-int64_t CanReceiveClock::convert(const CanFrame& frame, int64_t steady, int64_t wall) noexcept {
+int64_t CanReceiveClock::convert(const CanFrame& frame, int64_t steady, int64_t wall, unsigned role) noexcept {
+    const auto stamp = frame.kernel_realtime_ns;
+    if (!frame.kernel_timestamp_valid || stamp <= 0 || frame.host_monotonic_ns < floor_ ||
+        frame.host_monotonic_ns > steady)
+        return invalid;
     const auto offset = wall - steady;
     const auto previous = offset_;
     offset_ = offset;
-    // 两个时钟的偏移若跨越一拍，无法判定该批数据位于校时前还是校时后。
-    constexpr auto period = int64_t(ChassisConfig::dt * 1000000000.0f);
-    if (offset - previous >= period || previous - offset >= period) {
+    // 回拨时旧帧可能刚好落进新时间范围。两路分别读到空队列才解除隔离。
+    if (offset - previous >= period_ns || previous - offset >= period_ns) {
+        ++steps_;
+        old_floor_ = floor_;
+        old_offset_ = previous;
         floor_ = steady;
-        return -1;
+        draining_.fill(true);
+    }
+    if (draining_[role]) {
+        const bool before = stamp >= old_floor_ + old_offset_ && stamp <= floor_ + old_offset_;
+        const bool after = stamp >= old_floor_ + offset && stamp <= wall;
+        return before || after ? discarded : invalid;
     }
     const auto upper = std::max(previous, offset);
-    if (!frame.kernel_timestamp_valid || frame.kernel_realtime_ns <= 0 ||
-        frame.kernel_realtime_ns > wall || frame.kernel_realtime_ns < upper + floor_ ||
-        frame.host_monotonic_ns < floor_)
-        return -1;
-    return std::min(frame.host_monotonic_ns, frame.kernel_realtime_ns - upper);
+    if (stamp > wall || stamp < upper + floor_)
+        return invalid;
+    return std::min(frame.host_monotonic_ns, stamp - upper);
+}
+
+SocketCanBus::~SocketCanBus() {
+    stop_monitor();
+}
+
+std::array<CanRxSnapshot, 2> SocketCanBus::sample_rx() const noexcept {
+    std::array<CanRxSnapshot, 2> samples{};
+    for (unsigned id : {hip_ ^ 1u, hip_}) { // 先取持续上报的轮组。
+        try {
+            inspect_can_link(pair_.ports[id], &samples[id]);
+        } catch (...) {
+            samples[id].bits = 0; // 诊断失败不改变原链路核验或恢复行为。
+        }
+    }
+    return samples;
+}
+
+void SocketCanBus::report_rx(const char* stage, const std::array<CanRxSnapshot, 2>& samples) const noexcept {
+    for (unsigned id = 0; id < samples.size(); ++id) {
+        const auto& port = pair_.ports[id];
+        const auto& s = samples[id];
+        if (!s.bits) {
+            std::fprintf(stderr, "D16 net_rx stage=%s role=%s iface=%s ifindex=%u dev_id=%u mono_ns=%lld "
+                         "bits=0 unavailable=1\n", s.already_up ? "already_up" : stage,
+                         id == hip_ ? "hip" : "wheel", port.name.c_str(), port.index, id,
+                         static_cast<long long>(s.sampled_ns));
+            continue;
+        }
+        std::fprintf(stderr, "D16 net_rx stage=%s role=%s iface=%s ifindex=%u dev_id=%u mono_ns=%lld "
+                     "bits=%u rx_packets=%llu rx_dropped=%llu rx_errors=%llu\n",
+                     s.already_up ? "already_up" : stage, id == hip_ ? "hip" : "wheel",
+                     port.name.c_str(), port.index, id, static_cast<long long>(s.sampled_ns), s.bits,
+                     static_cast<unsigned long long>(s.packets), static_cast<unsigned long long>(s.dropped),
+                     static_cast<unsigned long long>(s.errors));
+    }
+}
+
+void SocketCanBus::report_ready_rx() const noexcept {
+    report_rx("pre_ready", sample_rx());
 }
 
 void SocketCanBus::open(const std::string& serial, const std::string& address, int hip_id, bool configure) {
@@ -58,17 +130,21 @@ void SocketCanBus::open(const std::string& serial, const std::string& address, i
     if (pair_.adapter.address != address)
         throw std::runtime_error("CAN USB address changed before bind");
     hip_ = unsigned(hip_id);
-    prepare_can_links(pair_, hip_, configure);
+    const auto link_up = prepare_can_links(pair_, hip_, configure);
     events_.open();
     frames_.reserve(2 * burst_per_port);
     std::string error;
     // 先记录会话起点，再绑定 RX；第二路初始化期间第一路就可能收到反馈。
-    const auto opened = clock_ns<std::chrono::steady_clock>();
-    clock_.reset(opened, clock_ns<std::chrono::system_clock>());
+    const auto opened = sample_clocks();
+    clock_.reset(opened.steady, opened.wall);
+    std::array<CanRxSnapshot, 2> bound{};
     for (unsigned role = 0; role < 2; ++role) {
         const auto& port = pair_.ports[hip_ ^ role];
-        if (!rx_[role].open(port.name, error, role == 0, false, port.index) ||
-            !tx_[role].open(port.name, error, role == 0, true, port.index))
+        if (!rx_[role].open(port.name, error, role == 0, false, port.index))
+            throw std::runtime_error(port.name + ": " + error);
+        if (role == 1)
+            bound = sample_rx(); // 两路 RX 均绑定后才追加查询，避免延长绑定前窗口。
+        if (!tx_[role].open(port.name, error, role == 0, true, port.index))
             throw std::runtime_error(port.name + ": " + error);
         constexpr uint32_t wheel_id = 0x200;
         const auto& ids = ChassisCalibration::hip_control_id;
@@ -78,15 +154,20 @@ void SocketCanBus::open(const std::string& serial, const std::string& address, i
         if (!options.kernel_timestamp_enabled || !options.drop_counter_enabled)
             throw std::runtime_error("SocketCAN RX timestamp or overflow diagnostics unavailable");
     }
+    report_rx("link_up", link_up);
+    report_rx("rx_bound", bound);
     if (!same_session(serial))
         throw std::runtime_error("SocketCAN identity changed while binding");
-    check_links();
-    if (!healthy())
+    if (!links_match())
         throw std::runtime_error("SocketCAN link changed while binding");
+    verification_.store({0, LinkState::Valid});
+    monitor_stopping_ = false;
+    monitor_ = std::thread(&SocketCanBus::monitor_links, this, serial);
 }
 
 void SocketCanBus::close() {
-    healthy_ = false;
+    stop_monitor();
+    verification_.store({});
     events_.close();
     for (auto& socket : rx_)
         socket.close();
@@ -100,29 +181,84 @@ bool SocketCanBus::same_session(const std::string& serial) const {
 
 bool SocketCanBus::interface_removed() noexcept {
     const auto event = events_.read(pair_);
-    if (event == LinkEvent::Removed) {
-        healthy_ = false;
-        return true;
+    auto current = verification_.load();
+    if (event == LinkEvent::None)
+        return current.state == LinkState::Removed;
+    const auto next_state = event == LinkEvent::Removed ? LinkState::Removed :
+                            event == LinkEvent::Interrupted ? LinkState::Invalid : LinkState::Pending;
+    while (current.state != LinkState::Removed) {
+        if (!verification_.compare_exchange_weak(current, {current.generation + 1, next_state}))
+            continue;
+        if (event == LinkEvent::Interrupted)
+            ++counters_.errors;
+        return next_state == LinkState::Removed;
     }
-    if (event == LinkEvent::Interrupted) {
-        healthy_ = false;
-        ++counters_.errors;
-    } else if (event == LinkEvent::Changed) {
-        check_links();
-    }
-    return false;
+    return true;
 }
 
-void SocketCanBus::check_links() noexcept {
-    bool ok = false;
+bool SocketCanBus::links_match() const noexcept {
     try {
-        ok = inspect_can_link(pair_.ports[hip_]).matches(true) &&
-             inspect_can_link(pair_.ports[hip_ ^ 1]).matches(false);
+        return inspect_can_link(pair_.ports[hip_]).matches(true) &&
+               inspect_can_link(pair_.ports[hip_ ^ 1]).matches(false);
     } catch (...) {
-        ok = false;
+        return false;
     }
-    if (healthy_.exchange(ok) && !ok)
-        ++counters_.errors;
+}
+
+bool SocketCanBus::healthy() const noexcept {
+    return verification_.load().state == LinkState::Valid;
+}
+
+DmCanStats SocketCanBus::stats() const noexcept {
+    auto snapshot = counters_;
+    snapshot.errors += monitor_errors_.load();
+    return snapshot;
+}
+
+void SocketCanBus::monitor_links(const std::string& serial) {
+    using Clock = std::chrono::steady_clock;
+    constexpr auto periodic_check = std::chrono::milliseconds(100);
+    constexpr auto event_check = std::chrono::milliseconds(10);
+    auto next_check = Clock::now() + periodic_check;
+    uint32_t checked_generation = 0;
+    std::unique_lock lock(monitor_mutex_);
+    while (!monitor_stopping_) {
+        auto current = verification_.load();
+        if (current.state == LinkState::Removed)
+            return;
+        const auto now = Clock::now();
+        if (current.generation == checked_generation && now < next_check) {
+            monitor_wait_.wait_until(lock, std::min(next_check, now + event_check),
+                                     [this] { return monitor_stopping_; });
+            continue;
+        }
+        lock.unlock();
+        auto state = LinkState::Removed;
+        try {
+            if (same_session(serial))
+                state = links_match() ? LinkState::Valid : LinkState::Invalid;
+        } catch (...) {
+            // 无法重新核对身份时，沿用原有 USB 会话失效路径。
+        }
+        checked_generation = current.generation;
+        const bool link_fault = state == LinkState::Invalid && current.state != LinkState::Invalid;
+        // 慢检查返回时，丢弃属于旧接口通知的结果。
+        if (verification_.compare_exchange_strong(current, {checked_generation, state}) && link_fault)
+            ++monitor_errors_;
+        next_check = Clock::now() + periodic_check;
+        lock.lock();
+    }
+}
+
+void SocketCanBus::stop_monitor() {
+    if (!monitor_.joinable())
+        return;
+    {
+        std::lock_guard lock(monitor_mutex_);
+        monitor_stopping_ = true;
+    }
+    monitor_wait_.notify_one();
+    monitor_.join();
 }
 
 bool SocketCanBus::receive_one(unsigned role) {
@@ -132,6 +268,8 @@ bool SocketCanBus::receive_one(unsigned role) {
     if (result <= 0) {
         if (result < 0)
             ++counters_.errors;
+        else if (rx_[role].observed_empty())
+            clock_.observed_empty(role);
         return false;
     }
     ++counters_.callbacks;
@@ -145,21 +283,29 @@ bool SocketCanBus::receive_one(unsigned role) {
     }
     if (frame.local_echo || frame.own_confirmation)
         return true;
-    if (frame.can_fd != (role == 0) || frame.brs != (role == 0) || frame.extended || frame.remote ||
-        frame.length != 8 || frame.error_state_indicator || !frame.kernel_timestamp_valid) {
+    const auto reject = [&](uint64_t& cause) {
+        ++cause;
         ++counters_.invalid;
+        counters_.last_invalid_role = static_cast<int>(role);
         return true;
-    }
+    };
+    if (frame.can_fd != (role == 0) || frame.brs != (role == 0) || frame.extended || frame.remote ||
+        frame.length != 8 || frame.error_state_indicator)
+        return reject(counters_.invalid_format);
+    if (!frame.kernel_timestamp_valid)
+        return reject(counters_.timestamp_missing);
 
     // SO_TIMESTAMPNS 属于实时时钟。按内核入队时刻换算，不能把读出旧帧时刻当作新反馈。
     // 紧邻读取两个时钟。recvmsg 返回之后的解析、调度开销不能计入时钟偏移。
-    const auto steady = clock_ns<std::chrono::steady_clock>();
-    const auto wall = clock_ns<std::chrono::system_clock>();
-    const auto timestamp = clock_.convert(frame, steady, wall);
-    if (timestamp < 0) {
-        ++counters_.invalid;
+    const auto clocks = sample_clocks();
+    const auto timestamp = clock_.convert(frame, clocks.steady, clocks.wall, role);
+    counters_.clock_steps = clock_.steps();
+    if (timestamp == CanReceiveClock::discarded) {
+        ++counters_.clock_discards;
         return true;
     }
+    if (timestamp < 0)
+        return reject(counters_.timestamp_invalid);
     DmCanFrame mapped{};
     mapped.channel = uint8_t(role);
     mapped.id = frame.id;

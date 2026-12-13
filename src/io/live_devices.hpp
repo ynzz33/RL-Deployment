@@ -2,6 +2,7 @@
 #include "runtime/control_loop.hpp"
 #include "runtime/live_input.hpp"
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <atomic>
 #include "io/receive_epoch.hpp"
@@ -9,12 +10,14 @@
 namespace direct::control {
 struct LiveDeviceConfig {
     std::string can_serial, imu_device, rc_device;
+    std::string idle_usb_reset_marker; // 由自启动服务运行目录提供，自动重启期间保留。
     bool rc_verified = false, normal_pose_confirmed = false;
     bool auto_usb = false;
     bool recovering_usb = false;
     bool paced_trial = false;
     int hip_dev_id = -1; // SocketCAN 必须显式提供实测的髋通道 dev_id，另一通道为轮。
     bool configure_can = false; // 仅允许启动时配置尚未 UP 的接口。
+    bool (*serial_timeout_probe)(const std::string&, const std::string&, bool) = nullptr;
 };
 
 // I/O 线程接收事件，控制线程独占 LiveInput 状态。
@@ -39,6 +42,14 @@ public:
     bool trial_tx_clear() const noexcept;
     // CAN 消失或换址后，本进程的 SDK 会话永久失效。
     bool usb_session_lost() const noexcept;
+    // 启动验收通过后，常驻服务才允许将双串口持续失效升级到进程重建。
+    void monitor_runtime_serial() noexcept;
+    bool serial_restart_requested() const noexcept;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    void report_ready_rx() const noexcept;
+    // 等待退出撤出帧的驱动回显和四髋新的失能反馈，超时禁止本次组复位。
+    bool verify_serial_withdrawal(const LoopStats& stats, const ChassisConfig& config);
+#endif
     // 完成撤出后停止接收并复核设备身份，供日志收尾使用。
     void stop_receiver();
     // 已隔离坏句柄时，主入口需在日志落盘后直接退出，避免 SDK 后台回调与静态析构并发。
@@ -52,8 +63,14 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 #ifdef DIRECT_NATIVE_SOCKETCAN
+class SocketCanStartupRetry : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // 启动只核验设备、反馈和撤出。实际档位由控制主循环读取。
 void verify_socketcan_startup(LiveDevices& devices, const ChassisConfig& config,
-                              const std::atomic<bool>& stop, bool recovering_usb);
+                              const std::atomic<bool>& stop, bool recovering_usb,
+                              bool wait_for_remote = false);
 #endif
 }

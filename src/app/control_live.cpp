@@ -9,12 +9,14 @@
 #include "diagnostics/record_audit.hpp"
 #ifdef DIRECT_NATIVE_SOCKETCAN
 #include "io/can/socketcan_identity.hpp"
+#include <unistd.h>
 #else
 #include <dmcan.h>
 #include <dlfcn.h>
 #endif
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <system_error>
 #include <algorithm>
 #include <limits>
 #include <thread>
@@ -81,7 +84,7 @@ struct LogFile {
             throw std::runtime_error("Cannot exclusively create control log");
         if (std::fprintf(
                 file,
-                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns,receiver_last_fault,transport_fault_epoch,can_errors,can_queue_drops,can_invalid\n",
+                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid\n",
                 record_audit_columns) < 0 ||
             std::fflush(file) != 0) {
             std::fclose(file);
@@ -225,9 +228,16 @@ struct LogFile {
                          unsigned(f.imu_recovery_pending),
                          static_cast<long long>(f.imu_recovery_ready_ns)) < 0)
             throw std::runtime_error("Log IMU recovery write failed");
-        if (std::fprintf(file, ",%u,%llu,%llu,%llu,%llu\n",
+        if (std::fprintf(file,
+                         ",%u,%llu,%llu,%llu,%llu,%d,%llu,%llu,%llu,%llu,%llu\n",
                          unsigned(receiver.last_fault),
                          static_cast<unsigned long long>(receiver.transport_fault_epoch),
+                         static_cast<unsigned long long>(receiver.can_invalid_format),
+                         static_cast<unsigned long long>(receiver.can_timestamp_missing),
+                         static_cast<unsigned long long>(receiver.can_timestamp_invalid),
+                         receiver.can_last_invalid_role,
+                         static_cast<unsigned long long>(receiver.can_clock_steps),
+                         static_cast<unsigned long long>(receiver.can_clock_discards),
                          static_cast<unsigned long long>(receiver.can_errors),
                          static_cast<unsigned long long>(receiver.can_drops),
                          static_cast<unsigned long long>(receiver.can_invalid)) < 0 ||
@@ -321,6 +331,9 @@ int check_communications(const LiveDeviceConfig& devices_config,
 }
 
 static int run_entry(int argc, char** argv) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    bool managed_startup_recovery = false;
+#endif
     try {
         if (argc == 2 && std::string(argv[1]) == "--help") {
             usage();
@@ -412,6 +425,15 @@ static int run_entry(int argc, char** argv) {
         if (args.count("--fifo-priority"))
             scheduling.fifo_priority = integer(args.at("--fifo-priority"), 1, 99);
         const int duration = args.count("--duration-ms") ? integer(args.at("--duration-ms"), 1, 86400000) : 0;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        const auto* runtime_directory = std::getenv("RUNTIME_DIRECTORY");
+        managed_startup_recovery = run && auto_usb && recover_usb && !duration &&
+                                   runtime_directory && *runtime_directory;
+        if (managed_startup_recovery) {
+            devices_config.idle_usb_reset_marker = std::string(runtime_directory) + "/startup-usb-reset";
+            devices_config.serial_timeout_probe = serial_usb_timed_out;
+        }
+#endif
         const auto engine = run ? required("--engine") : std::string{};
         const auto sha = run ? required("--engine-sha256") : std::string{};
         const auto log = run ? required("--log") : std::string{};
@@ -436,6 +458,10 @@ static int run_entry(int argc, char** argv) {
                     break;
                 } catch (const std::runtime_error&) {
                     if (std::chrono::steady_clock::now() >= deadline) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+                        if (managed_startup_recovery && !stop_requested.load())
+                            throw SocketCanStartupRetry("D16 startup: device roles still unavailable after 30 seconds");
+#endif
                         if (devices_config.recovering_usb && !duration && !stop_requested.load()) {
                             std::cerr << "USB recovery: device roles still unavailable after 30 seconds\n";
                             return 75;
@@ -448,8 +474,15 @@ static int run_entry(int argc, char** argv) {
             if (stop_requested.load())
                 return 0;
         }
-        if (recover_usb)
-            prepare_idle_usb(devices_config, stop_requested, std::cout);
+        if (recover_usb) {
+            const bool reset = prepare_idle_usb(devices_config, stop_requested, std::cout);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+            if (reset && run)
+                devices_config.recovering_usb = true;
+#else
+            (void)reset;
+#endif
+        }
         if (stop_requested.load())
             return 0;
 #ifdef DIRECT_NATIVE_SOCKETCAN
@@ -496,7 +529,12 @@ static int run_entry(int argc, char** argv) {
 #endif
         LiveDevices devices(devices_config, chassis_config, &stop_requested);
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        verify_socketcan_startup(devices, chassis_config, stop_requested, devices_config.recovering_usb);
+        verify_socketcan_startup(devices, chassis_config, stop_requested, devices_config.recovering_usb,
+                                 managed_startup_recovery);
+        if (managed_startup_recovery && ::unlink(devices_config.idle_usb_reset_marker.c_str()) < 0 && errno != ENOENT)
+            throw std::system_error(errno, std::generic_category(), "Clear startup USB recovery attempt");
+        if (managed_startup_recovery)
+            devices.monitor_runtime_serial();
 #endif
         RunSource source(devices, stop_requested, recorder);
         auto started = std::chrono::steady_clock::now();
@@ -516,6 +554,12 @@ static int run_entry(int argc, char** argv) {
             },
             scheduling);
         // 控制循环先撤出电机输出，再等待可能较慢的推理线程结束。
+        const bool serial_restart = devices.serial_restart_requested();
+        bool verified_off = false;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        if (serial_restart && !stop_requested.load())
+            verified_off = devices.verify_serial_withdrawal(stats, chassis_config);
+#endif
         devices.stop_receiver();
         inference.stop();
         recorder.stop();
@@ -528,15 +572,37 @@ static int run_entry(int argc, char** argv) {
         const bool lost = devices.usb_session_lost();
         const bool control_ok = !lost && !devices.failed() && !loop.output_fault_latched() && !recorder.write_errors();
         file.finish();
-        const bool complete = session.finish(
-            recorder.stats(), control_ok,
-            lost ? "can_usb_session_lost" : (control_ok ? "control_run_finished" : "control_or_recording_fault"));
+        const char* reason = control_ok ? "control_run_finished" : "control_or_recording_fault";
+        if (serial_restart)
+            reason = "dual_serial_recovery";
+        if (lost)
+            reason = "can_usb_session_lost";
+        const bool complete = session.finish(recorder.stats(), control_ok && !serial_restart, reason);
+        if (serial_restart && !lost) {
+            const auto diag = devices.diagnostics();
+            const bool retry = control_ok && verified_off && !stats.record_errors && !stop_requested.load();
+            std::cerr << "D16 dual_serial_recovery imu_reopens=" << diag.imu_reopen_attempts
+                      << " rc_reopens=" << diag.remote_reopen_attempts << " disabled_confirmed=" << verified_off
+                      << " restart=" << retry << '\n';
+            return retry ? 75 : 1;
+        }
         if (lost) {
             std::cerr << "can_usb_session_lost: transport retired; withdrawal delivery not confirmed\n";
             if (auto_usb && !duration && !stop_requested.load() && !recorder.write_errors() && !stats.record_errors)
                 return 75;
         }
         return control_ok && complete ? 0 : 1;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    } catch (const SocketCanStartupRetry& error) {
+        if (stop_requested.load())
+            return 0;
+        std::cerr << error.what() << '\n';
+        if (managed_startup_recovery) {
+            std::cerr << "D16 startup recovery: retry through systemd after releasing devices\n";
+            return 75;
+        }
+        return 1;
+#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

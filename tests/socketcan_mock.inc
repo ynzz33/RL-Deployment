@@ -16,18 +16,37 @@ CanPair discover_can_pair(const std::string& serial, const std::filesystem::path
     return pair;
 }
 
-CanLink inspect_can_link(const CanPort& port) {
+static unsigned rx_sample_calls = 0, rx_bound_mask = 0;
+static bool simulate_missing_stats = false;
+
+CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx) {
     const bool hip = port.name == "can4";
+    if (rx) {
+        mock::check(rx_bound_mask == 3, "extra diagnostic query before both RX sockets bound");
+        ++rx_sample_calls;
+        if (simulate_missing_stats && hip)
+            throw std::runtime_error("missing link statistics");
+        *rx = {mock::now(), hip ? 24u : 7000u, hip ? 0u : 10u, 0, 64, false};
+    }
+    if (hip && mock::block_link_probe.load()) {
+        mock::link_probe_waiting = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (mock::block_link_probe.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        mock::link_probe_waiting = false;
+    }
     return {true, hip, mock::bus_off && hip, hip ? 72u : 16u, 1000000, hip ? 4000000u : 0u, 750, hip ? 700u : 0u};
 }
 
-void prepare_can_links(const CanPair&, unsigned hip_id, bool configure) {
+std::array<CanRxSnapshot, 2> prepare_can_links(const CanPair&, unsigned hip_id, bool configure) {
     mock::check(hip_id == 1 && !configure, "wrong dev_id or implicit configuration");
     if (mock::detach_during_start) {
         mock::address = 0;
         throw std::runtime_error("adapter removed at open");
     }
     ++mock::opens;
+    rx_bound_mask = rx_sample_calls = 0;
+    return {{{mock::now(), 5, 2, 0, 64, false}, {mock::now(), 0, 0, 0, 64, false}}};
 }
 }
 
@@ -41,6 +60,8 @@ bool SocketCan::open(const std::string& name, std::string&, bool fd, bool tx, un
     const bool hip = name == "can4";
     mock::check((hip || name == "can9") && hip == fd && index == (hip ? 44u : 83u), "physical role mismatch");
     fd_ = (hip ? 0 : 1) + (tx ? 2 : 0);
+    if (!tx)
+        control::rx_bound_mask |= 1u << fd_;
     stats_.kernel_timestamp_enabled = stats_.drop_counter_enabled = true;
     if (tx)
         mock::enabled |= 1u << (fd_ - 2);
@@ -58,6 +79,7 @@ bool SocketCan::watch_transmit(const uint32_t* ids, std::size_t count, std::stri
 }
 
 int SocketCan::receive(CanFrame& frame, int timeout, std::string&) {
+    observed_empty_ = false;
     if (fd_ == 2 || fd_ == 3) {
         auto& queue = own[fd_ - 2];
         if (hold_echo || queue.empty())
@@ -73,8 +95,10 @@ int SocketCan::receive(CanFrame& frame, int timeout, std::string&) {
     }
     std::lock_guard<std::mutex> lock(mock::mutex);
     auto& source = mock::incoming[fd_];
-    if (source.empty())
+    if (source.empty()) {
+        observed_empty_ = true;
         return 0;
+    }
     frame = source.front();
     source.pop_front();
     frame.host_monotonic_ns = mock::now();
@@ -98,13 +122,370 @@ bool SocketCan::send(const CanFrame& frame, std::string&) {
 }
 }
 
+namespace {
+std::atomic<unsigned> probed_ports{0};
+std::atomic<unsigned> timed_out_ports{0};
+
+bool mock_serial_probe(const std::string&, const std::string&, bool imu) {
+    const unsigned mask = imu ? 1u : 2u;
+    probed_ports.fetch_or(mask);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    return (timed_out_ports.load() & mask) != 0;
+}
+
+int64_t paired_probe_case(unsigned failures, bool confirm_hips, bool stop_while_probing) {
+    using namespace mock;
+    probed_ports = 0;
+    timed_out_ports = failures;
+    Fixture f(false, false, mock_serial_probe);
+    f.fresh();
+    f.devices->monitor_runtime_serial();
+    const auto injection = now();
+    serial_failure = true;
+    wait(*f.devices, [&](const ControlInput& input) {
+        return input.feedback.transport_fault && !input.feedback.imu_valid && !input.feedback.remote_valid;
+    });
+    MotorOutput output;
+    TickResult stop{};
+    stop.disable_requested = true;
+    const auto safe = output.apply(stop, *f.devices);
+    check(safe.zero_accepted == 5 && safe.disable_accepted == 4, "initial withdrawal failed");
+    wait(*f.devices, [](const ControlInput&) { return probed_ports == 3; });
+    if (stop_while_probing)
+        f.stopping = true;
+    const auto begin = now();
+    unsigned updates = 0;
+    while (now() - begin < 570000000LL) {
+        motor(4);
+        motor(5);
+        ControlInput input;
+        if (!f.devices->read(now(), input))
+            break;
+        if (input.feedback.motor_received_ns[4] > begin && input.feedback.motor_received_ns[5] > begin)
+            ++updates;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const bool expect_restart = failures == 3 && !stop_while_probing;
+    check(f.devices->serial_restart_requested() == expect_restart, "wrong paired USB probe decision");
+    if (!stop_while_probing)
+        check(updates > 10, "USB probes blocked CAN reception");
+    if (expect_restart) {
+        reply_disabled = confirm_hips;
+        const bool confirmed = f.devices->verify_serial_withdrawal({}, ChassisConfig{});
+        reply_disabled = false;
+        check(confirmed == confirm_hips, "missing fresh disabled-state acknowledgement was ignored");
+    }
+    for (const auto& item : sent)
+        check(withdrawal_frame(item.frame), "unexpected output in serial recovery");
+    return now() - injection;
+}
+
+// 仅计主机替身能运行的两段；USB 枚举和 systemd 时间由历史记录另算。
+void measure_paired_recovery() {
+    using namespace mock;
+    const auto withdrawal_ns = paired_probe_case(3, true, false);
+    Fixture f(true, true);
+    reply_disabled = true;
+    std::atomic<bool> done{false};
+    std::thread feeder([&] {
+        while (!done.load()) {
+            imu();
+            remote(false);
+            motor(4);
+            motor(5);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const auto start = now();
+    try {
+        verify_socketcan_startup(*f.devices, ChassisConfig{}, f.stopping, true, true);
+    } catch (...) {
+        done = true;
+        feeder.join();
+        throw;
+    }
+    const auto verify_ns = now() - start;
+    done = true;
+    feeder.join();
+    reply_disabled = false;
+    check(verify_ns >= 1000000000LL && f.devices->trial_tx_clear(), "recovery validation shortened");
+    for (const auto& item : sent)
+        check(withdrawal_frame(item.frame), "startup sent a normal command during recovery");
+    std::cout << "offline_withdrawal_ns=" << withdrawal_ns << " offline_verify_ns=" << verify_ns << '\n';
+}
+}
+
+#ifdef DIRECT_TEST_CAN_CLOCK
+void clock_transition_cases() {
+    using namespace mock;
+    // 同一 boot 内的 journal 偏移。仅重建时钟关系，不假设原始 CAN 帧内容。
+    for (const auto times : {std::array<int64_t, 3>{137782434, 18159336, 1797122593502122},
+                             std::array<int64_t, 3>{195795400, 18393537, 1797157619555309}}) {
+        const auto t = times[0] * 1000, old = times[1] * 1000, current = times[2] * 1000;
+        CanReceiveClock clock;
+        clock.reset(t - 1000000, t - 1000000 + old);
+        CanFrame frame{};
+        frame.kernel_timestamp_valid = true;
+        frame.host_monotonic_ns = t;
+        frame.kernel_realtime_ns = t + current - 10000;
+        check(clock.convert(frame, t, t + current, 1) == CanReceiveClock::discarded,
+              "first post-step sample classified as driver fault");
+        frame.kernel_realtime_ns = t + old - 10000;
+        check(clock.convert(frame, t, t + current, 0) == CanReceiveClock::discarded,
+              "old timestamp on second socket not isolated");
+        frame.kernel_realtime_ns = 1;
+        check(clock.convert(frame, t, t + current, 0) == CanReceiveClock::invalid,
+              "unrelated broken timestamp hidden by step");
+        frame.kernel_realtime_ns = t + current + 1;
+        check(clock.convert(frame, t, t + current, 0) == CanReceiveClock::invalid,
+              "future timestamp hidden by step");
+        clock.observed_empty(1);
+        frame.host_monotonic_ns = t + 100000;
+        frame.kernel_realtime_ns = t + current + 20000;
+        check(clock.convert(frame, t + 100000, t + current + 100000, 1) == t + 20000,
+              "fresh wheel timestamp lost its queue age");
+        check(clock.convert(frame, t + 100000, t + current + 100000, 0) == CanReceiveClock::discarded,
+              "empty wheel socket released undrained hip queue");
+        clock.observed_empty(0);
+        check(clock.convert(frame, t + 100000, t + current + 100500, 0) == t + 19500 &&
+              clock.steps() == 1, "small slew incorrectly rearmed quarantine");
+    }
+    {
+        Fixture f;
+        constexpr int64_t jump = (1797122593502122LL - 18159336LL) * 1000;
+        auto before = f.fresh().feedback;
+        for (unsigned step = 1; step <= 2; ++step) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count() + test_wall_shift_ns.load();
+                CanFrame queued{};
+                queued.kernel_timestamp_valid = true;
+                queued.kernel_realtime_ns = wall;
+                queued.id = 0x201;
+                queued.length = 8;
+                incoming[1].push_back(queued);
+                queued.can_fd = queued.brs = true;
+                queued.id = 0x11;
+                incoming[0].insert(incoming[0].end(), 40, queued); // 跨越单批 32 帧上限。
+                test_wall_shift_ns = step == 1 ? jump : 0;
+            }
+            const auto after = wait(*f.devices, [&](const ControlInput&) {
+                return f.devices->diagnostics().can_clock_discards == step * 41 || f.devices->failed();
+            }).feedback;
+            const auto diag = f.devices->diagnostics();
+            check(diag.can_clock_steps == step && !diag.can_invalid && !diag.transport_fault_epoch &&
+                  !after.transport_fault && !f.devices->failed(), "clock step alone triggered CanDriver");
+            check(after.motor_received_ns == before.motor_received_ns, "clock step refreshed feedback");
+            for (const auto index : {0u, 4u}) {
+                for (const auto age : {199999999, 200000000, 200000001}) {
+                    auto sample = after;
+                    sample.now_ns = after.motor_received_ns[index] + age;
+                    sample.remote_received_ns = sample.imu_received_ns = sample.now_ns;
+                    sample.motor_received_ns.fill(sample.now_ns);
+                    sample.motor_received_ns[index] = after.motor_received_ns[index];
+                    const auto expected = age <= 200000000 ? Status::Running :
+                                          index == 0 ? Status::DmTimeout : Status::DjiTimeout;
+                    check(feedback_deadline_status(sample, ChassisConfig{}, true) == expected,
+                          "clock isolation changed 200 ms deadline");
+                }
+            }
+            const auto count = f.devices->received_motor_frames();
+            for (unsigned i = 0; i < 6; ++i)
+                motor(i);
+            const auto recovered = wait(*f.devices, [&](const ControlInput&) {
+                return f.devices->received_motor_frames() == count + 6;
+            }).feedback;
+            for (unsigned i = 0; i < 6; ++i)
+                check(recovered.motor_received_ns[i] > before.motor_received_ns[i],
+                      "fresh feedback did not resume after clock step");
+            before = recovered;
+        }
+    }
+    for (bool overflow : {false, true}) {
+        Fixture f;
+        f.fresh();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            CanFrame frame{};
+            frame.kernel_timestamp_valid = true;
+            frame.kernel_realtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            frame.length = 8;
+            frame.id = 0x201;
+            incoming[1].push_back(frame);
+            frame.kernel_timestamp_valid = overflow;
+            frame.drop_counter_valid = overflow;
+            frame.socket_drop_count = 3;
+            incoming[1].push_back(frame);
+            test_wall_shift_ns = 100000000;
+        }
+        wait(*f.devices, [](const ControlInput& i) { return i.feedback.transport_fault; });
+        const auto d = f.devices->diagnostics();
+        check(d.can_clock_steps == 1 && d.last_fault == DeviceFaultSource::CanDriver &&
+              (overflow ? d.can_drops == 3 : d.can_invalid == 1), "step masked overflow or missing timestamp");
+        check(!d.can_timestamp_invalid && !d.can_invalid_format &&
+              d.can_timestamp_missing == (overflow ? 0u : 1u) &&
+              d.can_last_invalid_role == (overflow ? -1 : 1), "wrong timestamp classification during step");
+        test_wall_shift_ns = 0;
+    }
+    std::cout << "PASS CAN clock steps, dual queues, unchanged timestamps and 200ms guards\n";
+}
+#endif
+
 void native_socket_cases() {
     using namespace mock;
+    paired_probe_case(3, true, false);
+    paired_probe_case(3, false, false);
+    paired_probe_case(1, false, false);
+    paired_probe_case(2, false, false);
+    paired_probe_case(0, false, false);
+    paired_probe_case(3, false, true);
+    {
+        Fixture f;
+        f.fresh();
+        struct Release {
+            ~Release() { block_imu_open = false; }
+        } release;
+        block_imu_open = true;
+        imu_only_failure = true;
+        wait(*f.devices, [&](const ControlInput&) { return f.devices->diagnostics().imu_serial_errors > 0; });
+        imu_only_failure = false;
+        const auto until = now() + 1800000000LL;
+        while (!imu_open_waiting && now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(imu_open_waiting, "IMU reopen did not start");
+        const auto start = now();
+        motor(4);
+        motor(5);
+        remote(false);
+        wait(*f.devices, [&](const ControlInput& input) {
+            return input.feedback.motor_received_ns[4] >= start &&
+                   input.feedback.motor_received_ns[5] >= start &&
+                   input.feedback.remote_received_ns >= start;
+        });
+        check(imu_open_waiting && !f.devices->serial_restart_requested(), "IMU reopen blocked CAN or RC");
+    }
+    {
+        DualSerialRecovery recovery;
+        using Action = DualSerialRecovery::Action;
+        check(recovery.update(0, true, 1, 1) == Action::Wait, "failed baseline");
+        check(recovery.update(3000000000LL, true, 2, 2, false) == Action::Wait, "short disconnect escalated");
+        check(recovery.update(3100000000LL, true, 2, 2, true) == Action::Restart, "paired I/O errors ignored");
+    }
+    {
+        DualSerialRecovery recovery;
+        using Action = DualSerialRecovery::Action;
+        check(recovery.update(0, true, 2, 4) == Action::Wait, "stale baseline");
+        check(recovery.update(3000000000LL, true, 3, 4) == Action::ReopenRemote, "silent RC reopen");
+        check(recovery.update(8000000000LL, true, 3, 4) == Action::Wait, "restart before RC retry");
+        check(recovery.update(8100000000LL, true, 3, 5) == Action::Restart, "persistent outage not escalated");
+        check(recovery.update(8200000000LL, false, 3, 5) == Action::Wait, "one healthy input must cancel retry");
+        check(recovery.update(8300000000LL, true, 3, 5) == Action::Wait, "new outage reused previous attempts");
+        check(recovery.update(14300000000LL, true, 4, 6) == Action::Wait, "short outage restarted service");
+        check(recovery.update(14400000000LL, false, 4, 6) == Action::Wait, "short recovery ignored");
+    }
+    for (const bool missing_echo : {false, true}) {
+        Fixture f;
+        f.fresh();
+        f.stopping = true;
+        hold_echo = missing_echo;
+        MotorOutput output;
+        TickResult stop{};
+        stop.disable_requested = true;
+        const auto result = output.apply(stop, *f.devices);
+        check(result.zero_accepted == 5 && result.disable_accepted == 4, "exit withdrawal incomplete");
+        f.devices->stop_receiver();
+        hold_echo = false;
+        check(f.devices->failed() == missing_echo, "close lost the final TX/health result");
+        check(!f.devices->send(enable()), "closed device accepted an enable");
+        f.devices->stop_receiver();
+        check(f.devices->failed() == missing_echo, "repeated shutdown changed the result");
+    }
+    {
+        Fixture f;
+        address = 0;
+        f.devices->stop_receiver();
+        check(f.devices->usb_session_lost() && f.devices->failed(), "USB removal reported clean exit");
+    }
+    {
+        Fixture f;
+        serial_failure = true;
+        bool retry = false;
+        try {
+            verify_socketcan_startup(*f.devices, ChassisConfig{}, f.stopping, false, true);
+        } catch (const SocketCanStartupRetry&) {
+            retry = true;
+        }
+        serial_failure = false;
+        check(retry && sent.empty(), "startup serial failure was not classified for a safe retry");
+    }
+    {
+        Fixture f;
+        reply_disabled = true;
+        std::atomic<bool> done{false}, remote_enabled{false};
+        std::thread feeder([&] {
+            const auto release = std::chrono::steady_clock::now() + std::chrono::milliseconds(8300);
+            while (!done.load()) {
+                imu();
+                motor(4);
+                motor(5);
+                if (std::chrono::steady_clock::now() >= release) {
+                    remote_enabled = true;
+                    remote(false);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        after_next_send = [&] {
+            check(remote_enabled.load(), "startup submitted a command while the remote was absent");
+        };
+        std::string failure;
+        try {
+            verify_socketcan_startup(*f.devices, ChassisConfig{}, f.stopping, false, true);
+        } catch (const std::exception& error) {
+            failure = error.what();
+        }
+        done = true;
+        feeder.join();
+        reply_disabled = false;
+        check(failure.empty() && remote_enabled && !sent.empty(), "managed startup did not wait for fresh RC");
+        for (const auto& frame : sent)
+            check(withdrawal_frame(frame.frame), "startup wait allowed non-withdrawal output");
+    }
+    {
+        Fixture f;
+        f.fresh();
+        struct ReleaseProbe {
+            ~ReleaseProbe() { block_link_probe = false; }
+        } release_probe;
+        block_link_probe = true;
+        wait(*f.devices, [](const ControlInput&) { return link_probe_waiting.load(); });
+        const auto started = now();
+        all(true);
+        wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.imu_received_ns >= started && i.feedback.remote_received_ns >= started &&
+                   i.feedback.motor_received_ns[4] >= started && i.feedback.motor_received_ns[5] >= started;
+        });
+        check(link_probe_waiting && !f.devices->failed(), "periodic link probe stopped the receiver");
+
+        pending_event = LinkEvent::Changed;
+        wait(*f.devices, [](const ControlInput& i) { return i.feedback.transport_fault; });
+        check(link_probe_waiting && !f.devices->send(enable()), "pending link verification allowed enable");
+        pending_event = LinkEvent::Removed;
+        wait(*f.devices, [&](const ControlInput&) { return f.devices->usb_session_lost(); });
+        check(link_probe_waiting, "link removal waited for blocked query");
+        block_link_probe = false;
+        wait(*f.devices, [](const ControlInput&) { return !link_probe_waiting.load(); });
+        check(f.devices->failed() && !f.devices->send(enable()), "old link verification revived removed session");
+    }
     // 冷启动与 USB 会话重建均使用开机时实际收到的档位，不提前注入停止档。
     for (int scenario = 0; scenario < 6; ++scenario) {
         const bool recovering = scenario == 4;
         const bool missing_off = scenario == 5;
+        simulate_missing_stats = scenario == 2;
         Fixture f(recovering, true);
+        check(rx_sample_calls == 2, "expected one post-bind sample per interface");
         reply_disabled = !missing_off;
         std::atomic<bool> done{false};
         std::thread feeder([&] {
@@ -125,6 +506,8 @@ void native_socket_cases() {
         done = true;
         feeder.join();
         reply_disabled = false;
+        simulate_missing_stats = false;
+        check(rx_sample_calls == (missing_off ? 2u : 4u), "wrong number of READY interface samples");
         for (const auto& s : sent)
             check(withdrawal_frame(s.frame), "enable/torque during startup");
         if (missing_off) {
@@ -337,14 +720,18 @@ void native_socket_cases() {
         sample.host_monotonic_ns = 302000000;
         sample.kernel_timestamp_valid = true;
         sample.kernel_realtime_ns = 1001000000;
-        check(clock.convert(sample, 302000000, 1301000000) == 2000000,
+        check(clock.convert(sample, 302000000, 1301000000, 0) == 2000000,
               "old queued feedback re-stamped at dequeue time");
-        check(clock.convert(sample, 302000000, 1201000000) < 0, "wall clock rollback not detected");
-        check(clock.convert(sample, 302100000, 1201100000) < 0, "frame predating clock reset accepted");
+        check(clock.convert(sample, 302000000, 1201000000, 0) == CanReceiveClock::discarded,
+              "wall clock rollback not detected");
+        clock.observed_empty(0);
+        check(clock.convert(sample, 302100000, 1201100000, 0) == CanReceiveClock::invalid,
+              "frame predating clock reset accepted");
         sample.kernel_realtime_ns = 1201300000;
         sample.host_monotonic_ns = 302400000;
-        check(clock.convert(sample, 302400000, 1201400000) == 302300000, "fresh timestamp after clock reset");
-        check(clock.convert(sample, 302500000, 1301500000) < 0, "wall clock advance not detected");
+        check(clock.convert(sample, 302400000, 1201400000, 0) == 302300000, "fresh timestamp after clock reset");
+        check(clock.convert(sample, 302500000, 1301500000, 0) == CanReceiveClock::discarded,
+              "wall clock advance not detected");
     }
     {
         Fixture f;
@@ -395,5 +782,12 @@ void native_socket_cases() {
             check(f.devices->diagnostics().can_drops == 7, "lost SO_RXQ_OVFL count");
         if (scenario == 3 || scenario == 4)
             check(f.devices->diagnostics().can_invalid != 0, "missing/old timestamp accepted");
+        if (scenario >= 2 && scenario <= 4) {
+            const auto d = f.devices->diagnostics();
+            check(d.can_invalid == 1 && !d.can_invalid_format && d.can_last_invalid_role == 1 &&
+                  d.can_timestamp_missing == (scenario == 3 ? 0u : 1u) &&
+                  d.can_timestamp_invalid == (scenario == 3 ? 1u : 0u),
+                  "wheel timestamp rejection lost cause or counted twice");
+        }
     }
 }

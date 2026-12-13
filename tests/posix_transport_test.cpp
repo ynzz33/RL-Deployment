@@ -359,11 +359,17 @@ void can_cases() {
           "error frame must remain distinguishable");
     result.id = 0x55;
     model.read_error = EAGAIN;
-    check(can.receive(result, 0, error) == 0 && result.id == 0x55, "empty read published stale frame");
+    check(can.receive(result, 0, error) == 0 && result.id == 0x55 && can.observed_empty(),
+          "empty read published stale frame or missed queue boundary");
+    model.read_error = EINTR;
+    check(can.receive(result, 0, error) == 0 && !can.observed_empty(), "interrupted recvmsg released queue");
     model.read_error = 0;
     model.poll_error = EINTR;
-    check(can.receive(result, 0, error) == 0, "EINTR must not force reconnect");
+    check(can.receive(result, 0, error) == 0 && !can.observed_empty(), "interrupted poll released queue");
     model.poll_error = 0;
+    model.poll_result = 0;
+    check(can.receive(result, 0, error) == 0 && can.observed_empty(), "empty poll missed queue boundary");
+    model.poll_result = 1;
     model.message_flags = MSG_TRUNC;
     check(can.receive(result, 0, error) == -1 && result.id == 0x55, "truncated frame published");
     model.message_flags = 0;

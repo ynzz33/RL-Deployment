@@ -1,6 +1,8 @@
 #include "socketcan_link.hpp"
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <linux/can/netlink.h>
 #include <linux/rtnetlink.h>
@@ -40,6 +42,20 @@ template <typename T> T value(const rtattr* a) {
     T result{};
     std::memcpy(&result, RTA_DATA(a), sizeof(T));
     return result;
+}
+
+template <typename Stats> bool decode_rx(const rtattr* attr, CanRxSnapshot& rx) noexcept {
+    Stats stats{};
+    // 内核版本可能只在尾部增加字段，只读取所需前缀，避免未对齐访问。
+    constexpr auto bytes = offsetof(Stats, rx_dropped) + sizeof(stats.rx_dropped);
+    if (!attr || RTA_PAYLOAD(attr) < bytes)
+        return false;
+    std::memcpy(&stats, RTA_DATA(attr), bytes);
+    rx.packets = stats.rx_packets;
+    rx.dropped = stats.rx_dropped;
+    rx.errors = stats.rx_errors;
+    rx.bits = sizeof(stats.rx_dropped) * 8;
+    return true;
 }
 
 void check_index(const CanPort& port) {
@@ -137,7 +153,7 @@ LinkEvent CanLinkEvents::read(const CanPair& pair) noexcept {
     return event;
 }
 
-CanLink inspect_can_link(const CanPort& port) {
+CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx) {
     check_index(port);
     RouteSocket route;
     struct Request {
@@ -154,12 +170,17 @@ CanLink inspect_can_link(const CanPort& port) {
     if (route.fd < 0 || ::sendto(route.fd, &request, request.header.nlmsg_len, 0,
                                  reinterpret_cast<sockaddr*>(&kernel), sizeof kernel) < 0)
         throw std::system_error(errno, std::generic_category(), "RTM_GETLINK " + port.name);
-    // 单接口 RTM_GETLINK 在请求中同步应答；缺少应答时立即报告，不在接收线程等两次超时。
+    // RTM_GETLINK 的 sendto 可能阻塞，只允许在启动或后台复核路径使用。
     alignas(nlmsghdr) std::array<unsigned char, 16384> data{};
     sockaddr_nl sender{};
     socklen_t size = sizeof sender;
     const auto count = ::recvfrom(route.fd, data.data(), data.size(), MSG_TRUNC,
                                   reinterpret_cast<sockaddr*>(&sender), &size);
+    if (rx) {
+        *rx = {};
+        rx->sampled_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
     auto* hdr = reinterpret_cast<nlmsghdr*>(data.data());
     if (count < int(NLMSG_LENGTH(sizeof(ifinfomsg))) || count > int(data.size()) || sender.nl_pid ||
         !NLMSG_OK(hdr, count) || hdr->nlmsg_len < NLMSG_LENGTH(sizeof(ifinfomsg)) ||
@@ -180,6 +201,8 @@ CanLink inspect_can_link(const CanPort& port) {
     result.mtu = value<uint32_t>(attr(IFLA_MTU));
     if (!result.up)
         return result;
+    if (rx && !decode_rx<rtnl_link_stats64>(attr(IFLA_STATS64), *rx))
+        decode_rx<rtnl_link_stats>(attr(IFLA_STATS), *rx);
     const auto* can = child(link, IFLA_INFO_DATA);
     const auto mode = value<can_ctrlmode>(child(can, IFLA_CAN_CTRLMODE)).flags;
     const auto state = value<uint32_t>(child(can, IFLA_CAN_STATE));
@@ -197,10 +220,11 @@ CanLink inspect_can_link(const CanPort& port) {
     return result;
 }
 
-void prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure) {
+std::array<CanRxSnapshot, 2> prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure) {
     if (hip_id > 1)
         throw std::invalid_argument("Explicit hip dev_id 0 or 1 required");
     std::array<bool, 2> down{};
+    std::array<CanRxSnapshot, 2> snapshots{};
     for (unsigned id = 0; id < 2; ++id) {
         const auto state = inspect_can_link(pair.ports[id]);
         down[id] = !state.up;
@@ -210,8 +234,20 @@ void prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure) {
     for (unsigned id = 0; id < 2; ++id) {
         if (down[id])
             configure_down_port(pair.ports[id], id == hip_id);
-        if (!inspect_can_link(pair.ports[id]).matches(id == hip_id))
+        if (!inspect_can_link(pair.ports[id], &snapshots[id]).matches(id == hip_id))
             throw std::runtime_error("Cannot verify CAN link " + pair.ports[id].name);
+        snapshots[id].already_up = !down[id];
     }
+    return snapshots;
+}
+
+void quiesce_can_links(const CanPair& pair) {
+    for (const auto& port : pair.ports) {
+        if (inspect_can_link(port).up)
+            run_ip(port, {"ip", "link", "set", "dev", port.name, "down"});
+    }
+    for (const auto& port : pair.ports)
+        if (inspect_can_link(port).up)
+            throw std::runtime_error("Cannot quiesce CAN link " + port.name);
 }
 }

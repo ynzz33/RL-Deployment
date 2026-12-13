@@ -122,6 +122,7 @@ bool SocketCan::watch_transmit(const uint32_t* ids, std::size_t count, std::stri
 }
 
 int SocketCan::receive(CanFrame& frame, int timeout_ms, std::string& error) {
+    observed_empty_ = false;
     // 1. 检查接口，等待可读事件。
     error.clear();
     const auto fail = [&](const char* operation, int code) {
@@ -137,8 +138,10 @@ int SocketCan::receive(CanFrame& frame, int timeout_ms, std::string& error) {
         const int code = errno;
         return code == EINTR ? 0 : fail("CAN poll", code);
     }
-    if (!ready)
+    if (!ready) {
+        observed_empty_ = true;
         return 0;
+    }
     if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
         return fail("CAN interface unavailable", ENETDOWN);
     if (!(descriptor.revents & POLLIN))
@@ -157,8 +160,10 @@ int SocketCan::receive(CanFrame& frame, int timeout_ms, std::string& error) {
     const int64_t received = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                  std::chrono::steady_clock::now().time_since_epoch())
                                  .count();
-    if (count < 0)
+    if (count < 0) {
+        observed_empty_ = receive_error == EAGAIN || receive_error == EWOULDBLOCK;
         return transient(receive_error) ? 0 : fail("CAN recvmsg", receive_error);
+    }
     if ((message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) || (count != CAN_MTU && count != CANFD_MTU))
         return fail("incomplete CAN datagram", EMSGSIZE);
     const bool is_fd = count == CANFD_MTU;
