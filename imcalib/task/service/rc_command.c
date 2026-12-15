@@ -27,6 +27,7 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
     cmd->mode.strategy = CTRL_STRATEGY_DISABLE;
     cmd->mode.rc_enable = 0u;
     cmd->mode.engage = 0u;
+    cmd->mode.jump_selected = 0u;
     cmd->jump_sticks_active = 0u;
     cmd->pace2_forward_active = 0u;
     if (!rc->online)
@@ -75,6 +76,7 @@ void Rc_Command_Update(rc_command_t *cmd, const dr16_t *rc, float dt)
         if (cmd->s2 == DR16_SW_UP)
         {
             cmd->mode.strategy = CTRL_STRATEGY_RL; /* 左上右上：Jetson跳跃待命。 */
+            cmd->mode.jump_selected = 1u;
             cmd->mode.engage = 1u;
         }
         else

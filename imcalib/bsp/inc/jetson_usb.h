@@ -19,6 +19,8 @@ uint8_t Jetson_Usb_Cold_Restart_Pending(void);
 uint8_t Jetson_Usb_External_Link_Ready(void);
 void Jetson_Usb_External_Submit(const float *obs, const float *history, uint32_t reset);
 uint8_t Jetson_Usb_External_Action_Allowed(void);
+/* 与当前已接纳action同包发布的实际Jump执行标记；旧回包/复位后返回0。 */
+uint8_t Jetson_Usb_External_Jump_Active(void);
 void Jetson_Usb_External_PD_Used(void);
 
 #endif

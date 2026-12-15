@@ -51,8 +51,10 @@ enum {
     JRL_STAIR_SAMPLE_BYTES = 24 + JRL_STAIR_FLOATS * 4,
     JRL_HALF_FLOATS = 75,
     JRL_INPUT_BYTES = 4 + JRL_HALF_FLOATS * 4 + 12,
-    JRL_REPLY_BYTES = 4 + 6 * 4 + 4
+    JRL_REPLY_BYTES = 4 + 6 * 4 + 4,
+    JRL_REPLY_MODEL_BYTES = JRL_REPLY_BYTES + 4 /* 可选u32：低31位实际模型ID，bit31实际Jump执行。 */
 };
+#define JRL_MODEL_JUMP_ACTIVE 0x80000000u
 static inline uint16_t jrl_u16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1]<<8)); }
 static inline uint32_t jrl_u32(const uint8_t *p) { return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }
 static inline uint64_t jrl_u64(const uint8_t *p) { return jrl_u32(p)|((uint64_t)jrl_u32(p+4)<<32); }

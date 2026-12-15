@@ -46,6 +46,7 @@ static uint64_t cold_restart_session;
 static uint32_t cold_restart_sent_ms;
 static uint64_t accepted_input_us, accepted_session;
 static uint32_t accepted_reset, accepted_seq, accepted_return_us;
+static uint32_t accepted_model_tag;
 static uint32_t first_pd_age_us;
 enum { ExternalReplyUs = 10000u, ExternalActionUs = 20000u, ExternalWarmupMs = 30u };
 enum { ColdRestartRetryMs = 50u };
@@ -62,7 +63,7 @@ enum { QueueSize = 32, BatchSize = 2 };
 enum {
     RlSelected = 1u, RlEngaged = 2u, ActionReady = 4u, PdValid = 8u,
     Dispatched = 16u, ObsValid = 32u, Warmup = 64u, DrivePermit = 128u,
-    DmSubmitted = 256u, WheelSubmitted = 512u
+    DmSubmitted = 256u, WheelSubmitted = 512u, JumpOutputScaled = 1024u
 };
 
 typedef struct {
@@ -252,6 +253,7 @@ void Jetson_Usb_Record_Sample(const control_frame_t *input, uint8_t pd_valid, ui
     {
         const rl_torque_state_t *pd = &rl_control.torque_state;
         sample->flags |= PdValid;
+        if (Jetson_Usb_External_Jump_Active()) { sample->flags |= JumpOutputScaled; }
         sample->control_ms = input->now_ms;
         sample->pd_action_sequence = obs_warmup || accepted_reset != sample->reset ? 0u : accepted_seq;
         memcpy(sample->pd_action, action_state.a, sizeof(sample->pd_action));
@@ -352,7 +354,7 @@ void Jetson_Usb_External_Submit(const float *obs, const float *history, uint32_t
     request.reset_generation = reset;
     memcpy(request.obs, obs, sizeof(request.obs));
     memcpy(request.history, history, sizeof(request.history));
-    request.jump_flags = (rc_command.s1 == DR16_SW_UP && rc_command.s2 == DR16_SW_UP ? 1u : 0u)
+    request.jump_flags = (rc_command.mode.jump_selected ? 1u : 0u)
         | (rc_command.jump_sticks_active ? 2u : 0u)
         | (air_detection.valid ? 4u : 0u)
         | (air_detection.flight ? 8u : 0u);
@@ -364,7 +366,7 @@ void Jetson_Usb_External_Submit(const float *obs, const float *history, uint32_t
 }
 
 /* 发布有限且仍有效的动作，观测和动作在同一个临界区更新。 */
-static uint8_t External_Accept(const jetson_request_t *sent, const uint8_t *payload)
+static uint8_t External_Accept(const jetson_request_t *sent, const uint8_t *payload, uint32_t model_tag)
 {
     float action[RL_ACTION_SIZE];
     for (uint8_t i = 0; i < RL_ACTION_SIZE; ++i) { action[i] = jrl_f32(payload + 4u + 4u * i); }
@@ -388,12 +390,23 @@ static uint8_t External_Accept(const jetson_request_t *sent, const uint8_t *payl
         accepted_session = sent->session;
         accepted_reset = sent->reset_generation;
         accepted_seq = sent->sequence;
+        accepted_model_tag = model_tag;
         accepted_return_us = (uint32_t)age;
         first_pd_age_us = 0u;
         Jetson_Usb_Record_Action_Observation(sent->obs, 0u);
     }
     taskEXIT_CRITICAL();
     return valid;
+}
+
+uint8_t Jetson_Usb_External_Jump_Active(void)
+{
+    uint8_t active;
+    taskENTER_CRITICAL();
+    active = (uint8_t)(accepted_input_us && accepted_reset == action_state.reset_count &&
+        accepted_session == peer_session && (accepted_model_tag & JRL_MODEL_JUMP_ACTIVE));
+    taskEXIT_CRITICAL();
+    return active;
 }
 
 void Jetson_Usb_External_PD_Used(void)
@@ -593,7 +606,8 @@ static void Receive_Frames(void)
         }
         const uint32_t seq = jrl_u32(reply + 20);
         jetson_request_t *sent = &pending[seq % PendingCount];
-        if (reply[5] != JRL_REPLY || jrl_u16(reply + 6) != JRL_REPLY_BYTES ||
+        const uint16_t reply_bytes = jrl_u16(reply + 6);
+        if (reply[5] != JRL_REPLY || (reply_bytes != JRL_REPLY_BYTES && reply_bytes != JRL_REPLY_MODEL_BYTES) ||
             jrl_u32(payload) != JRL_EXTERNAL_CONTRACT || jrl_u64(reply + 8) != sent->session ||
             sent->sequence != seq || !sent->input_ready_us ||
             sent->reset_generation != jrl_u32(reply + 16) ||
@@ -602,7 +616,8 @@ static void Receive_Frames(void)
             ++rejected_replies;
             continue;
         }
-        if (!External_Accept(sent, payload)) { ++rejected_replies; }
+        const uint32_t model_tag = reply_bytes == JRL_REPLY_MODEL_BYTES ? jrl_u32(payload + JRL_REPLY_BYTES) : 0u;
+        if (!External_Accept(sent, payload, model_tag)) { ++rejected_replies; }
         sent->input_ready_us = 0;
     }
 }

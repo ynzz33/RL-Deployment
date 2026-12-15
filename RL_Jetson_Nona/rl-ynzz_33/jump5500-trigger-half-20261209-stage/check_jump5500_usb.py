@@ -1,0 +1,102 @@
+"""Exercise both models over a pseudo-terminal, with no motor connection."""
+import binascii
+import glob
+import os
+import pty
+import select
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+root = "/home/imca/rl-ynzz_33"
+master, slave = pty.openpty()
+directory = tempfile.mkdtemp(prefix="jump-usb-check-")
+run = directory + "/records"
+process = subprocess.Popen([
+    str(Path(__file__).resolve().parent / "build/jetson_rl"), "shadow",
+    "--port", os.ttyname(slave),
+    "--engine", root + "/walk-sysid-antishake4000-5dd191a-stage/model/policy4000.engine",
+    "--jump-engine", root + "/jump5500-sysid-peak-a332e51-stage/model/policy5500.engine",
+    "--log-dir", run, "--seconds", "0",
+], env={**os.environ, "JRL_EXTERNAL_ACTION": "1"})
+buffer = bytearray()
+reply_models = {}
+
+def receive(kind):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if len(buffer) >= 8:
+            size = 36 + struct.unpack_from("<H", buffer, 6)[0]
+            if len(buffer) >= size:
+                packet = bytes(buffer[:size])
+                del buffer[:size]
+                assert binascii.crc32(packet[:-4]) == struct.unpack_from("<I", packet, size-4)[0]
+                if packet[5] == kind:
+                    return packet
+                continue
+        if select.select([master], [], [], .1)[0]:
+            buffer.extend(os.read(master, 4096))
+    raise TimeoutError(f"frame {kind}")
+
+try:
+    ready = receive(10)
+    session = struct.unpack_from("<Q", ready, 8)[0]
+    observation = [0.] * 25
+    observation[5], observation[8] = -1., 1.5
+    observation[6] = .4
+    inputs = observation * 6
+    sequence = 0
+    def request(flags, force, contract=3000202):
+        global sequence
+        sequence += 1
+        timestamp = 1000000 + sequence * 10000
+        for half in range(2):
+            payload = struct.pack("<I75f", contract, *inputs[half*75:(half+1)*75])
+            if contract == 3000202:
+                payload += struct.pack("<Iff", flags, force, .25)
+            header = struct.pack("<4sBBHQIIQ", b"JRL2", 2, 6+half, len(payload), session, 1, sequence, timestamp)
+            packet = header + payload
+            os.write(master, packet + struct.pack("<I", binascii.crc32(packet)))
+        reply = receive(8)
+        assert struct.unpack_from("<H", reply, 6)[0] == 36
+        reply_models[sequence] = struct.unpack_from("<I", reply, 64)[0]
+        assert struct.unpack_from("<I", reply, 20)[0] == sequence
+        assert struct.unpack_from("<I", reply, 32)[0] == contract
+        time.sleep(.01)
+    request(0, 80, 3000201)  # Existing firmware retains WALK.
+    request(5, 80)
+    request(7, 80)
+    for _ in range(4): request(7, 0)
+    for _ in range(6): request(7, 80)
+    for _ in range(21): request(7, 80)
+finally:
+    process.terminate()
+    process.wait(timeout=15)
+    os.close(master)
+    os.close(slave)
+
+models, phases, stamps = [], [], []
+for filename in glob.glob(run + "/*.bin"):
+    with open(filename, "rb") as stream:
+        while header := stream.read(16):
+            kind, size, _ = struct.unpack("<IIQ", header)
+            payload = stream.read(size)
+            if kind == 15:
+                _, phase, model = struct.unpack_from("<III", payload)
+                phases.append(phase)
+                tag = reply_models[struct.unpack_from("<I", payload)[0]]
+                assert (tag & 0x7fffffff) == model
+                assert bool(tag & 0x80000000) == (model == 5500 and phase in (2,3,4))
+                stamps.append(struct.unpack_from("<Q", payload, 16)[0])
+                models.append(model)
+                if model == 5500:
+                    assert abs(struct.unpack_from("<f", payload, 24+8*4)[0] - 1.3) < 1e-6
+assert 5500 in models and models[-1] == 4000
+assert {1, 2, 3, 4}.issubset(phases)
+land=next(i for i,p in enumerate(phases) if p==4)
+returned=next(i for i in range(land+1,len(models)) if models[i]==4000)
+assert stamps[returned]-stamps[land]==200000, 'Touch buffer must hold Jump for200ms before WALK'
+
+print("USB pseudo-terminal passed:", directory, "models", sorted(set(models)))

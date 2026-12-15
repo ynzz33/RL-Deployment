@@ -354,7 +354,16 @@ static void Compute_RL(control_frame_t *frame, torque_output_t *torque, uint8_t 
             trace.begin_ns=Mono_Ns_Get();
 #endif
             (void)RL_Torque_Compute(&frame->rl_motor, &machine->rl, action_state.a, &rl_control.torque_state, torque);
-            if (torque->valid) { Jetson_Usb_External_PD_Used(); }
+            if (torque->valid)
+            {
+                if (Jetson_Usb_External_Jump_Active())
+                {
+                    /* 倍率作用于原PD限幅后的输出；目标、增益和固定40Nm红线不变。 */
+                    for (uint8_t i = 0u; i < DM_MOTOR_NUM; ++i) { torque->dm[i] *= MACHINE_RL_JUMP_OUTPUT_SCALE; }
+                    for (uint8_t i = 0u; i < DJI_MOTOR_NUM; ++i) { torque->dji[i] *= MACHINE_RL_JUMP_OUTPUT_SCALE; }
+                }
+                Jetson_Usb_External_PD_Used();
+            }
             if (torque->valid && rl_control.observation.history_initialized && rl_control.observation.warmup_steps < MACHINE_POLICY_DIV / MACHINE_RL_CTRL_DIV)
             {
                 rl_control.observation.warmup_steps++;

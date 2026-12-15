@@ -27,6 +27,7 @@ typedef struct {
     ctrl_strategy_t strategy;
     uint8_t rc_enable;
     uint8_t engage;
+    uint8_t jump_selected; /* 左上右上跳跃档位，由Rc_Command_Update唯一解码。 */
 } rc_control_mode_t;
 
 typedef struct {
