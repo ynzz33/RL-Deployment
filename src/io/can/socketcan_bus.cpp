@@ -278,12 +278,16 @@ bool SocketCanBus::receive_one(unsigned role) {
         drops_[role] = frame.socket_drop_count;
     }
     if (frame.error) {
+        if (rejects_)
+            rejects_->push(frame, role, CanRejectReason::ErrorFrame);
         ++counters_.errors;
         return true;
     }
     if (frame.local_echo || frame.own_confirmation)
         return true;
-    const auto reject = [&](uint64_t& cause) {
+    const auto reject = [&](uint64_t& cause, CanRejectReason reason) {
+        if (rejects_)
+            rejects_->push(frame, role, reason);
         ++cause;
         ++counters_.invalid;
         counters_.last_invalid_role = static_cast<int>(role);
@@ -291,9 +295,9 @@ bool SocketCanBus::receive_one(unsigned role) {
     };
     if (frame.can_fd != (role == 0) || frame.brs != (role == 0) || frame.extended || frame.remote ||
         frame.length != 8 || frame.error_state_indicator)
-        return reject(counters_.invalid_format);
+        return reject(counters_.invalid_format, CanRejectReason::Format);
     if (!frame.kernel_timestamp_valid)
-        return reject(counters_.timestamp_missing);
+        return reject(counters_.timestamp_missing, CanRejectReason::MissingTimestamp);
 
     // SO_TIMESTAMPNS 属于实时时钟。按内核入队时刻换算，不能把读出旧帧时刻当作新反馈。
     // 紧邻读取两个时钟。recvmsg 返回之后的解析、调度开销不能计入时钟偏移。
@@ -305,7 +309,7 @@ bool SocketCanBus::receive_one(unsigned role) {
         return true;
     }
     if (timestamp < 0)
-        return reject(counters_.timestamp_invalid);
+        return reject(counters_.timestamp_invalid, CanRejectReason::InvalidTimestamp);
     DmCanFrame mapped{};
     mapped.channel = uint8_t(role);
     mapped.id = frame.id;

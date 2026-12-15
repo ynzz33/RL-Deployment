@@ -2,6 +2,7 @@
 #include "chassis_control.hpp"
 #include "control/math.hpp"
 #include <stdexcept>
+#include <chrono>
 
 namespace direct::control {
 ChassisControl::ChassisControl(const ChassisConfig& config)
@@ -9,7 +10,7 @@ ChassisControl::ChassisControl(const ChassisConfig& config)
       safety_(config) {
     if (config.upper_length <= 0 || config.lower_length <= 0 || config.wheel_reduction <= 0 ||
         config.min_leg_length <= 0 || config.max_leg_length < config.min_leg_length ||
-        config.rl.action_timeout_ns <= 0 || config.imu_timeout_ns <= 0 || config.remote_timeout_ns <= 0 ||
+        config.rl.action_timeout_ns <= 0 || config.serial_timeout_ns <= 0 ||
         config.active_dm_timeout_ns <= 0 || config.dji_timeout_ns <= 0 || config.rl.ready_timeout_ns <= 0 ||
         config.rl.terminal_timeout_ns <= 0 || !std::isfinite(config.rl.jump_policy.output_scale) ||
         config.rl.jump_policy.output_scale <= 0 || config.rl.jump_policy.output_scale > 1)
@@ -18,14 +19,19 @@ ChassisControl::ChassisControl(const ChassisConfig& config)
 }
 
 void ChassisControl::clear_session() {
+    capture_hold_begin_ns_ = -1;
     ++generation_;
     tick_ = 0;
     fallen_since_ns_ = ready_lost_ns_ = -1;
     active_ = Mode::Idle;
     lqr_.reset();
     rl_.reset();
+    down_ramp_ = {};
+    down_selected_ = walk_wait_center_ = false;
     held_ = {};
     action_ = {};
+    accepted_policy_ = {};
+    policy_accepted_ns_ = 0;
     action_profile_ = PolicyProfile::Walk;
     pending_ = action_ready_ = action_unused_ = rl_failed_ = false;
     jump_switch_ = JumpPolicySwitch(config_.rl.jump_policy);
@@ -56,14 +62,21 @@ void ChassisControl::notify_stop() {
 }
 
 bool ChassisControl::accept_policy(const PolicyResult& result, int64_t now) {
+    returned_policy_ = result;
+    policy_received_ns_ = now;
+    result_event_ = true;
+    result_accepted_ = false;
     const auto& input = result.input;
     if (active_ != Mode::Rl || !pending_ || input.generation != generation_ ||
         input.sequence != pending_input_.sequence || input.requested_ns != pending_input_.requested_ns ||
         input.profile != pending_input_.profile || now < input.requested_ns ||
-        now - input.requested_ns >= config_.rl.action_timeout_ns)
+        now - input.requested_ns >= config_.rl.action_timeout_ns) {
+        ++rejected_results_;
         return false;
+    }
     pending_ = false;
     if (!result.valid || !finite(result.action)) {
+        ++rejected_results_;
         // 推理失败不发布动作，撤销已持有候选，再按独立的持续不可用期限处理。
         action_ready_ = action_unused_ = false;
         held_ = {};
@@ -75,6 +88,9 @@ bool ChassisControl::accept_policy(const PolicyResult& result, int64_t now) {
         action_[i] = clip(result.action[i], config_.rl.action_clip);
     action_ns_ = input.requested_ns;
     action_profile_ = input.profile;
+    accepted_policy_ = result;
+    policy_accepted_ns_ = now;
+    result_accepted_ = true;
     action_ready_ = action_unused_ = true;
     ready_lost_ns_ = -1;
     return true;
@@ -128,7 +144,12 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         std::copy(
             pending_input_.history.begin(), pending_input_.history.end(), flat.begin() + observation_size);
         const auto jump_input = jump_switch_.input(flat);
-        pending_input_.profile = jumping ? PolicyProfile::Jump : PolicyProfile::Walk;
+        // 到达接近指令后锁定 Down。降速、摇杆回中和中间落地都不切换模型。
+        if (config_.rl.down_model_available && request.down_observe && request.down_target_ready &&
+            !jumping && !warmup)
+            down_selected_ = true;
+        pending_input_.profile = down_selected_ ? PolicyProfile::Down :
+                                 jumping ? PolicyProfile::Jump : PolicyProfile::Walk;
         if (jump_switch_.phase == JumpPolicySwitch::Fault || (jumping && !config_.rl.jump_model_available)) {
             out.status =
                 jump_switch_.phase == JumpPolicySwitch::Fault ? Status::RlFailed : Status::PolicyUnavailable;
@@ -172,7 +193,38 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         return;
     }
     if (pd_due) {
+        auto& capture = out.capture;
+        capture.pd_tick = true;
+        capture.applied = accepted_policy_;
+        capture.applied_valid = accepted_policy_.valid;
+        capture.accepted_ns = policy_accepted_ns_;
+        capture.action_used = action_;
+        capture.body_gyro = state.imu.gyro;
+        capture.body_acc_g = state.imu.acceleration;
+        capture.pd_begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
         held_ = rl_.torque(action_, action_profile_);
+        capture.pd_end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        const auto& pd = rl_.pd_state();
+        capture.pd_position = pd.position;
+        capture.pd_velocity = pd.velocity;
+        const auto& height = request.height_capture;
+        if (height.active && !height.transitioning && capture.applied_valid &&
+            std::abs(capture.applied.input.observation[8] / 5.f - height.target_m) < 1e-6f) {
+            if (capture_hold_begin_ns_ < 0 || capture_hold_stage_ != height.stage) {
+                capture_hold_begin_ns_ = in.now_ns;
+                capture_hold_stage_ = height.stage;
+            }
+            capture.height_pd_hold_ns = in.now_ns - capture_hold_begin_ns_;
+        } else
+            capture_hold_begin_ns_ = -1;
+        capture.target = pd.target;
+        capture.target_unclipped = pd.target_unclipped;
+        capture.torque_unclipped = pd.torque_unclipped;
+        capture.torque_clipped = pd.model_torque;
         if (!held_.valid)
             out.status = Status::CalculationFailed;
         else if (action_unused_) {
@@ -191,6 +243,16 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     out.now_ns = in.now_ns;
     out.mode = request.mode;
     out.command = request;
+    const auto captured = [&]() {
+        out.capture.latest_requested_sequence = sequence_;
+        out.capture.rejected_results = rejected_results_;
+        out.capture.returned = returned_policy_;
+        out.capture.result_received_ns = policy_received_ns_;
+        out.capture.result_event = result_event_;
+        out.capture.result_accepted = result_accepted_;
+        result_event_ = false;
+        return out;
+    };
     const bool had_output = held_.valid;
     const bool time_ok = in.now_ns >= 0 && (last_ns_ < 0 || in.now_ns > last_ns_);
     last_ns_ = in.now_ns;
@@ -233,7 +295,7 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         out.status = safety.status;
         out.fault_latched = safety.fault_latched;
         out.generation = generation_;
-        return out;
+        return captured();
     }
     // 3. 处理模式切换，计算 LQR、RL 或独立补偿的候选输出。
     if (active_ != request.mode) {
@@ -255,8 +317,22 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
             if (lqr_.waiting())
                 out.permit = false;
         }
-    } else
-        run_rl(in, state, request, out);
+    } else {
+        // 人工退出 Down 后先发零速，防止仍推杆时直接恢复普通 Walk 高速上限。
+        if (down_selected_ && !request.down_observe) {
+            down_selected_ = false;
+            walk_wait_center_ = true;
+        }
+        if (walk_wait_center_) {
+            out.command.velocity = out.command.yaw_rate = 0.f;
+            out.command.down_target_ready = false;
+            if (request.velocity == 0.f && request.yaw_rate == 0.f)
+                walk_wait_center_ = false;
+        }
+        down_ramp_.apply(out);
+        run_rl(in, state, out.command, out);
+        down_ramp_.observe(out, in);
+    }
     // 4. 计算或策略失败时锁存故障并撤销本拍动作。
     if (out.status == Status::CalculationFailed || out.status == Status::RlFailed ||
         out.status == Status::PolicyTimeout || out.status == Status::PolicyUnavailable) {
@@ -270,9 +346,9 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         out.fault_latched = true;
         out.policy_requested = false;
         out.generation = generation_;
-        return out;
+        return captured();
     }
     ++tick_;
-    return out;
+    return captured();
 }
 }

@@ -5,12 +5,15 @@
 #include <functional>
 #include <thread>
 #include <type_traits>
+#include <memory>
 #include "recording_stats.hpp"
 
 namespace direct::control {
 class AsyncRecorder {
 public:
     using Writer = std::function<void(const ControlRecord&)>;
+    // 1 kHz 下可缓存约 4.1 秒，覆盖曾测得的 788 ms 写线程停顿。
+    static constexpr std::size_t queue_capacity = 4096;
     explicit AsyncRecorder(Writer writer);
     ~AsyncRecorder();
     // 控制线程提交 record；满队列时计入丢失，不阻塞控制线程。
@@ -32,7 +35,8 @@ public:
 private:
     void run();
     Writer writer_;
-    SpscQueue<ControlRecord, 128> queue_;
+    using Queue = SpscQueue<ControlRecord, queue_capacity>;
+    std::unique_ptr<Queue> queue_; // 启动时预分配，不占控制线程栈。
     std::atomic<bool> stopping_{false};
     std::atomic<uint64_t> dropped_{0}, errors_{0};
     std::atomic<uint64_t> attempted_{0}, accepted_{0}, written_{0}, rejected_{0};

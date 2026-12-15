@@ -3,6 +3,7 @@
 #include "robot_calibration.hpp"
 #include <cmath>
 #include <limits>
+#include <algorithm>
 
 namespace direct {
 namespace {
@@ -147,6 +148,9 @@ bool MotorFeedbackDecoder::feed(const DmCanFrame& frame) {
             h.continuous_rad = h.zeroed_rad + float(h.turns) * (2.0f * c.pos_max);
             h.velocity_rad_s = mit(speed, c.vel_max, 4095.0f);
             h.torque_nm = mit(torque, c.torque_max, 4095.0f);
+            h.received_can_id = frame.id;
+            h.source_timestamp_raw = frame.sdk_timestamp_raw;
+            std::copy_n(data, 8, h.received_payload.begin());
             return true;
         }
     if (frame.device_index == wheel_device_)
@@ -191,6 +195,12 @@ bool MotorFeedbackDecoder::feed(const DmCanFrame& frame) {
             w.angle_rad = float(angle) * (0.0007669903939f / c.gear_ratio);
             w.continuous_rad = float(w.turns * 8192 + angle) * (0.0007669903939f / c.gear_ratio);
             w.velocity_rad_s = float(speed) * (0.1047197551f / c.gear_ratio);
+            w.hardware_encoder = be16(data);
+            w.hardware_rpm = signed16(be16(data + 2));
+            w.hardware_current_raw = signed16(be16(data + 4));
+            w.received_can_id = frame.id;
+            w.source_timestamp_raw = frame.sdk_timestamp_raw;
+            std::copy_n(data, 8, w.received_payload.begin());
             return true;
         }
     return false;

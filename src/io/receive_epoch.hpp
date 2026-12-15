@@ -1,11 +1,13 @@
 #pragma once
+#include "io/recovery_timing.hpp"
 #include <cstdint>
 
 namespace direct::control {
 // 只跟踪两路都停更的同一次故障。任一路有新反馈就废弃旧重试记录。
 class DualSerialRecovery {
 public:
-    enum class Action { Wait, ReopenRemote, Restart };
+    // 两个端口独立重连，协调器只负责升级到服务重建。
+    enum class Action { Wait, Restart };
 
     Action update(int64_t now, bool both_stale, uint64_t imu_attempts, uint64_t rc_attempts,
                   bool both_open_failed = false) {
@@ -17,15 +19,10 @@ public:
             since_ = now;
             imu_baseline_ = imu_attempts;
             rc_baseline_ = rc_attempts;
-            requested_ = false;
         }
         const auto elapsed = now - since_;
-        if (elapsed >= 3000000000LL && !requested_ && rc_attempts == rc_baseline_) {
-            requested_ = true;
-            return Action::ReopenRemote;
-        }
-        // 两路实际打开均报 I/O 错误时，沿用 3 s 静默期。节点短暂消失仍允许 8 s 原地恢复。
-        const int64_t restart_after = both_open_failed ? 3000000000LL : 8000000000LL;
+        const auto restart_after = recovery_timing::ns(both_open_failed ? recovery_timing::paired_io_error
+                                                                      : recovery_timing::paired_stale);
         if (elapsed >= restart_after && imu_attempts > imu_baseline_ && rc_attempts > rc_baseline_)
             return Action::Restart;
         return Action::Wait;
@@ -34,10 +31,9 @@ public:
 private:
     int64_t since_ = -1;
     uint64_t imu_baseline_ = 0, rc_baseline_ = 0;
-    bool requested_ = false;
 };
 
-// Ready 表示已观察到有效/候选协议包，不代表获得出力许可。
+// 正式入口在控制层接受样本后才发布 Ready。该标志不代表获得出力许可。
 enum class ReceiveLinkState : uint8_t {
     WaitingValid,
     Ready,
@@ -56,7 +52,17 @@ enum class DeviceFaultSource : uint8_t {
     CanTxCompletion
 };
 
+// 进程内累计，跨串口重开保留。时间为主机最后一次非空 read 的单调时刻。
+struct SerialRxDiagnostics {
+    uint64_t bytes = 0;
+    int64_t last_byte_ns = -1;
+    uint64_t decoded = 0, decode_errors = 0, sync_skips = 0;
+    uint64_t accepted = 0, rejected = 0, queue_drops = 0, open_failures = 0;
+    uint64_t crc_errors = 0, invalid_payloads = 0;
+};
+
 struct LiveDeviceDiagnostics {
+    SerialRxDiagnostics imu_rx{}, remote_rx{};
     bool valid = false, fault_latched = false;
     DeviceFaultSource first_fault = DeviceFaultSource::None;
     ReceiveLinkState imu_state = ReceiveLinkState::WaitingValid,
@@ -74,8 +80,6 @@ struct LiveDeviceDiagnostics {
 // 仅管理接收会话，不清除执行器或控制故障锁存。
 class ReceiveEpoch {
 public:
-    static constexpr int64_t reopen_interval_ns = 1000000000; // 与独立观察工具一致，每秒重试一次。
-
     ReceiveLinkState state() const noexcept {
         return state_;
     }
@@ -87,6 +91,7 @@ public:
     // 记录有效包时刻 now（单调纳秒），将接收状态置为 Ready。
     void valid(int64_t now) noexcept {
         last_valid_ = now;
+        backoff_.reset();
         state_ = ReceiveLinkState::Ready;
     }
 
@@ -101,7 +106,10 @@ public:
     }
 
     // 标记断开并安排下一次重连。时间及等待间隔单位均为纳秒。
-    void disconnected(int64_t now, int64_t delay_ns = reopen_interval_ns) noexcept {
+    void disconnected(int64_t now) noexcept {
+        disconnected(now, recovery_timing::ns(backoff_.delay()));
+    }
+    void disconnected(int64_t now, int64_t delay_ns) noexcept {
         if (state_ != ReceiveLinkState::Disconnected)
             ++generation_;
         state_ = ReceiveLinkState::Disconnected;
@@ -116,13 +124,19 @@ public:
 
     // 根据重开结果等待新包，或从 now 起延后重试。
     void reopened(bool success, int64_t now) noexcept {
-        if (success)
+        if (success) {
+            // 打开成功后立刻读错也应退避，初次打开不推进重试级别。
+            if (state_ == ReceiveLinkState::Disconnected)
+                backoff_.advance();
             state_ = ReceiveLinkState::WaitingValid;
-        else
-            retry_at_ = now + reopen_interval_ns;
+        } else {
+            retry_at_ = now + recovery_timing::ns(backoff_.delay());
+            backoff_.advance();
+        }
     }
 
 private:
+    recovery_timing::RetryBackoff backoff_;
     ReceiveLinkState state_ = ReceiveLinkState::WaitingValid;
     uint64_t generation_ = 0;
     int64_t last_valid_ = -1, retry_at_ = 0;

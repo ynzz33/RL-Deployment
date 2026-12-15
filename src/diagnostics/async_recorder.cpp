@@ -5,7 +5,8 @@
 #include <utility>
 
 namespace direct::control {
-AsyncRecorder::AsyncRecorder(Writer writer) : writer_(std::move(writer)) {
+AsyncRecorder::AsyncRecorder(Writer writer)
+    : writer_(std::move(writer)), queue_(std::make_unique<Queue>()) {
     if (!writer_)
         throw std::invalid_argument("A log writer is required");
     thread_ = std::thread(&AsyncRecorder::run, this);
@@ -31,7 +32,7 @@ void AsyncRecorder::enqueue(const ControlRecord& record) noexcept {
     copy.log_sequence = sequence;
     copy.log_dropped_before = dropped_.load(std::memory_order_relaxed);
     copy.timing.enqueue_begin_ns = enqueue_begin;
-    const bool accepted = queue_.push_prepared(copy, [](ControlRecord& slot) {
+    const bool accepted = queue_->push_prepared(copy, [](ControlRecord& slot) {
         slot.timing.enqueued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch())
                                       .count();
@@ -60,7 +61,7 @@ void AsyncRecorder::stop() {
 void AsyncRecorder::run() {
     ControlRecord record{};
     for (;;) {
-        if (queue_.pop(record)) {
+        if (queue_->pop(record)) {
             record.timing.dequeued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                             std::chrono::steady_clock::now().time_since_epoch())
                                             .count();
@@ -71,7 +72,7 @@ void AsyncRecorder::run() {
                 errors_.fetch_add(1, std::memory_order_relaxed);
             }
         } else if (stopping_.load(std::memory_order_acquire)) {
-            if (!queue_.pop(record))
+            if (!queue_->pop(record))
                 return;
             record.timing.dequeued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                             std::chrono::steady_clock::now().time_since_epoch())

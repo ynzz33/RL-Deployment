@@ -1,4 +1,9 @@
 #include "serial.hpp"
+#ifdef __linux__
+#include "io/imu_adapter.hpp"
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#endif
 
 #include <asm/termbits.h>
 #include <cerrno>
@@ -11,6 +16,25 @@
 
 namespace direct {
 namespace {
+
+// Linux 在此 CP2102N 上把 921600 量化为 923076。只在该回读组合下核对已打开的设备。
+bool baud_accepted(int fd, unsigned baud, bool even_parity, const termios2& actual) {
+    if (actual.c_ispeed == baud)
+        return true;
+#ifdef __linux__
+    if (even_parity || baud != 921600 || actual.c_ispeed != 923076 || actual.c_ospeed != 923076)
+        return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
+        return false;
+    const auto id = std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev));
+    return is_imu_cp2102n(std::filesystem::path("/sys/dev/char") / id / "device/../..");
+#else
+    (void)fd;
+    (void)even_parity;
+    return false;
+#endif
+}
 
 // 组合错误说明：operation 为操作名，code 为现场错误码，error 接收结果。
 void serial_error(std::string& error, const char* operation, int code) {
@@ -96,7 +120,7 @@ bool Serial::open(const std::string& path, unsigned baud, bool even_parity, std:
         return false;
     }
 
-    if (actual.c_ispeed != baud || (actual.c_cflag & CSIZE) != CS8 || (actual.c_cflag & CSTOPB) ||
+    if (!baud_accepted(fd_, baud, even_parity, actual) || (actual.c_cflag & CSIZE) != CS8 || (actual.c_cflag & CSTOPB) ||
         bool(actual.c_cflag & PARENB) != even_parity || (actual.c_cflag & PARODD)) {
         error = "serial settings not accepted by driver";
         close();

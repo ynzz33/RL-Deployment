@@ -89,6 +89,8 @@ TorqueCommand RlController::torque(const std::array<float, action_size>& action,
         return out;
     const auto& cfg = config_.rl;
     for (unsigned i = 0; i < 4; ++i) {
+        pd_.target_unclipped[i] =
+            cfg.nominal[i] + cfg.position_scale * clip(action[action_index[i]], cfg.action_clip);
         pd_.target[i] =
             std::clamp(cfg.nominal[i] + cfg.position_scale * clip(action[action_index[i]], cfg.action_clip),
                        cfg.reference[i] - cfg.position_limit,
@@ -97,13 +99,16 @@ TorqueCommand RlController::torque(const std::array<float, action_size>& action,
             clip(cfg.kp[i] * (pd_.target[i] - pd_.position[i]) - cfg.kd[i] * pd_.velocity[i],
                  ChassisConfig::hip_torque_limit);
         out.hips[i] = float(cfg.signs[i]) * pd_.model_torque[i];
+        pd_.torque_unclipped[i] = cfg.kp[i] * (pd_.target[i] - pd_.position[i]) - cfg.kd[i] * pd_.velocity[i];
     }
     for (unsigned i = 0; i < 2; ++i) {
+        pd_.target_unclipped[i + 4] = cfg.wheel_scale * clip(action[action_index[i + 4]], cfg.action_clip);
         pd_.target[i + 4] =
             clip(cfg.wheel_scale * clip(action[action_index[i + 4]], cfg.action_clip), cfg.wheel_speed_limit);
         pd_.model_torque[i + 4] =
             clip(cfg.wheel_kp[i] * (pd_.target[i + 4] - pd_.velocity[i + 4]), cfg.wheel_torque_limit);
         out.wheels[i] = float(cfg.signs[i + 4]) * pd_.model_torque[i + 4];
+        pd_.torque_unclipped[i + 4] = cfg.wheel_kp[i] * (pd_.target[i + 4] - pd_.velocity[i + 4]);
     }
     if (profile == PolicyProfile::Jump) {
         for (auto& torque : out.hips)

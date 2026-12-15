@@ -1,4 +1,5 @@
 #include "idle_usb_recovery.hpp"
+#include "recovery_timing.hpp"
 #include "live_devices.hpp"
 #include "usb_roles.hpp"
 #ifdef DIRECT_NATIVE_SOCKETCAN
@@ -86,7 +87,7 @@ int standard_status(const std::string& path) {
     request.bRequestType = USB_DIR_IN | USB_TYPE_STANDARD | USB_RECIP_DEVICE;
     request.bRequest = USB_REQ_GET_STATUS;
     request.wLength = sizeof bytes;
-    request.timeout = 400;
+    request.timeout = static_cast<unsigned>(recovery_timing::usb_probe.count());
     request.data = bytes;
     const auto result = ioctl(fd.get(), USBDEVFS_CONTROL, &request);
     return result == 2 ? 0 : (result < 0 ? errno : EPROTO);
@@ -161,7 +162,7 @@ bool prepare_idle_usb(const LiveDeviceConfig& config, const std::atomic<bool>& s
     }
     if (stop.load())
         throw std::runtime_error("Stop requested before recovery");
-    // 启动进程独立复核两路。并行请求仍分别保留原有的 400 ms 超时。
+    // 启动和运行期共用同一单次 USB 请求超时，两路并行复核。
     auto rc_status = std::async(std::launch::async, standard_status, old.usb[1]);
     const auto imu = standard_status(old.usb[3]);
     const auto rc = rc_status.get();

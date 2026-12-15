@@ -97,6 +97,12 @@ FeedbackFrame decoded_feedback(int64_t now,
         out.hip_velocity[i] = hips[i].velocity_rad_s;
         out.hip_torque[i] = hips[i].torque_nm;
         out.hip_status[i] = hips[i].status_raw;
+        out.hip_mos_temperature[i] = hips[i].temp_mos;
+        out.hip_rotor_temperature[i] = hips[i].temp_rotor;
+        out.feedback_can_id[i] = hips[i].received_can_id;
+        out.feedback_source_timestamp_raw[i] = hips[i].source_timestamp_raw;
+        out.feedback_valid[i] = hips[i].seen && hips[i].continuity_valid;
+        out.feedback_payload[i] = hips[i].received_payload;
         out.motor_received_ns[i] = hips[i].received_ns;
         out.motors_valid &= hips[i].seen && hips[i].continuity_valid;
         out.hip_fault_confirmed |= hips[i].fault_confirmed(now);
@@ -107,6 +113,16 @@ FeedbackFrame decoded_feedback(int64_t now,
     }
     for (unsigned i = 0; i < 2; ++i) {
         out.wheel_velocity[i] = wheels[i].velocity_rad_s;
+        out.wheel_position[i] = wheels[i].continuous_rad;
+        out.wheel_current_raw[i] = wheels[i].current_raw;
+        out.wheel_hardware_current_raw[i] = wheels[i].hardware_current_raw;
+        out.wheel_hardware_rpm[i] = wheels[i].hardware_rpm;
+        out.wheel_hardware_encoder[i] = wheels[i].hardware_encoder;
+        out.wheel_temperature[i] = wheels[i].temperature;
+        out.feedback_can_id[i + 4] = wheels[i].received_can_id;
+        out.feedback_source_timestamp_raw[i + 4] = wheels[i].source_timestamp_raw;
+        out.feedback_valid[i + 4] = wheels[i].seen && wheels[i].continuity_valid;
+        out.feedback_payload[i + 4] = wheels[i].received_payload;
         out.motor_received_ns[i + 4] = wheels[i].received_ns;
         out.motors_valid &= wheels[i].seen && wheels[i].continuity_valid;
     }

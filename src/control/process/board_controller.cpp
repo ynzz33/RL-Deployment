@@ -262,7 +262,7 @@ struct BoardController::Impl {
         for (unsigned i = 0; i < 2; ++i)
             frame.wheel_vel[i] = in.wheel_velocity[i];
         frame.height_valid = Leg_Height_Estimate(&frame.left, &frame.right, &frame.height);
-        bool fresh = in.imu_valid && source_fresh(in.now_ns, in.imu_received_ns, config.imu_timeout_ns);
+        bool fresh = in.imu_valid && source_fresh(in.now_ns, in.imu_received_ns, config.serial_timeout_ns);
         for (auto time : in.motor_received_ns)
             fresh &= source_fresh(in.now_ns, time, config.active_dm_timeout_ns);
         frame.joint_ready = uint8_t(in.motors_valid && in.hips_enabled && fresh && !in.transport_fault &&
@@ -273,7 +273,7 @@ struct BoardController::Impl {
         frame.rc.online =
             uint8_t(manual ? manual->valid_at(in.now_ns)
                            : (in.remote_valid &&
-                              source_fresh(in.now_ns, in.remote_received_ns, config.remote_timeout_ns)));
+                              source_fresh(in.now_ns, in.remote_received_ns, config.serial_timeout_ns)));
         frame.rc.mode.strategy = request.mode == Mode::Lqr  ? CTRL_STRATEGY_LQR
                                  : request.mode == Mode::Rl ? CTRL_STRATEGY_RL
                                                             : CTRL_STRATEGY_DISABLE;
@@ -286,6 +286,17 @@ struct BoardController::Impl {
         rc_command = frame.rc;
         frame.entered_fallen = Control_Detection_Update(&frame);
         Control_Model_Prepare(&frame);
+        // RL仅调用observe，也必须发布本拍几何，不能沿用上次LQR快照。
+        diagnostic.body_pitch = state.imu.pitch;
+        diagnostic.body_roll = state.imu.roll;
+        diagnostic.yaw_rate = state.imu.gyro[2];
+        diagnostic.vertical_accel = frame.imu.accel_vertical;
+        diagnostic.measured_length = {frame.left.output.virtual_leg_length,
+                                      frame.right.output.virtual_leg_length};
+        diagnostic.measured_angle = {frame.left.output.virtual_leg_angle,
+                                     frame.right.output.virtual_leg_angle};
+        diagnostic.geometry_height = frame.height;
+        diagnostic.geometry_height_valid = frame.height_valid;
         diagnostic.observation_valid = control_condition.valid;
         diagnostic.air_valid = air_detection.valid;
         diagnostic.flight = air_detection.flight;
@@ -300,6 +311,8 @@ struct BoardController::Impl {
                                       frame.right.output.virtual_leg_length};
         diagnostic.measured_angle = {frame.left.output.virtual_leg_angle,
                                      frame.right.output.virtual_leg_angle};
+        diagnostic.geometry_height = frame.height;
+        diagnostic.geometry_height_valid = frame.height_valid;
         diagnostic.compensation_requested = frame.compensation_requested;
         diagnostic.spring_model_valid = frame.compensation.spring.valid;
         diagnostic.gravity_model_valid = frame.compensation.gravity.valid;
@@ -440,12 +453,12 @@ struct BoardController::Impl {
         const float base[4]{};
         compensation_debug_t debug{};
         result.valid = Leg_Compensation_Apply_Mode(&frame.compensation.spring,
-                                                    &gravity_term,
-                                                    base,
-                                                    model.hip.dm_trq_clamp,
-                                                    uint8_t(spring),
-                                                    result.hips.data(),
-                                                    &debug);
+                                                   &gravity_term,
+                                                   base,
+                                                   model.hip.dm_trq_clamp,
+                                                   uint8_t(spring),
+                                                   result.hips.data(),
+                                                   &debug);
         publish();
         diagnostic.compensation_saturated = debug.saturated;
         return result;

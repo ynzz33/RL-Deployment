@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include "control/process/process_status.hpp"
+#include "runtime/static_height_capture.hpp"
 
 namespace direct::control {
 enum class Mode {
@@ -17,9 +18,23 @@ enum class Mode {
 
 // 机器人关节顺序：左前髋、左后髋、右前髋、右后髋，再接左轮、右轮。
 struct FeedbackFrame {
+    std::array<DmCanFrame, 64> captured_can{};
+    unsigned captured_can_count = 0;
+    uint64_t captured_can_overflow = 0;
     int64_t now_ns = 0;
     std::array<float, 4> hip_position{}, hip_velocity{}, hip_torque{};
     std::array<float, 2> wheel_velocity{};
+    std::array<float, 2> wheel_position{};
+    std::array<int16_t, 2> wheel_current_raw{}, wheel_hardware_current_raw{}, wheel_hardware_rpm{};
+    std::array<uint16_t, 2> wheel_hardware_encoder{};
+    std::array<int8_t, 2> wheel_temperature{};
+    std::array<uint8_t, 4> hip_mos_temperature{}, hip_rotor_temperature{};
+    std::array<uint32_t, 6> feedback_can_id{};
+    std::array<uint64_t, 6> feedback_source_timestamp_raw{};
+    std::array<bool, 6> feedback_valid{};
+    std::array<std::array<uint8_t, 8>, 6> feedback_payload{};
+    std::array<int, 4> remote_channels{};
+    int remote_wheel = 0, remote_s1 = 0, remote_s2 = 0;
     std::array<int64_t, 6> motor_received_ns{-1, -1, -1, -1, -1, -1};
     ImuSample imu{};
     int64_t imu_received_ns = -1;
@@ -36,6 +51,8 @@ struct FeedbackFrame {
 };
 
 struct ControlRequest {
+    HeightCaptureState height_capture{};
+    float operator_vx_unclipped = 0, operator_yaw_unclipped = 0;
     Mode mode = Mode::Idle;
     float velocity = 0, yaw_rate = 0;
     float leg_length = Board_Default_Parameters().rc.len_init;
@@ -43,6 +60,9 @@ struct ControlRequest {
     bool spin = false;
     bool jump = false, jump_policy_standby = false;
     bool prearm_only = false; // 允许四髋使能，不请求控制力矩。
+    bool down_observe = false;
+    float down_height_command = 0; // 按当前模型限幅后的目标机高，m。
+    bool down_target_ready = false; // 仅表示指令达标，不代表已到沿或已落稳。
 };
 
 struct TorqueCommand {
@@ -51,8 +71,9 @@ struct TorqueCommand {
     bool valid = false;
 };
 enum class PolicyProfile {
-    Walk,
-    Jump
+    Walk = 0,
+    Jump = 1,
+    Down = 2
 };
 
 struct PolicyInput {
@@ -61,12 +82,28 @@ struct PolicyInput {
     uint64_t generation = 0, sequence = 0;
     int64_t requested_ns = 0;
     PolicyProfile profile = PolicyProfile::Walk;
+    int64_t queued_ns = 0; // 策略线程实际入队时间，仅记录，不用于动作期限。
 };
 
 struct PolicyResult {
     PolicyInput input{};
     std::array<float, action_size> action{};
     bool valid = false;
+    int64_t inference_begin_ns = 0, inference_end_ns = 0;
+};
+
+// 仅供异步日志：真实返回、采用动作和PD快照，不参与许可或控制计算。
+struct RlCapture {
+    bool pd_tick = false, applied_valid = false, result_event = false, result_accepted = false;
+    uint64_t latest_requested_sequence = 0, rejected_results = 0;
+    PolicyResult applied{}, returned{};
+    int64_t accepted_ns = 0, result_received_ns = 0, pd_begin_ns = 0, pd_end_ns = 0;
+    std::array<float, action_size> action_used{}, target{}, target_unclipped{}, torque_unclipped{},
+        torque_clipped{};
+    std::array<float, 3> body_gyro{}, body_acc_g{};
+    std::array<float, 4> pd_position{};
+    std::array<float, 6> pd_velocity{};
+    int64_t height_pd_hold_ns = 0;
 };
 enum class Status {
     Idle,
@@ -107,7 +144,10 @@ struct TickResult {
     BoardDiagnostics process{};
     std::optional<float> leg_length_reset;
     ControlRequest command{};
+    bool down_ramp_active = false;
+    float down_ramp_cap = 0.f;
     uint32_t scenario_phase = 0;
+    RlCapture capture{};
 };
 
 FeedbackFrame decoded_feedback(int64_t now,

@@ -44,7 +44,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/flash_silent.ps1
 
 2026-12-06：用户接好 Windows CMSIS-DAP 后，本固件已烧录，OpenOCD 返回 `Verified OK` 并复位运行。HEX SHA-256 为 `c00a5beb2d570f14f0d4363238d6566d278b2c65c3d657b2cbfbcd0eb061b8cc`。烧录前读取了完整 1MB Flash，备份位于 `../../../交接以及jetson/电机测试日志_20261206/双路FDCAN_只读排查/H7_烧录静默版前_完整Flash.bin`，SHA-256 为 `2e16c45a9c9eca6cf4e8d937b2f7127e2921ced267e47babd0c4080e8aefa899`。
 
-烧录后第一次采集短暂出现旧控制帧；随后独立采集未再观察到髋控制 ID 和 `0x200`，两轮反馈继续约1kHz。当时双路 SDK 打开阶段仍出现非法帧/通道号；后续已定位并修复 USB 跨块拆帧问题，四髋使能/失能及六电机反馈台架通过，详见 [SDK修复与台架记录](../../双路SDK异常帧修复与六电机测试.md)。静默复查只证明相应观察窗口，不等于已经验证全部硬件功能。
+烧录后第一次采集短暂出现旧控制帧；随后独立采集未再观察到髋控制 ID 和 `0x200`，两轮反馈继续约1kHz。当时双路 SDK 打开阶段仍出现非法帧/通道号；后续已定位并修复 USB 跨块拆帧问题，四髋使能/失能及六电机反馈台架通过，详见 [SDK修复与台架记录](../../docs/双路SDK异常帧修复与六电机测试.md)。静默复查只证明相应观察窗口，不等于已经验证全部硬件功能。
 
 同日后续台架复测：板上程序与静默HEX不一致，先读取当前完整1MB Flash备份，再重新构建本工程、烧录并获得 `Verified OK`，HEX仍为上述 `c00a5b...`。本次烧录前备份SHA-256为 `e3bff31672c1907ef8d810415112f0d25745bfb9c34f72a7a64dcb14ec226b8f`。
 

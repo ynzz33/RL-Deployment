@@ -1,7 +1,7 @@
 // 绑定设备身份，后台接收事件，并在发送边界执行最终检查。
 #include "live_devices.hpp"
 #include "dm_can_receiver.hpp"
-#include "serial.hpp"
+#include "io/serial/serial_receiver.hpp"
 #include "hi229.hpp"
 #include "dr16.hpp"
 #include "diagnostics/async_recorder.hpp"
@@ -62,22 +62,6 @@ public:
 private:
     int fd_ = -1;
 };
-
-struct Event {
-    enum class Kind {
-        Motor,
-        Imu,
-        Remote,
-        ImuReset,
-        ImuOpened,
-        RemoteReset
-    } kind = Kind::Motor;
-    DmCanFrame motor{};
-    ImuSample imu{};
-    Dr16Sample remote{};
-    int64_t received_ns = 0;
-    uint64_t generation = 0;
-};
 }
 
 struct LiveDevices::Impl {
@@ -97,15 +81,10 @@ struct LiveDevices::Impl {
 #else
     DmCanReceiver can;
 #endif
-    Serial imu_serial, remote_serial;
-    Hi229 imu_decoder;
-    Dr16 remote_decoder;
+    SerialReceiver<Hi229, ImuSample> imu;
+    SerialReceiver<Dr16, Dr16Sample> remote;
     LiveInput input;
-    SpscQueue<Event, 2048> events;
-    // 每个串口线程独占端口和解析器，控制线程按各自的代次消费。
-    SpscQueue<Event, 512> imu_events, remote_events;
-    std::atomic<bool> imu_open_failed{false}, remote_open_failed{false};
-    std::thread imu_worker, remote_worker;
+    SpscQueue<DmCanFrame, 2048> events;
     int can_index = -1;
     std::atomic<bool> stopping{false};
     std::atomic<bool> receiver_stopped{false};
@@ -114,12 +93,6 @@ struct LiveDevices::Impl {
     bool monitor_serial = false, serial_restart = false;
     int64_t restart_requested_ns = -1;
     std::array<int64_t, 4> restart_disable_ns{};
-    std::atomic<bool> reopen_silent_remote{false};
-    struct SerialProbe {
-        std::atomic<uint64_t> requested{0}, timed_out{0};
-        uint64_t checked = 0; // 只由对应的串口线程更新。
-    };
-    SerialProbe imu_probe, remote_probe;
     bool terminal_reported = false;
     std::atomic<DeviceFaultSource> first_fault{DeviceFaultSource::None};
     std::atomic<DeviceFaultSource> last_fault{DeviceFaultSource::None};
@@ -131,17 +104,6 @@ struct LiveDevices::Impl {
     std::atomic<uint64_t> can_clock_steps{0}, can_clock_discards{0};
     std::atomic<uint64_t> can_invalid_format{0}, can_timestamp_missing{0}, can_timestamp_invalid{0};
     std::atomic<int> can_last_invalid_role{-1};
-    ReceiveEpoch imu_epoch, remote_epoch;
-    std::atomic<ReceiveLinkState> imu_state{ReceiveLinkState::WaitingValid},
-        remote_state{ReceiveLinkState::WaitingValid};
-    std::atomic<uint64_t> imu_generation{0}, remote_generation{0}, imu_reopens{0}, remote_reopens{0},
-        imu_errors{0}, remote_errors{0};
-    std::atomic<int64_t> last_accepted_imu_ns{-1};
-    std::atomic<int64_t> imu_disconnect_ns{-1};
-    int64_t imu_opened_ns = -1;
-    int64_t seen_imu_disconnect_ns = -1, imu_recovery_start_ns = -1, imu_recovery_ready_ns = -1;
-    uint64_t accepted_imu_generation = 0, accepted_remote_generation = 0;
-    int64_t imu_timeout_ns, remote_timeout_ns;
     std::thread worker;
     Status send_failure = Status::TransportFault;
     SendDetail last_send{};
@@ -150,25 +112,31 @@ struct LiveDevices::Impl {
                   const ChassisConfig& chassis,
                   const std::atomic<bool>* stop_flag)
         : options(config), can_lock(config.can_serial), can_address(dual_can_usb_address(config.can_serial)),
-          stop(stop_flag), input(chassis), imu_timeout_ns(chassis.imu_timeout_ns),
-          remote_timeout_ns(chassis.remote_timeout_ns) {
+          stop(stop_flag),
+          imu({config.imu_device, 921600, false, chassis.serial_timeout_ns, DeviceFaultSource::ImuSerial,
+               &UsbRoles::imu, false}),
+          remote({config.rc_device, 100000, true, chassis.serial_timeout_ns, DeviceFaultSource::RemoteSerial,
+                  &UsbRoles::remote, true}),
+          input(chassis) {
 #ifdef DIRECT_NATIVE_SOCKETCAN
         hip_tx_timeout_ns = chassis.active_dm_timeout_ns;
         wheel_tx_timeout_ns = chassis.dji_timeout_ns;
 #endif
         if (!options.auto_usb && same_serial_device(config.imu_device, config.rc_device))
             throw std::invalid_argument("IMU and RC must use different serial devices");
-        std::string error;
-        for (const bool imu : {true, false}) {
-            if (open_serial(imu, error))
-                continue;
-            const std::string message = (imu ? "IMU: " : "DR16: ") + error;
+        const auto open_initial = [&](auto& receiver, const char* label) {
+            std::string error;
+            if (open_serial(receiver, error, true))
+                return;
+            const std::string message = label + error;
 #ifdef DIRECT_NATIVE_SOCKETCAN
             throw SocketCanStartupRetry(message);
 #else
             throw std::runtime_error(message);
 #endif
-        }
+        };
+        open_initial(imu, "IMU: ");
+        open_initial(remote, "DR16: ");
         // 恢复进程必须先完成新总线的归零、失能和新反馈验收。
         if (config.recovering_usb)
             ++transport_fault_epoch;
@@ -178,9 +146,8 @@ struct LiveDevices::Impl {
                 usb_lost = true;
                 throw std::runtime_error("CAN identity changed during startup");
             }
-            imu_opened_ns = now_ns();
-            imu_worker = std::thread(&Impl::serial_loop, this, true);
-            remote_worker = std::thread(&Impl::serial_loop, this, false);
+            start_serial(imu);
+            start_serial(remote);
             worker = std::thread(&Impl::receive, this);
         } catch (...) {
             stopping = true;
@@ -192,32 +159,37 @@ struct LiveDevices::Impl {
     }
 
     // 每次重开都重新取设备身份；打开期间发生换口或重新枚举时作废该次绑定。
-    bool open_serial(bool imu, std::string& error) {
-        auto& port = imu ? imu_serial : remote_serial;
-        const auto baud = imu ? 921600u : 100000u;
-        auto& failed = imu ? imu_open_failed : remote_open_failed;
+    template <class Receiver>
+    bool open_serial(Receiver& receiver, std::string& error, bool initial = false) {
+        auto& port = receiver.port;
+        const auto& endpoint = receiver.config;
+        auto& failed = receiver.open_failed;
         failed = false;
         const auto open = [&](const std::string& path) {
             errno = 0;
-            if (port.open(path, baud, !imu, error))
+            if (port.open(path, endpoint.baud, endpoint.even_parity, error))
                 return true;
             const auto code = errno;
             failed = code == EIO || code == ETIMEDOUT;
             return false;
         };
         if (!options.auto_usb)
-            return open(imu ? options.imu_device : options.rc_device);
+            return open(endpoint.path);
         try {
-            const auto before = discover_usb_roles(options.can_serial);
-            const auto& selected = imu ? before.imu : before.remote;
-            if (before.can.address != can_address)
-                throw std::runtime_error("CAN address changed during serial discovery");
+            const auto resolve = [&]() -> UsbRole {
+                if (!initial)
+                    return discover_serial_role(options.can_serial, can_address, endpoint.role);
+                const auto roles = discover_usb_roles(options.can_serial);
+                if (roles.can.address != can_address)
+                    throw std::runtime_error("CAN address changed during serial discovery");
+                return roles.*endpoint.role;
+            };
+            const auto selected = resolve();
             if (!open(selected.tty))
                 return false;
-            const auto after = discover_usb_roles(options.can_serial);
-            const auto& current = imu ? after.imu : after.remote;
+            const auto current = resolve();
             if (current.sys != selected.sys || current.address != selected.address ||
-                current.tty != selected.tty || after.can.address != can_address)
+                current.tty != selected.tty)
                 throw std::runtime_error("USB identity changed during serial open");
             return true;
         } catch (const std::runtime_error& ex) {
@@ -229,6 +201,7 @@ struct LiveDevices::Impl {
 
     void open_can() {
 #ifdef DIRECT_NATIVE_SOCKETCAN
+        can.set_reject_queue(options.can_rejects);
         can.open(options.can_serial, can_address, options.hip_dev_id, options.configure_can);
         can_index = 0;
 #else
@@ -244,7 +217,8 @@ struct LiveDevices::Impl {
         if (!can.start_devices(
                 {{can_index, DmCanReceiver::ChannelProfile::Fd1M4M, hip_channel},
                  {can_index, DmCanReceiver::ChannelProfile::DjiClassicCompatible, wheel_channel}},
-                error, true))
+                error,
+                true))
             throw std::runtime_error("Chassis buses: " + error);
 #endif
     }
@@ -299,10 +273,8 @@ struct LiveDevices::Impl {
     void join_workers() {
         if (worker.joinable())
             worker.join();
-        if (imu_worker.joinable())
-            imu_worker.join();
-        if (remote_worker.joinable())
-            remote_worker.join();
+        imu.join();
+        remote.join();
     }
 
     void stop_receiver() {
@@ -362,153 +334,20 @@ struct LiveDevices::Impl {
         return receiver_stopped.load() || transport_fault_epoch.load() != withdrawn_epoch.load();
     }
 
-    bool imu_recovery_pending() const noexcept {
-        const auto disconnected = imu_disconnect_ns.load();
-        return disconnected >= 0 && (disconnected != seen_imu_disconnect_ns || imu_recovery_ready_ns < 0);
-    }
-
-    void push(const Event& event) {
-        bool accepted;
-        if (event.kind == Event::Kind::Motor)
-            accepted = events.push(event);
-        else if (event.kind == Event::Kind::Remote || event.kind == Event::Kind::RemoteReset)
-            accepted = remote_events.push(event);
-        else
-            accepted = imu_events.push(event);
-        if (!accepted)
-            fail(DeviceFaultSource::Queue);
-    }
-
-    void reset_serial(bool imu) {
-        Event reset{};
-        reset.kind = imu ? Event::Kind::ImuReset : Event::Kind::RemoteReset;
-        reset.generation = imu ? imu_epoch.generation() : remote_epoch.generation();
-        push(reset);
-        if (imu)
-            imu_decoder.reset();
-        else
-            remote_decoder.reset();
-    }
-
-    void publish_link(bool imu) noexcept {
-        if (imu) {
-            imu_generation.store(imu_epoch.generation());
-            imu_state.store(imu_epoch.state());
-        } else {
-            remote_generation.store(remote_epoch.generation());
-            remote_state.store(remote_epoch.state());
-        }
-    }
-
-    void serial_loop(bool imu) noexcept {
-        try {
-            while (!stopping.load() && !receiver_stopped.load() && !(stop && stop->load())) {
-                receive_serial(imu);
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
-            }
-        } catch (...) {
-            fail(DeviceFaultSource::ReceiverException);
-            receiver_stopped = true;
-        }
-    }
-
-    void receive_serial(bool imu) {
-        // 处理重连时机和协议失效，读取字节后按 IMU/遥控类型解析并入队。
-        if (stopping.load() || (stop && stop->load(std::memory_order_acquire)))
-            return;
-        auto& port = imu ? imu_serial : remote_serial;
-        auto& epoch = imu ? imu_epoch : remote_epoch;
-        const auto current = now_ns();
-        std::string error;
-        if (!imu && reopen_silent_remote.exchange(false) && epoch.state() == ReceiveLinkState::WaitingValid) {
-            port.close();
-            epoch.disconnected(current, 0);
-            reset_serial(false);
-        }
-        if (imu && epoch.state() != ReceiveLinkState::Disconnected) {
-            constexpr int64_t imu_reopen_silence_ns = 3000000000LL;
-            const auto last_progress = std::max(imu_opened_ns, last_accepted_imu_ns.load());
-            if (current - last_progress > imu_reopen_silence_ns) {
-                // TTY 可保持打开却失去 USB 接收；重开只恢复收帧，不清除控制故障。
-                port.close();
-                epoch.disconnected(current, 0);
-                reset_serial(true);
-            }
-        }
-        if (epoch.state() == ReceiveLinkState::Disconnected) {
-            auto& probe = imu ? imu_probe : remote_probe;
-            const auto generation = epoch.generation();
-            if (options.serial_timeout_probe && probe.checked != generation &&
-                probe.requested.load() == generation && !epoch.retry_due(current)) {
-                probe.checked = generation;
-                if (options.serial_timeout_probe(options.can_serial, can_address, imu))
-                    probe.timed_out.store(generation);
-                return;
-            }
-            if (!epoch.retry_due(current))
-                return;
-            probe.timed_out.store(0);
-            if (imu)
-                ++imu_reopens;
-            else
-                ++remote_reopens;
-            const bool opened = open_serial(imu, error);
-            const auto finished = now_ns();
-            epoch.reopened(opened, finished);
-            if (imu && opened) {
-                imu_opened_ns = finished;
-                Event restart{};
-                restart.kind = Event::Kind::ImuOpened;
-                restart.generation = epoch.generation();
-                push(restart);
-            }
-            publish_link(imu);
-            return;
-        }
-        // 先按控制超时使反馈失效；只有较长的 IMU 停更触发主动重开。
-        if (epoch.expire(current, imu ? imu_timeout_ns : remote_timeout_ns))
-            reset_serial(imu);
-        uint8_t bytes[512];
-        const auto count = port.read(bytes, sizeof bytes, 0, error);
-        if (count < 0) {
-            if (imu) {
-                imu_disconnect_ns.store(now_ns());
-                note_fault(DeviceFaultSource::ImuSerial);
-                ++imu_errors;
-            } else {
-                fail(DeviceFaultSource::RemoteSerial);
-                ++remote_errors;
-            }
-            epoch.disconnected(now_ns());
-            reset_serial(imu);
-            publish_link(imu);
-            port.close();
-            return;
-        }
-        if (count > 0) {
-            const int64_t received = now_ns();
-            if (imu)
-                imu_decoder.feed(bytes, std::size_t(count), [&](const ImuSample& sample) {
-                    epoch.valid(received);
-                    Event event{};
-                    event.kind = Event::Kind::Imu;
-                    event.imu = sample;
-                    event.received_ns = received;
-                    event.generation = epoch.generation();
-                    push(event);
-                });
-            else
-                remote_decoder.feed(bytes, std::size_t(count), [&](const Dr16Sample& sample) {
-                    epoch.valid(received);
-                    Event event{};
-                    event.kind = Event::Kind::Remote;
-                    event.remote = sample;
-                    event.received_ns = received;
-                    event.generation = epoch.generation();
-                    push(event);
-                });
-        }
-        publish_link(imu);
+    template <class Receiver>
+    void start_serial(Receiver& receiver) {
+        receiver.start(
+            [this] { return stopping.load() || receiver_stopped.load() || (stop && stop->load()); },
+            [this, &receiver](std::string& error) { return open_serial(receiver, error); },
+            [this, &receiver] {
+                return options.serial_timeout_probe &&
+                       options.serial_timeout_probe(options.can_serial, can_address, receiver.config.role == &UsbRoles::imu);
+            },
+            [this](DeviceFaultSource source) {
+                fail(source);
+                if (source == DeviceFaultSource::ReceiverException)
+                    receiver_stopped = true;
+            });
     }
 
     void collect() {
@@ -520,12 +359,11 @@ struct LiveDevices::Impl {
             }
             if (frame.direction_raw)
                 continue; // 本地发送完成不算电机反馈；将双路物理通道映射为髋/轮解码角色。
-            Event event{};
-            event.kind = Event::Kind::Motor;
-            event.motor = frame;
-            event.motor.device_index = frame.channel == hip_channel ? 0 : 1;
-            event.motor.channel = 0;
-            push(event);
+            auto motor = frame;
+            motor.device_index = frame.channel == hip_channel ? 0 : 1;
+            motor.channel = 0;
+            if (!events.push(motor))
+                fail(DeviceFaultSource::Queue);
         }
         const auto stats = can.stats();
         if (stats.clock_steps != can_clock_steps.load())
@@ -605,8 +443,18 @@ void verify_socketcan_startup(LiveDevices& devices,
         check(!stop.load() && devices.read(now_ns(), current), "D16 check: stop or receiver shutdown");
         return current.feedback;
     };
-    const auto report_can = [&] {
+    const auto report_startup = [&] {
         const auto diag = devices.diagnostics();
+        const auto serial = [](const char* role, const SerialRxDiagnostics& s) {
+            std::cerr << "D16 startup serial role=" << role << " rx_bytes=" << s.bytes
+                      << " last_byte_ns=" << s.last_byte_ns << " decoded=" << s.decoded
+                      << " decode_errors=" << s.decode_errors << " sync_skips=" << s.sync_skips
+                      << " crc_errors=" << s.crc_errors << " invalid_payloads=" << s.invalid_payloads
+                      << " accepted=" << s.accepted << " rejected=" << s.rejected
+                      << " queue_drops=" << s.queue_drops << " open_failures=" << s.open_failures << '\n';
+        };
+        serial("imu", diag.imu_rx);
+        serial("rc", diag.remote_rx);
         std::cerr << "D16 startup CAN clock_steps=" << diag.can_clock_steps
                   << " clock_discards=" << diag.can_clock_discards << " invalid=" << diag.can_invalid
                   << " invalid_format=" << diag.can_invalid_format << " timestamp_missing=" << diag.can_timestamp_missing
@@ -615,11 +463,11 @@ void verify_socketcan_startup(LiveDevices& devices,
     };
     const auto healthy = [&](const FeedbackFrame& f) {
         if (f.transport_fault || devices.failed()) {
-            report_can();
+            report_startup();
             throw SocketCanStartupRetry("D16 check: transport fault");
         }
-        return feedback_deadline_status(f, cfg, false) == Status::Running &&
-               !f.imu_recovery_pending && !f.hip_fault_confirmed && !f.hips_enabled;
+        return feedback_deadline_status(f, cfg, false) == Status::Running && !f.imu_recovery_pending &&
+               !f.hip_fault_confirmed && !f.hips_enabled;
     };
     const auto withdraw = [&] {
         TickResult end{};
@@ -627,7 +475,8 @@ void verify_socketcan_startup(LiveDevices& devices,
         MotorOutput sender(cfg);
         const auto result = sender.apply(end, devices, &stop);
         check(!result.fault_latched && !result.interrupted && result.disable_accepted == 4 &&
-                  result.zero_accepted == 5, "D16 check: failed 5+4 withdrawal");
+                  result.zero_accepted == 5,
+              "D16 check: failed 5+4 withdrawal");
     };
 
     // USB 重建时构造函数预置了待撤出代次。先完成该代次，不能当成新故障退出。
@@ -635,7 +484,8 @@ void verify_socketcan_startup(LiveDevices& devices,
         const auto first = sample();
         const auto diag = devices.diagnostics();
         check(first.transport_fault && diag.transport_fault_epoch == 1 &&
-                  diag.first_fault == DeviceFaultSource::None, "D16 check: unexpected USB recovery fault");
+                  diag.first_fault == DeviceFaultSource::None,
+              "D16 check: unexpected USB recovery fault");
         const auto start = now_ns();
         withdraw();
         while (!devices.trial_tx_clear()) {
@@ -648,7 +498,7 @@ void verify_socketcan_startup(LiveDevices& devices,
     }
 
     // 有效遥控与档位分开处理，启动阶段不发使能，不缓存投入请求。
-    constexpr auto readiness_window = std::chrono::seconds(8);
+    constexpr auto readiness_window = recovery_timing::readiness;
     auto deadline = Clock::now() + readiness_window;
     auto since = Clock::now();
     for (;;) {
@@ -656,16 +506,16 @@ void verify_socketcan_startup(LiveDevices& devices,
         const auto current = Clock::now();
         if (!healthy(f))
             since = current;
-        if (current - since >= std::chrono::seconds(1))
+        if (current - since >= recovery_timing::healthy)
             break;
         if (current >= deadline) {
-            const bool rc = f.remote_valid && source_fresh(f.now_ns, f.remote_received_ns, cfg.remote_timeout_ns);
+            const bool rc = f.remote_valid && source_fresh(f.now_ns, f.remote_received_ns, cfg.serial_timeout_ns);
             const bool imu = f.imu_valid && !f.imu_sensor_counter_fault && !f.imu_recovery_pending &&
-                             source_fresh(f.now_ns, f.imu_received_ns, cfg.imu_timeout_ns);
+                             source_fresh(f.now_ns, f.imu_received_ns, cfg.serial_timeout_ns);
             const bool left = source_fresh(f.now_ns, f.motor_received_ns[4], cfg.dji_timeout_ns);
             const bool right = source_fresh(f.now_ns, f.motor_received_ns[5], cfg.dji_timeout_ns);
             const auto diag = devices.diagnostics();
-            report_can();
+            report_startup();
             std::cerr << "D16 startup feedback rc=" << rc << " imu=" << imu << " left_wheel=" << left
                       << " right_wheel=" << right << " hips_enabled=" << f.hips_enabled
                       << " rc_reopens=" << diag.remote_reopen_attempts
@@ -709,12 +559,12 @@ void verify_socketcan_startup(LiveDevices& devices,
                 break;
             std::this_thread::sleep_for(std::chrono::microseconds(150));
         }
-        std::cout << "D16 verify pass=" << pass << " disabled=4/4 pending=0 elapsed_us="
-                  << (now_ns() - start) / 1000 << std::endl;
+        std::cout << "D16 verify pass=" << pass
+                  << " disabled=4/4 pending=0 elapsed_us=" << (now_ns() - start) / 1000 << std::endl;
     }
     devices.report_ready_rx();
     check(healthy(sample()), "D16 check: not ready");
-    report_can();
+    report_startup();
     std::cout << "D16 READY; following fresh RC switches" << std::endl;
 }
 #endif
@@ -766,10 +616,10 @@ bool LiveDevices::verify_serial_withdrawal(const LoopStats& stats, const Chassis
     const auto deadline = now_ns() + config.active_dm_timeout_ns;
     while (!(x.stop && x.stop->load()) && !x.io_fault() && now_ns() < deadline) {
         x.collect_tx(now_ns());
-        Event event{};
+        DmCanFrame event{};
         for (unsigned n = 0; n < 2048 && x.events.pop(event); ++n)
-            if (event.motor.host_monotonic_ns >= x.restart_requested_ns)
-                x.input.motor(event.motor);
+            if (event.host_monotonic_ns >= x.restart_requested_ns)
+                x.input.motor(event);
         const auto feedback = x.input.snapshot(now_ns());
         bool confirmed = trial_tx_clear() && !feedback.hip_fault_confirmed;
         for (unsigned i = 0; i < 4; ++i)
@@ -823,14 +673,16 @@ LiveDeviceDiagnostics LiveDevices::diagnostics() const noexcept {
     result.can_timestamp_missing = x.can_timestamp_missing.load();
     result.can_timestamp_invalid = x.can_timestamp_invalid.load();
     result.can_last_invalid_role = x.can_last_invalid_role.load();
-    result.imu_state = x.imu_state.load();
-    result.remote_state = x.remote_state.load();
-    result.imu_generation = x.imu_generation.load();
-    result.remote_generation = x.remote_generation.load();
-    result.imu_reopen_attempts = x.imu_reopens.load();
-    result.remote_reopen_attempts = x.remote_reopens.load();
-    result.imu_serial_errors = x.imu_errors.load();
-    result.remote_serial_errors = x.remote_errors.load();
+    result.imu_state = x.imu.state.load();
+    result.remote_state = x.remote.state.load();
+    result.imu_generation = x.imu.generation.load();
+    result.remote_generation = x.remote.generation.load();
+    result.imu_reopen_attempts = x.imu.reopens.load();
+    result.remote_reopen_attempts = x.remote.reopens.load();
+    result.imu_serial_errors = x.imu.errors.load();
+    result.remote_serial_errors = x.remote.errors.load();
+    result.imu_rx = x.imu.diagnostics();
+    result.remote_rx = x.remote.diagnostics();
     return result;
 }
 
@@ -843,76 +695,33 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     x.collect_tx(now);
     x.slot = 0;
 #endif
-    const auto imu_disconnect = x.imu_disconnect_ns.load();
-    const bool new_imu_disconnect = imu_disconnect != x.seen_imu_disconnect_ns;
-    if (new_imu_disconnect) {
-        x.seen_imu_disconnect_ns = imu_disconnect;
-        x.imu_recovery_start_ns = x.imu_recovery_ready_ns = -1;
-        x.input.invalidate_imu();
+    std::array<DmCanFrame, 64> captured_can{};
+    unsigned captured_count = 0;
+    uint64_t captured_overflow = 0;
+    DmCanFrame event{};
+    for (unsigned n = 0; n < 2048 && x.events.pop(event); ++n) {
+        if (captured_count < captured_can.size())
+            captured_can[captured_count++] = event;
+        else
+            ++captured_overflow;
+        x.input.motor(event);
     }
-    Event event{};
-    const auto consume = [&](const Event& event) {
-        switch (event.kind) {
-        case Event::Kind::Motor:
-            x.input.motor(event.motor);
-            break;
-        case Event::Kind::Imu: {
-            if (event.generation < x.accepted_imu_generation || event.received_ns <= x.seen_imu_disconnect_ns)
-                break;
-            if (event.generation > x.accepted_imu_generation)
-                x.input.invalidate_imu();
-            x.accepted_imu_generation = event.generation;
-            if (x.input.imu(event.imu, event.received_ns)) {
-                const auto previous = x.last_accepted_imu_ns.exchange(event.received_ns);
-                if (x.seen_imu_disconnect_ns >= 0 && x.imu_recovery_ready_ns < 0) {
-                    if (x.imu_recovery_start_ns < 0 ||
-                        !source_fresh(event.received_ns, previous, x.imu_timeout_ns))
-                        x.imu_recovery_start_ns = event.received_ns;
-                    // 新代次保持一个反馈期限的连续有效样本，才开始等待遥控关闭帧。
-                    if (event.received_ns - x.imu_recovery_start_ns >= x.imu_timeout_ns)
-                        x.imu_recovery_ready_ns = event.received_ns;
-                }
-            }
-            break;
-        }
-        case Event::Kind::Remote:
-            if (event.generation < x.accepted_remote_generation)
-                break;
-            if (event.generation > x.accepted_remote_generation)
-                x.input.invalidate_remote();
-            x.accepted_remote_generation = event.generation;
-            x.input.remote(event.remote, event.received_ns);
-            break;
-        case Event::Kind::ImuOpened:
-            if (event.generation >= x.accepted_imu_generation)
-                x.input.imu_reopened();
-            break;
-        case Event::Kind::ImuReset:
-            x.accepted_imu_generation = std::max(x.accepted_imu_generation, event.generation);
-            x.input.invalidate_imu();
-            if (x.imu_recovery_ready_ns < 0)
-                x.imu_recovery_start_ns = -1;
-            break;
-        case Event::Kind::RemoteReset:
-            x.accepted_remote_generation = std::max(x.accepted_remote_generation, event.generation);
-            x.input.invalidate_remote();
-            break;
-        }
-    };
-    for (unsigned n = 0; n < 2048 && x.events.pop(event); ++n)
-        consume(event);
-    for (unsigned n = 0; n < 512 && x.imu_events.pop(event); ++n)
-        consume(event);
-    for (unsigned n = 0; n < 512 && x.remote_events.pop(event); ++n)
-        consume(event);
+    x.imu.consume([&] { x.input.invalidate_imu(); }, [&] { x.input.imu_reopened(); },
+                  [&](const ImuSample& sample, int64_t ns) { return x.input.imu(sample, ns); });
+    x.remote.consume([&] { x.input.invalidate_remote(); }, [] {},
+                     [&](const Dr16Sample& sample, int64_t ns) { return x.input.remote(sample, ns); });
     // 2. 保留各路真实反馈，通信故障由独立代次阻止出力。
     // 接收事件可能晚于本拍起点到达，快照使用重新获取的当前时刻。
     now = std::max(now, now_ns());
     result.feedback = x.input.snapshot(now);
+    result.feedback.captured_can = captured_can;
+    result.feedback.captured_can_count = captured_count;
+    result.feedback.captured_can_overflow = captured_overflow;
     x.observed_fault_epoch = x.transport_fault_epoch.load();
     // 最后一拍保留故障快照和撤出结果，下一拍结束控制循环。
     x.terminal_reported = x.receiver_stopped.load();
-    result.feedback.transport_fault |= x.terminal_reported || x.observed_fault_epoch != x.withdrawn_epoch.load();
+    result.feedback.transport_fault |=
+        x.terminal_reported || x.observed_fault_epoch != x.withdrawn_epoch.load();
 #ifdef DIRECT_NATIVE_SOCKETCAN
     if (!x.can.healthy()) {
         result.feedback.transport_fault = true;
@@ -922,34 +731,46 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
         }
     }
 #endif
+    // 通信故障期间只重试归零和失能，不重放动作。
     result.retry_withdrawal = result.feedback.transport_fault && now >= x.retry_withdrawal_ns;
     if (result.retry_withdrawal)
-        x.retry_withdrawal_ns = now + ReceiveEpoch::reopen_interval_ns;
-    result.feedback.imu_recovery_pending = new_imu_disconnect || x.imu_recovery_pending();
-    result.feedback.imu_recovery_ready_ns = x.imu_recovery_ready_ns;
+        x.retry_withdrawal_ns = now + recovery_timing::ns(recovery_timing::withdrawal_retry);
+    result.feedback.imu_recovery_pending = x.imu.pending();
+    result.feedback.imu_recovery_ready_ns = x.imu.ready_ns();
     result.feedback.imu_valid &= !result.feedback.imu_recovery_pending;
+    result.feedback.remote_valid &= !x.remote.pending();
     if (x.monitor_serial && !x.terminal_reported && !(x.stop && x.stop->load())) {
         const auto& f = result.feedback;
-        const bool both_stale = !source_fresh(now, f.remote_received_ns, x.remote_timeout_ns) &&
-                                !source_fresh(now, f.imu_received_ns, x.imu_timeout_ns);
+        const bool both_stale = !source_fresh(now, f.remote_received_ns, x.remote.config.timeout_ns) &&
+                                !source_fresh(now, f.imu_received_ns, x.imu.config.timeout_ns);
         // 两路明确断开就并行探测；过期判定和撤出确认仍是升级的必要条件。
         bool paired_timeout = false;
         if (x.options.serial_timeout_probe &&
-            x.imu_state.load() == ReceiveLinkState::Disconnected &&
-            x.remote_state.load() == ReceiveLinkState::Disconnected) {
-            const auto imu_epoch = x.imu_generation.load();
-            const auto rc_epoch = x.remote_generation.load();
-            x.imu_probe.requested.store(imu_epoch);
-            x.remote_probe.requested.store(rc_epoch);
-            paired_timeout = both_stale && imu_epoch && rc_epoch && x.imu_probe.timed_out.load() == imu_epoch &&
-                             x.remote_probe.timed_out.load() == rc_epoch;
+            x.imu.state.load() == ReceiveLinkState::Disconnected &&
+            x.remote.state.load() == ReceiveLinkState::Disconnected) {
+            const auto imu_epoch = x.imu.generation.load();
+            const auto rc_epoch = x.remote.generation.load();
+            x.imu.probe_requested.store(imu_epoch);
+            x.remote.probe_requested.store(rc_epoch);
+            paired_timeout = both_stale && imu_epoch && rc_epoch && x.imu.probe_timed_out.load() == imu_epoch &&
+                             x.remote.probe_timed_out.load() == rc_epoch;
+            if (paired_timeout) {
+                x.imu.paired_timeout_generation.store(imu_epoch);
+                x.remote.paired_timeout_generation.store(rc_epoch);
+            }
+        } else {
+            // 任一路已重开，另一条不再为等候联合判定而推迟重试。
+            if (x.imu.probe_requested.load()) {
+                x.imu.paired_timeout_generation.store(0);
+                x.imu.probe_requested.store(0);
+            }
+            if (x.remote.probe_requested.load()) {
+                x.remote.paired_timeout_generation.store(0);
+                x.remote.probe_requested.store(0);
+            }
         }
-        const auto action = x.serial_recovery.update(now, both_stale, x.imu_reopens.load(), x.remote_reopens.load(),
-                                                    x.imu_open_failed.load() && x.remote_open_failed.load());
-        if (!both_stale)
-            x.reopen_silent_remote.store(false);
-        if (action == DualSerialRecovery::Action::ReopenRemote)
-            x.reopen_silent_remote.store(true);
+        const auto action = x.serial_recovery.update(now, both_stale, x.imu.reopens.load(), x.remote.reopens.load(),
+                                                    x.imu.open_failed.load() && x.remote.open_failed.load());
         if ((paired_timeout || action == DualSerialRecovery::Action::Restart) && !f.imu_sensor_counter_fault &&
             !f.hip_fault_confirmed && trial_tx_clear()) {
             x.serial_restart = true;
@@ -957,7 +778,8 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
             return false; // 走控制循环的统一撤出，收尾完成后才允许重建。
         }
     }
-    result.request = x.input.request(now, x.options.rc_verified, x.options.normal_pose_confirmed);
+    result.request = x.input.request(now, x.options.rc_verified && !x.remote.pending(),
+                                     x.options.normal_pose_confirmed);
 #ifdef DIRECT_NATIVE_SOCKETCAN
     if (x.awaiting_withdrawal)
         result.request = {};
@@ -1046,7 +868,9 @@ bool LiveDevices::submit_frame(const MotorFrame& frame, SubmissionKind kind) noe
             return reject(Status::Stopped, SendReason::Stopped);
         if (x.io_fault())
             return reject(Status::TransportFault, SendReason::LatchedFault);
-        if (x.imu_recovery_pending())
+        if (x.remote.pending())
+            return reject(Status::RemoteTimeout, SendReason::InputRejected);
+        if (x.imu.pending())
             return reject(Status::ImuTimeout, SendReason::InputRejected);
         return true;
     };

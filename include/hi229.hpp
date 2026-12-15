@@ -14,6 +14,7 @@ struct ImuSample {
 
 struct ImuStats {
     uint64_t bytes = 0, frames = 0, crc_errors = 0, invalid = 0;
+    uint64_t sync_skips = 0;
 };
 
 // 输入原始字节，输出传感器原始坐标，不进行机器人坐标映射。
@@ -30,6 +31,9 @@ public:
     const ImuStats& stats() const {
         return stats_;
     }
+    uint64_t decode_errors() const noexcept { return stats_.crc_errors + stats_.invalid; }
+    uint64_t crc_errors() const noexcept { return stats_.crc_errors; }
+    uint64_t sync_skips() const noexcept { return stats_.sync_skips; }
 
 private:
     std::vector<uint8_t> buffer_;

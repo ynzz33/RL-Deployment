@@ -29,10 +29,12 @@ void Dr16::feed(const uint8_t* data,
         bool valid = decode(buffer_.data(), first);
         if (!synchronized_ &&
             !(valid && decode(buffer_.data() + 18, second) && decode(buffer_.data() + 36, third))) {
+            ++sync_skips_;
             buffer_.erase(buffer_.begin());
             continue;
         }
         if (!valid) {
+            ++decode_errors_;
             synchronized_ = false;
             buffer_.erase(buffer_.begin());
             continue;

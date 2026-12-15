@@ -1,13 +1,20 @@
 // 正式设备入口：解析参数、建立日志与设备，再启动控制循环。
 #include "io/live_devices.hpp"
+#include "io/recovery_timing.hpp"
 #include "io/idle_usb_recovery.hpp"
 #include "io/usb_roles.hpp"
+#include "io/usb_discovery_wait.hpp"
 #include "io/file_identity.hpp"
 #include "control/rl/tensorrt_policy.hpp"
+#include "control/rl/policy_router.hpp"
 #include "diagnostics/async_recorder.hpp"
 #include "diagnostics/log_session.hpp"
 #include "diagnostics/record_audit.hpp"
+#include "diagnostics/serial_audit.hpp"
+#include "diagnostics/rl_capture.hpp"
 #ifdef DIRECT_NATIVE_SOCKETCAN
+#include "diagnostics/power_recorder.hpp"
+#include "diagnostics/can_reject_log.hpp"
 #include "io/can/socketcan_identity.hpp"
 #include <unistd.h>
 #else
@@ -21,7 +28,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <csignal>
+#include <cstring>
 #include <iostream>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -53,6 +62,8 @@ void usage() {
         << "  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
+        << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
+        << "  [--down-observe] legacy Walk-only descent mode, mutually exclusive with --down-engine\n"
         << entry_name << " --check-communications --can-serial DUAL_SERIAL --imu PATH --rc PATH\n"
         << "  [--duration-ms N] observes feedback only; no model, motor enable, or motor commands.\n"
         << "  [--recover-idle-usb] startup only, requires a physically disarmed chassis.\n"
@@ -77,15 +88,25 @@ int integer(const std::string& text, int minimum, int maximum) {
 struct LogFile {
     FILE* file = nullptr;
     LogSession& session;
+    std::array<char, 65536> csv_buffer{};
+    unsigned pending_rows = 0;
+    bool previous_fault = false;
+    RlCaptureLog capture;
 
-    explicit LogFile(const std::string& path, LogSession& owner) : session(owner) {
+    LogFile(const std::string& path, LogSession& owner, bool observe_down)
+        : session(owner), capture(path, observe_down) {
         file = std::fopen(path.c_str(), "wx");
         if (!file)
             throw std::runtime_error("Cannot exclusively create control log");
+        if (std::setvbuf(file, csv_buffer.data(), _IOFBF, csv_buffer.size()) != 0) {
+            std::fclose(file);
+            file = nullptr;
+            throw std::runtime_error("Cannot buffer control log");
+        }
         if (std::fprintf(
                 file,
-                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid\n",
-                record_audit_columns) < 0 ||
+                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns%s,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid\n",
+                record_audit_columns, serial_audit_columns) < 0 ||
             std::fflush(file) != 0) {
             std::fclose(file);
             file = nullptr;
@@ -99,6 +120,7 @@ struct LogFile {
     }
 
     void finish() {
+        capture.finish();
         session.sync(file, true);
         const int result = std::fclose(file);
         file = nullptr;
@@ -228,6 +250,7 @@ struct LogFile {
                          unsigned(f.imu_recovery_pending),
                          static_cast<long long>(f.imu_recovery_ready_ns)) < 0)
             throw std::runtime_error("Log IMU recovery write failed");
+        write_serial_audit(file, receiver);
         if (std::fprintf(file,
                          ",%u,%llu,%llu,%llu,%llu,%d,%llu,%llu,%llu,%llu,%llu\n",
                          unsigned(receiver.last_fault),
@@ -240,9 +263,17 @@ struct LogFile {
                          static_cast<unsigned long long>(receiver.can_clock_discards),
                          static_cast<unsigned long long>(receiver.can_errors),
                          static_cast<unsigned long long>(receiver.can_drops),
-                         static_cast<unsigned long long>(receiver.can_invalid)) < 0 ||
-            std::fflush(file) != 0)
-            throw std::runtime_error("Log flush failed");
+                         static_cast<unsigned long long>(receiver.can_invalid)) < 0)
+            throw std::runtime_error("Log CAN diagnostics write failed");
+        // 仅后台线程批量刷新。故障首拍和撤出立即刷新，磁盘同步仍由 session 负责。
+        const bool fault = t.fault_latched || f.transport_fault || o.fault_latched;
+        if (++pending_rows >= 32 || (fault && !previous_fault) || o.withdrawn) {
+            if (std::fflush(file) != 0)
+                throw std::runtime_error("Log flush failed");
+            pending_rows = 0;
+        }
+        previous_fault = fault;
+        capture.write(record);
         session.sync(file);
     }
 };
@@ -300,8 +331,8 @@ int check_communications(const LiveDeviceConfig& devices_config,
             return timestamp >= 0 && f.now_ns >= timestamp && f.now_ns - timestamp <= timeout;
         };
         const bool current = !f.transport_fault && f.imu_valid && f.remote_valid &&
-                             fresh(stamp[0], config.imu_timeout_ns) &&
-                             fresh(stamp[1], config.remote_timeout_ns) &&
+                             fresh(stamp[0], config.serial_timeout_ns) &&
+                             fresh(stamp[1], config.serial_timeout_ns) &&
                              fresh(stamp[2], config.dji_timeout_ns) && fresh(stamp[3], config.dji_timeout_ns);
         if (current) {
             if (!ready) {
@@ -331,9 +362,7 @@ int check_communications(const LiveDeviceConfig& devices_config,
 }
 
 static int run_entry(int argc, char** argv) {
-#ifdef DIRECT_NATIVE_SOCKETCAN
     bool managed_startup_recovery = false;
-#endif
     try {
         if (argc == 2 && std::string(argv[1]) == "--help") {
             usage();
@@ -342,7 +371,7 @@ static int run_entry(int argc, char** argv) {
         // 1. 解析运行参数，核对设备身份、遥控确认和调度要求。
         std::map<std::string, std::string> args;
         bool run = false, check = false, recover_usb = false, rc_verified = false, normal = false;
-        bool auto_usb = false;
+        bool auto_usb = false, static_capture = false, down_observe = false;
         LiveDeviceConfig devices_config;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
@@ -374,16 +403,26 @@ static int run_entry(int argc, char** argv) {
 #endif
             } else if (option == "--rc-verified") {
                 rc_verified = true;
+            } else if (option == "--down-observe") {
+                if (down_observe)
+                    throw std::invalid_argument("Duplicate --down-observe");
+                down_observe = true;
+            } else if (option == "--static-height-capture") {
+                if (static_capture)
+                    throw std::invalid_argument("Duplicate --static-height-capture");
+                static_capture = true;
             } else if (option == "--normal-pose-confirmed") {
                 normal = true;
             } else {
-                const std::array<std::string, 11> names{"--can-serial",
+                const std::array<std::string, 13> names{"--can-serial",
                                                         "--imu",
                                                         "--rc",
                                                         "--engine",
                                                         "--engine-sha256",
                                                         "--jump-engine",
                                                         "--jump-engine-sha256",
+                                                        "--down-engine",
+                                                        "--down-engine-sha256",
                                                         "--log",
                                                         "--cpu",
                                                         "--fifo-priority",
@@ -393,6 +432,12 @@ static int run_entry(int argc, char** argv) {
                     throw std::invalid_argument("Unknown, missing or duplicate argument: " + option);
             }
         }
+        if (args.count("--down-engine") != args.count("--down-engine-sha256") ||
+            (args.count("--down-engine") && (!run || down_observe || static_capture)))
+            throw std::invalid_argument("Down needs an engine pair in --run, without capture or observe mode");
+        if (down_observe && (!run || static_capture))
+            throw std::invalid_argument("--down-observe requires --run without --static-height-capture");
+        down_observe = down_observe || args.count("--down-engine");
         if (run == check || (run && !rc_verified))
             throw std::invalid_argument("Select --check-communications or --run with verified RC hardware");
         const auto required = [&](const std::string& key) -> std::string {
@@ -415,9 +460,11 @@ static int run_entry(int argc, char** argv) {
             devices_config.rc_device = required("--rc");
         }
         devices_config.rc_verified = rc_verified;
-        devices_config.recovering_usb = run && auto_usb && std::getenv("JETSON_DIRECT_USB_RECOVERY") != nullptr;
+        devices_config.recovering_usb =
+            run && auto_usb && std::getenv("JETSON_DIRECT_USB_RECOVERY") != nullptr;
         if (devices_config.recovering_usb)
-            std::cerr << "USB recovery: require fresh withdrawal, stable feedback and new hip confirmations\n";
+            std::cerr
+                << "USB recovery: require fresh withdrawal, stable feedback and new hip confirmations\n";
         devices_config.normal_pose_confirmed = normal;
         LoopScheduling scheduling;
         if (args.count("--cpu"))
@@ -448,31 +495,25 @@ static int run_entry(int argc, char** argv) {
         verify_sha256(loaded.dli_fname, fast_sdk_sha);
 #endif
         if (auto_usb) {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            while (!stop_requested.load()) {
-                try {
-                    const auto roles = discover_usb_roles(devices_config.can_serial);
-                    std::cout << "USB roles: IMU=" << roles.imu.tty << " RC=" << roles.remote.tty
-                              << " CAN=" << (roles.can.tty.empty() ? roles.can.address : roles.can.tty)
-                              << " hub=" << roles.hub.filename() << std::endl;
-                    break;
-                } catch (const std::runtime_error&) {
-                    if (std::chrono::steady_clock::now() >= deadline) {
-#ifdef DIRECT_NATIVE_SOCKETCAN
-                        if (managed_startup_recovery && !stop_requested.load())
-                            throw SocketCanStartupRetry("D16 startup: device roles still unavailable after 30 seconds");
-#endif
-                        if (devices_config.recovering_usb && !duration && !stop_requested.load()) {
-                            std::cerr << "USB recovery: device roles still unavailable after 30 seconds\n";
-                            return 75;
-                        }
-                        throw;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-                }
+            UsbRoles roles;
+            try {
+                const bool found = wait_for_usb_roles(
+                    roles, managed_startup_recovery,
+                    [&] { return discover_usb_roles(devices_config.can_serial); },
+                    [] { return stop_requested.load(); },
+                    [] { return std::chrono::steady_clock::now(); },
+                    [](auto until) { std::this_thread::sleep_until(until); },
+                    [](const char* reason) { std::cerr << "D16 waiting for USB roles: " << reason << '\n'; });
+                if (!found)
+                    return 0;
+            } catch (const std::runtime_error&) {
+                if (devices_config.recovering_usb && !duration && !stop_requested.load())
+                    return 75;
+                throw;
             }
-            if (stop_requested.load())
-                return 0;
+            std::cout << "USB roles: IMU=" << roles.imu.tty << " RC=" << roles.remote.tty
+                      << " CAN=" << (roles.can.tty.empty() ? roles.can.address : roles.can.tty)
+                      << " hub=" << roles.hub.filename() << std::endl;
         }
         if (recover_usb) {
             const bool reset = prepare_idle_usb(devices_config, stop_requested, std::cout);
@@ -488,9 +529,9 @@ static int run_entry(int argc, char** argv) {
 #ifdef DIRECT_NATIVE_SOCKETCAN
         const auto pair = discover_can_pair(devices_config.can_serial);
         const unsigned hip = unsigned(devices_config.hip_dev_id);
-        std::cout << "SocketCAN serial=" << devices_config.can_serial
-                  << " hip=" << pair.ports[hip].name << " dev_id=" << hip
-                  << " wheel=" << pair.ports[hip ^ 1].name << " dev_id=" << (hip ^ 1) << std::endl;
+        std::cout << "SocketCAN serial=" << devices_config.can_serial << " hip=" << pair.ports[hip].name
+                  << " dev_id=" << hip << " wheel=" << pair.ports[hip ^ 1].name << " dev_id=" << (hip ^ 1)
+                  << std::endl;
 #endif
         if (check)
             return check_communications(devices_config, ChassisConfig{}, duration ? duration : 12000);
@@ -500,32 +541,56 @@ static int run_entry(int argc, char** argv) {
         std::cout << "engine=" << engine << " sha256=" << sha << '\n';
         // 2. 校验并预热模型，建立推理线程和日志会话。
         TensorRtPolicy network(engine, sha);
+        std::unique_ptr<TensorRtPolicy> down_network;
+        if (args.count("--down-engine")) {
+            if (required("--down-engine-sha256") == sha)
+                throw std::invalid_argument("Down engine must differ from Walk");
+            down_network = std::make_unique<TensorRtPolicy>(required("--down-engine"),
+                                                           required("--down-engine-sha256"));
+            std::cout << "Down profile=2 ready: " << required("--down-engine") << std::endl;
+        }
         std::unique_ptr<TensorRtPolicy> jump_network;
         if (args.count("--jump-engine"))
             jump_network =
                 std::make_unique<TensorRtPolicy>(required("--jump-engine"), required("--jump-engine-sha256"));
         ChassisConfig chassis_config;
+        chassis_config.static_height_capture = static_capture;
+        chassis_config.down_observe = down_observe;
         chassis_config.rl.jump_model_available = bool(jump_network);
+        chassis_config.rl.down_model_available = bool(down_network);
         if (stop_requested.load())
             return 0;
-        PolicyWorker inference([&](const PolicyInput& input) {
-            if (input.profile == PolicyProfile::Jump) {
-                if (!jump_network)
-                    throw std::runtime_error("Jump policy requested without its engine");
-                return jump_network->run(input);
+        PolicyWorker inference(PolicyRouter{network, jump_network.get(), down_network.get()});
+        // systemd 为每次调用分配唯一 ID。设备识别、USB 预检和模型准备通过后才建目录。
+        if (managed_startup_recovery) {
+            const char* id = std::getenv("INVOCATION_ID");
+            if (id && std::strlen(id) == 32 && std::strspn(id, "0123456789abcdef") == 32) {
+                const auto folder = std::filesystem::path("/var/log/jetson-direct") / (std::string("session-") + id);
+                if (folder / "control.csv" == log) {
+                    if (!std::filesystem::create_directory(folder))
+                        throw std::runtime_error("Existing D16 session directory");
+                    std::cout << "LOG=" << log << std::endl;
+                }
             }
-            return network.run(input);
-        });
+        }
         LogSession session(log, entry_name, std::vector<std::string>(argv, argv + argc));
-        LogFile file(log, session);
+        LogFile file(log, session, down_observe);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        // 在控制线程绑核、提优先级之前启动，独立采样，不参与控制判定。
+        PowerRecorder power(log);
+        CanRejectLog rejected(log);
+        devices_config.can_rejects = &rejected.queue;
+#endif
         AsyncRecorder recorder([&](const ControlRecord& record) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+            rejected.drain();
+#endif
             file.write(record);
         });
-        std::cout << "CAN serial=" << devices_config.can_serial
-                  << " hips=FD 1M/4M wheels=classic 1M\n";
+        std::cout << "CAN serial=" << devices_config.can_serial << " hips=FD 1M/4M wheels=classic 1M\n";
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        devices_config.paced_trial=true;
+        devices_config.paced_trial = true;
 #endif
         LiveDevices devices(devices_config, chassis_config, &stop_requested);
 #ifdef DIRECT_NATIVE_SOCKETCAN
@@ -563,6 +628,9 @@ static int run_entry(int argc, char** argv) {
         devices.stop_receiver();
         inference.stop();
         recorder.stop();
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        rejected.drain(1024);
+#endif
         std::cout << "iterations=" << stats.iterations << " motor_frames=" << devices.received_motor_frames()
                   << " late=" << stats.late_cycles << " maximum_lateness_ns=" << stats.maximum_lateness_ns
                   << " log_dropped=" << recorder.dropped() << " log_errors=" << recorder.write_errors()
@@ -570,7 +638,8 @@ static int run_entry(int argc, char** argv) {
                   << " exit_disable=" << stats.exit_disable_accepted << "/" << stats.exit_disable_attempts
                   << '\n';
         const bool lost = devices.usb_session_lost();
-        const bool control_ok = !lost && !devices.failed() && !loop.output_fault_latched() && !recorder.write_errors();
+        const bool control_ok =
+            !lost && !devices.failed() && !loop.output_fault_latched() && !recorder.write_errors();
         file.finish();
         const char* reason = control_ok ? "control_run_finished" : "control_or_recording_fault";
         if (serial_restart)
@@ -588,7 +657,8 @@ static int run_entry(int argc, char** argv) {
         }
         if (lost) {
             std::cerr << "can_usb_session_lost: transport retired; withdrawal delivery not confirmed\n";
-            if (auto_usb && !duration && !stop_requested.load() && !recorder.write_errors() && !stats.record_errors)
+            if (auto_usb && !duration && !stop_requested.load() && !recorder.write_errors() &&
+                !stats.record_errors)
                 return 75;
         }
         return control_ok && complete ? 0 : 1;

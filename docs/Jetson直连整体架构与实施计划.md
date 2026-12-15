@@ -76,7 +76,12 @@ RL-Deployment-Jetson直连/
 ├── README.md
 ├── AGENTS.md
 ├── Jetson直连.code-workspace
-├── Jetson直连整体架构与实施计划.md
+├── docs/                          # 项目 Markdown 说明与记录
+│   ├── Jetson直连整体架构与实施计划.md
+│   ├── 控制主链说明.md
+│   ├── 真实设备接入与测试.md
+│   ├── 板端功能迁移对照.md
+│   └── 双路SDK异常帧修复与六电机测试.md
 ├── src/
 │   ├── app/
 │   │   └── main.cpp                  # 初始化、组装模块、启动和退出
@@ -204,7 +209,7 @@ ROS 回调将完整消息转换并写入缓冲，主控制线程拍头决定采�
 ## 9. 现有验证与 SDK 解决记录
 
 - DM8009：使用 100 µs 实验 SDK 进行了 20 秒、1 kHz、+0.8 N·m 请求试验，SDK 接受 20,000 次力矩提交，出力窗口收到 20,002 帧反馈。回调间隔中位数 1.035 ms、P99 1.092 ms、最大 2.658 ms，日志丢弃为 0。
-- 达妙 v1.1 的 100 ms 空队列休眠已经定位。独立库副本改成 100 µs，并用 GDB 和上述 DM 实验验证生效。正式部署需固定库身份和加载方式，详见[SDK 定位、解决与复用说明](../交接以及jetson/达妙SDK_100ms批量回调_定位解决与复用说明_20261202.md)。
+- 达妙 v1.1 的 100 ms 空队列休眠已经定位。独立库副本改成 100 µs，并用 GDB 和上述 DM 实验验证生效。正式部署需固定库身份和加载方式，详见[SDK 定位、解决与复用说明](../../交接以及jetson/达妙SDK_100ms批量回调_定位解决与复用说明_20261202.md)。
 - 3508：换 CAN 线后接收恢复，单台 ID 为 `0x202`。30 秒出力窗口收到 30,203 帧，SDK 接受 29,991 次非零命令和 3 次归零，停后独立采集末 500 帧转速为 0。该程序使用原版库，约 100 ms 批回调属于原版表现；应补充 DJI 使用实验库的复测。停后全通道采集另记录 260 个非法帧，需分别追踪。
 - HI229 有实收与校验记录；RC 等待硬件实测。云台、发射机构和整车闭环属于后续阶段。
 
@@ -236,7 +241,7 @@ ROS 回调将完整消息转换并写入缓冲，主控制线程拍头决定采�
 
 ## 12. 参考入口
 
-- [当前代码与构建说明](README.md)、[CMake 构建](CMakeLists.txt)、[设备与标定快照](src/motor_profile.cpp)。
-- [原整车讨论稿与台架信息](../交接以及jetson/Jetson直连整车分层与实施计划_20261202.md)、[原通信试验交接](../交接以及jetson/Jetson无下位机通信与单电机试验交接_20261202.md)。
-- [旧车控制拍](../RL-Deployment-旧车/imcalib/task/task_actuation.c)、[旧车执行分频](../RL-Deployment-旧车/imcalib/config/machine_config.h)。
+- [当前代码与构建说明](../README.md)、[CMake 构建](../CMakeLists.txt)、[设备与标定快照](../src/motor_profile.cpp)。
+- [原整车讨论稿与台架信息](../../交接以及jetson/Jetson直连整车分层与实施计划_20261202.md)、[原通信试验交接](../../交接以及jetson/Jetson无下位机通信与单电机试验交接_20261202.md)。
+- [旧车控制拍](../../RL-Deployment-旧车/imcalib/task/task_actuation.c)、[旧车执行分频](../../RL-Deployment-旧车/imcalib/config/machine_config.h)。
 - 已讨论参考 [rm_control](https://github.com/rm-controls/rm_control) 的硬件接口与 read/update/write 顺序，以及 [rm_controllers](https://github.com/rm-controls/rm_controllers) 的控制器分工。ROS 1 代码与本项目 SDK 的具体适配另行处理。

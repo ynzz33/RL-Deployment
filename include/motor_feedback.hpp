@@ -21,6 +21,9 @@ struct MotorProfile {
 };
 
 struct HipFeedback {
+    uint32_t received_can_id = 0;
+    uint64_t source_timestamp_raw = 0;
+    std::array<uint8_t, 8> received_payload{};
     bool seen = false, continuity_valid = false, fault_pending = false, last_confirmed_enabled = false;
     uint8_t motor_id = 0, status_raw = 0, temp_mos = 0, temp_rotor = 0;
     uint16_t position_code = 0, velocity_code = 0, torque_code = 0;
@@ -32,6 +35,11 @@ struct HipFeedback {
 };
 
 struct WheelFeedback {
+    uint32_t received_can_id = 0;
+    uint64_t source_timestamp_raw = 0;
+    std::array<uint8_t, 8> received_payload{};
+    uint16_t hardware_encoder = 0;
+    int16_t hardware_current_raw = 0, hardware_rpm = 0;
     bool seen = false, continuity_valid = false;
     uint16_t encoder_code = 0;
     int16_t speed_rpm = 0, current_raw = 0;

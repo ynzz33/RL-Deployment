@@ -12,10 +12,10 @@ inline Status feedback_deadline_status(const FeedbackFrame& in,
                                        bool include_dm) {
     if (in.transport_fault)
         return Status::TransportFault;
-    if (!in.remote_valid || !source_fresh(in.now_ns, in.remote_received_ns, config.remote_timeout_ns))
+    if (!in.remote_valid || !source_fresh(in.now_ns, in.remote_received_ns, config.serial_timeout_ns))
         return Status::RemoteTimeout;
     if (in.imu_sensor_counter_fault || !in.imu_valid ||
-        !source_fresh(in.now_ns, in.imu_received_ns, config.imu_timeout_ns))
+        !source_fresh(in.now_ns, in.imu_received_ns, config.serial_timeout_ns))
         return Status::ImuTimeout;
     for (unsigned i = 4; i < 6; ++i)
         if (!source_fresh(in.now_ns, in.motor_received_ns[i], config.dji_timeout_ns))

@@ -21,14 +21,14 @@ struct JumpPolicyConfig {
     float force_threshold = 35.0f, velocity_scale_ratio = 1.5f, height_target = 0.26f, height_scale = 5.0f;
     float output_scale = 0.5f; // 仅作用于实际采用的 Jump 动作，乘在原有力矩限幅之后。
     uint64_t feedback_gap_us = 100000, takeoff_confirm_us = 30000, landing_confirm_us = 50000,
-             landing_buffer_us = 200000,
-             total_timeout_us = 5000000;
+             landing_buffer_us = 200000, total_timeout_us = 5000000;
 };
 
 struct RlConfig {
     RlConfig();
     JumpPolicyConfig jump_policy{};
     bool jump_model_available = false;
+    bool down_model_available = false;
     std::array<int, 6> signs{};
     std::array<float, 4> zero{};
     std::array<float, 4> nominal{}, reference{}, kp{}, kd{};
@@ -88,9 +88,10 @@ struct ChassisConfig {
     bool ground_recovery = true, inverted_recovery = true;
     GeometryPdConfig geometry_pd{};
     // 按 2026-12-02 确认，反馈期限统一为 200ms。
-    int64_t imu_timeout_ns = 200000000;
-    int64_t remote_timeout_ns = 200000000;
+    int64_t serial_timeout_ns = 200000000; // 串口反馈与通信恢复的稳定窗口。
     int64_t active_dm_timeout_ns = 200000000;
     int64_t dji_timeout_ns = 200000000;
+    bool static_height_capture = false; // 专用静置采集入口，正常部署默认关闭。
+    bool down_observe = false; // 左上右上改为 Walk 下台事件观察，旁路 Jump。
 };
 }

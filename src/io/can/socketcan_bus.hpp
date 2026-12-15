@@ -2,6 +2,7 @@
 #include "dm_can_receiver.hpp"
 #include "socketcan.hpp"
 #include "socketcan_link.hpp"
+#include "reject_queue.hpp"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -62,6 +63,7 @@ public:
     // 接收线程只消费非阻塞通知；返回总线会话是否已经消失。
     bool interface_removed() noexcept;
     const std::vector<DmCanFrame>& take_frames();
+    void set_reject_queue(CanRejectQueue* queue) noexcept { rejects_ = queue; }
     DmCanStats stats() const noexcept;
     bool healthy() const noexcept;
     bool removed() const noexcept { return verification_.load().state == LinkState::Removed; }
@@ -97,6 +99,7 @@ private:
     std::atomic<LinkVerification> verification_{};
     std::atomic<uint64_t> monitor_errors_{0};
     std::vector<DmCanFrame> frames_;
+    CanRejectQueue* rejects_ = nullptr;
     DmCanStats counters_{};
     CanReceiveClock clock_;
     bool receive_one(unsigned role);

@@ -8,6 +8,7 @@
 #include "io/receive_epoch.hpp"
 
 namespace direct::control {
+class CanRejectQueue;
 struct LiveDeviceConfig {
     std::string can_serial, imu_device, rc_device;
     std::string idle_usb_reset_marker; // 由自启动服务运行目录提供，自动重启期间保留。
@@ -18,6 +19,7 @@ struct LiveDeviceConfig {
     int hip_dev_id = -1; // SocketCAN 必须显式提供实测的髋通道 dev_id，另一通道为轮。
     bool configure_can = false; // 仅允许启动时配置尚未 UP 的接口。
     bool (*serial_timeout_probe)(const std::string&, const std::string&, bool) = nullptr;
+    CanRejectQueue* can_rejects = nullptr; // 由正式入口持有，生命周期覆盖接收线程。
 };
 
 // I/O 线程接收事件，控制线程独占 LiveInput 状态。

@@ -9,7 +9,7 @@ Status lqr_bench_health(const FeedbackFrame& f, const ChassisConfig& cfg, int64_
     if (f.transport_fault)
         return Status::TransportFault;
     if (f.imu_sensor_counter_fault || !f.imu_valid ||
-        !source_fresh(now, f.imu_received_ns, cfg.imu_timeout_ns))
+        !source_fresh(now, f.imu_received_ns, cfg.serial_timeout_ns))
         return Status::ImuTimeout;
     if (f.hip_fault_confirmed)
         return Status::MotorFault;

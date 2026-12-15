@@ -27,6 +27,9 @@ struct BoardDiagnostics {
     std::array<float, 2> measured_length{}, measured_angle{};
     std::array<float, 4> spring_delta{}, gravity_delta{};
     float height_estimate = 0, height_reference = 0, height_trim = 0, body_pitch = 0, body_roll = 0;
+    float geometry_height = 0;
+    bool geometry_height_valid = false;
+    float yaw_rate = 0, vertical_accel = 0;
     uint8_t compensation_requested = 0;
     bool spring_model_valid = false, gravity_model_valid = false, height_control_valid = false,
          compensation_saturated = false;

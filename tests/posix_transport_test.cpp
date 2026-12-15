@@ -19,6 +19,7 @@ struct Model {
     bool bad_interface = false, fail_socket = false, fail_bind = false, corrupt_settings = false,
          timestamp = false, drops = false, tx_filter = false;
     unsigned long fail_ioctl = 0;
+    unsigned forced_baud = 0;
     int message_flags = 0;
     ssize_t forced_send = -1;
     termios2 terminal{};
@@ -109,6 +110,10 @@ int ioctl(int, unsigned long operation, ...) {
         model.terminal = *static_cast<termios2*>(value);
     else if (operation == TCGETS2) {
         *static_cast<termios2*>(value) = model.terminal;
+        if (model.forced_baud && model.terminal.c_ispeed) {
+            auto* actual = static_cast<termios2*>(value);
+            actual->c_ispeed = actual->c_ospeed = model.forced_baud;
+        }
         if (model.corrupt_settings && model.terminal.c_ispeed)
             static_cast<termios2*>(value)->c_ispeed = 42;
     }
@@ -187,6 +192,13 @@ namespace {
 void serial_cases() {
     model = {};
     std::string error;
+    {
+        direct::Serial serial;
+        model.forced_baud = 923076;
+        check(!serial.open("test", 921600, false, error), "unbound port accepted CP2102N readback");
+        check(!serial.open("test", 100000, true, error), "RC accepted CP2102N readback");
+    }
+    model = {};
     uint8_t buffer[8]{};
     {
         direct::Serial serial;

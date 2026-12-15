@@ -129,11 +129,12 @@ std::atomic<unsigned> timed_out_ports{0};
 bool mock_serial_probe(const std::string&, const std::string&, bool imu) {
     const unsigned mask = imu ? 1u : 2u;
     probed_ports.fetch_or(mask);
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    // 两条探测错开返回，第一路的重开不能清掉同代次超时证据。
+    std::this_thread::sleep_for(recovery_timing::usb_probe + std::chrono::milliseconds(imu ? 0 : 40));
     return (timed_out_ports.load() & mask) != 0;
 }
 
-int64_t paired_probe_case(unsigned failures, bool confirm_hips, bool stop_while_probing) {
+int64_t paired_probe_case(unsigned failures, bool confirm_hips, bool stop_while_probing, bool staggered = false) {
     using namespace mock;
     probed_ports = 0;
     timed_out_ports = failures;
@@ -141,32 +142,57 @@ int64_t paired_probe_case(unsigned failures, bool confirm_hips, bool stop_while_
     f.fresh();
     f.devices->monitor_runtime_serial();
     const auto injection = now();
-    serial_failure = true;
+    if (staggered)
+        imu_only_failure = true;
+    else
+        serial_failure = true;
     wait(*f.devices, [&](const ControlInput& input) {
-        return input.feedback.transport_fault && !input.feedback.imu_valid && !input.feedback.remote_valid;
+        return input.feedback.transport_fault && !input.feedback.imu_valid &&
+               (staggered || !input.feedback.remote_valid);
     });
     MotorOutput output;
     TickResult stop{};
     stop.disable_requested = true;
     const auto safe = output.apply(stop, *f.devices);
     check(safe.zero_accepted == 5 && safe.disable_accepted == 4, "initial withdrawal failed");
+    // 第二路在第一次撤出后断开，旧代次的撤出不能确认本次故障。
+    if (staggered)
+        remote_only_failure = true;
     wait(*f.devices, [](const ControlInput&) { return probed_ports == 3; });
     if (stop_while_probing)
         f.stopping = true;
     const auto begin = now();
     unsigned updates = 0;
-    while (now() - begin < 570000000LL) {
+    unsigned retries = 0;
+    while (now() - begin < 1500000000LL) {
         motor(4);
         motor(5);
         ControlInput input;
         if (!f.devices->read(now(), input))
+            break;
+        if (input.retry_withdrawal && input.feedback.transport_fault && !stop_while_probing) {
+            ++retries;
+            const auto retry = output.apply(stop, *f.devices);
+            check(retry.zero_accepted == 5 && retry.disable_accepted == 4, "withdrawal retry incomplete");
+        }
+        if ((failures != 3 || stop_while_probing) && now() - begin > 570000000LL)
             break;
         if (input.feedback.motor_received_ns[4] > begin && input.feedback.motor_received_ns[5] > begin)
             ++updates;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     const bool expect_restart = failures == 3 && !stop_while_probing;
-    check(f.devices->serial_restart_requested() == expect_restart, "wrong paired USB probe decision");
+    if (f.devices->serial_restart_requested() != expect_restart) {
+        const auto d = f.devices->diagnostics();
+        std::cerr << "probe mismatch stagger=" << staggered << " epochs=" << d.transport_fault_epoch
+                  << " withdrawal_retries=" << retries << " reopens=" << d.imu_reopen_attempts
+                  << "/" << d.remote_reopen_attempts << " tx_clear=" << f.devices->trial_tx_clear() << '\n';
+        throw std::runtime_error("wrong paired USB probe decision");
+    }
+    if (staggered)
+        check(retries == 1 && now() - injection >= 100000000LL &&
+              !f.devices->diagnostics().imu_reopen_attempts && !f.devices->diagnostics().remote_reopen_attempts,
+              "paired probe evidence lost before CAN withdrawal retry");
     if (!stop_while_probing)
         check(updates > 10, "USB probes blocked CAN reception");
     if (expect_restart) {
@@ -184,6 +210,8 @@ int64_t paired_probe_case(unsigned failures, bool confirm_hips, bool stop_while_
 void measure_paired_recovery() {
     using namespace mock;
     const auto withdrawal_ns = paired_probe_case(3, true, false);
+    const auto staggered_ns = paired_probe_case(3, true, false, true);
+    std::cout << "staggered_withdrawal_ns=" << staggered_ns << '\n';
     Fixture f(true, true);
     reply_disabled = true;
     std::atomic<bool> done{false};
@@ -333,9 +361,122 @@ void clock_transition_cases() {
 }
 #endif
 
+// 两路 TTY 均静默，不触发 USB 快速探测。验证实际重开、退避及升级时钟。
+void paired_silence_case(bool io_errors) {
+    using namespace mock;
+    Fixture f;
+    const auto first = f.fresh().feedback;
+    f.devices->monitor_runtime_serial();
+    fail_serial_open = io_errors;
+    const auto last = std::max(first.imu_received_ns, first.remote_received_ns);
+    const auto threshold = io_errors ? 2000000000LL : 4000000000LL;
+    int64_t stale_at = -1;
+    unsigned wheel_updates = 0;
+    while (now() - last < threshold + 1000000000LL) {
+        motor(4);
+        motor(5);
+        ControlInput input{};
+        const auto current = now();
+        if (!f.devices->read(current, input))
+            break;
+        if (stale_at < 0 && input.feedback.now_ns - last > 200000000)
+            stale_at = input.feedback.now_ns;
+        if (input.feedback.motor_received_ns[4] > last && input.feedback.motor_received_ns[5] > last)
+            ++wheel_updates;
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    fail_serial_open = false;
+    const auto elapsed = now() - stale_at;
+    const auto d = f.devices->diagnostics();
+    check(stale_at > 0 && f.devices->serial_restart_requested() && elapsed >= threshold &&
+              elapsed < threshold + 500000000LL, "wrong dual serial escalation window");
+    check(d.imu_rx.open_failures == (io_errors ? d.imu_reopen_attempts : 0) &&
+              d.remote_rx.open_failures == (io_errors ? d.remote_reopen_attempts : 0),
+          "serial open error diagnostics do not match the injected fault");
+    check(wheel_updates > 50 && d.imu_reopen_attempts >= 2 && d.remote_reopen_attempts >= 2 &&
+              d.imu_reopen_attempts <= uint64_t(elapsed / SerialRecovery::retry_ns + 1) &&
+              d.remote_reopen_attempts <= uint64_t(elapsed / SerialRecovery::retry_ns + 1), "retries stalled or spun");
+    check(sent.empty(), "serial recovery submitted a control command");
+    std::cout << "paired open_error=" << io_errors << " escalation_ms=" << elapsed / 1000000
+              << " attempts=" << d.imu_reopen_attempts << '/' << d.remote_reopen_attempts << '\n';
+}
+
+void can_reject_retry() {
+    using namespace mock;
+    const auto base = (std::filesystem::temp_directory_path() / ("can-reject-" + std::to_string(now()))).string();
+    {
+        CanRejectLog log(base);
+        Fixture f(false, false, nullptr, &log.queue);
+        f.fresh();
+        const auto before = f.devices->received_motor_frames();
+        CanFrame bad{};
+        bad.id = 0x14;
+        bad.can_fd = bad.brs = bad.error_state_indicator = true;
+        bad.length = 8;
+        bad.data = {0x14,0xaa,0x55,0x12,0x34,0x56,0x78,0x90};
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            incoming[0].push_back(bad);
+        }
+        auto input = wait(*f.devices, [](const ControlInput& i) { return i.feedback.transport_fault; });
+        const auto first = input.feedback.now_ns;
+        check(input.retry_withdrawal && f.devices->diagnostics().can_invalid_format == 1 &&
+              f.devices->received_motor_frames() == before, "bad frame admitted or missing first retry");
+        check(f.devices->read(first + 99000000, input) && !input.retry_withdrawal, "retry too early");
+        check(f.devices->read(first + 100000000, input) && input.retry_withdrawal, "100ms retry not due");
+        check(!f.devices->send(enable()), "CAN fault allowed motor enable");
+        log.drain();
+    }
+    const auto path = base + ".can_reject.csv";
+    std::ifstream in(path);
+    std::string header, row, extra;
+    check(std::getline(in,header) && std::getline(in,row) && !std::getline(in,extra) &&
+          row.find(",hip,0x14,format,8,1,1,1,0,0,0,14aa551234567890,0") != std::string::npos,
+          "bad CAN frame identity, ESI or payload lost");
+    in.close();
+    std::filesystem::remove(path);
+}
+
 void native_socket_cases() {
     using namespace mock;
+    // 两路均曾掉线，仅恢复一路并持续超过双路升级期限。另一端仍缺失时不能投入。
+    for (bool imu_back : {false, true}) {
+        Fixture f;
+        f.fresh();
+        f.devices->monitor_runtime_serial();
+        const auto start = now();
+        bool resumed = false;
+        while (now() - start < 4600000000LL) {
+            motor(4);
+            motor(5);
+            const auto d = f.devices->diagnostics();
+            if (d.imu_reopen_attempts && d.remote_reopen_attempts) {
+                if (imu_back)
+                    imu();
+                else
+                    remote(true);
+            }
+            ControlInput input{};
+            check(f.devices->read(now(), input), "one healthy serial port triggered service restart");
+            if (now() - start > 1800000000LL) {
+                const auto& state = input.feedback;
+                check(state.imu_valid == imu_back && state.remote_valid != imu_back &&
+                          !f.devices->serial_restart_requested() && !f.devices->send(enable()),
+                      "partial recovery lost isolation or allowed enable");
+                resumed = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(6));
+        }
+        const auto d = f.devices->diagnostics();
+        check(resumed && sent.empty() &&
+                  (imu_back ? d.imu_reopen_attempts : d.remote_reopen_attempts) == 1 &&
+                  (imu_back ? d.remote_reopen_attempts : d.imu_reopen_attempts) >= 3,
+              "healthy channel was reopened with missing peer");
+    }
+    paired_silence_case(true);
+    paired_silence_case(false);
     paired_probe_case(3, true, false);
+    paired_probe_case(3, true, false, true);
     paired_probe_case(3, false, false);
     paired_probe_case(1, false, false);
     paired_probe_case(2, false, false);
@@ -370,20 +511,20 @@ void native_socket_cases() {
         DualSerialRecovery recovery;
         using Action = DualSerialRecovery::Action;
         check(recovery.update(0, true, 1, 1) == Action::Wait, "failed baseline");
-        check(recovery.update(3000000000LL, true, 2, 2, false) == Action::Wait, "short disconnect escalated");
-        check(recovery.update(3100000000LL, true, 2, 2, true) == Action::Restart, "paired I/O errors ignored");
+        check(recovery.update(1999999999LL, true, 2, 2, true) == Action::Wait, "early paired I/O restart");
+        check(recovery.update(2000000000LL, true, 2, 2, true) == Action::Restart, "paired I/O errors ignored");
     }
     {
         DualSerialRecovery recovery;
         using Action = DualSerialRecovery::Action;
         check(recovery.update(0, true, 2, 4) == Action::Wait, "stale baseline");
-        check(recovery.update(3000000000LL, true, 3, 4) == Action::ReopenRemote, "silent RC reopen");
-        check(recovery.update(8000000000LL, true, 3, 4) == Action::Wait, "restart before RC retry");
-        check(recovery.update(8100000000LL, true, 3, 5) == Action::Restart, "persistent outage not escalated");
-        check(recovery.update(8200000000LL, false, 3, 5) == Action::Wait, "one healthy input must cancel retry");
-        check(recovery.update(8300000000LL, true, 3, 5) == Action::Wait, "new outage reused previous attempts");
-        check(recovery.update(14300000000LL, true, 4, 6) == Action::Wait, "short outage restarted service");
-        check(recovery.update(14400000000LL, false, 4, 6) == Action::Wait, "short recovery ignored");
+        check(recovery.update(2000000000LL, true, 3, 4, true) == Action::Wait, "one attempt escalated outage");
+        check(recovery.update(3999999999LL, true, 3, 5) == Action::Wait, "early persistent outage restart");
+        check(recovery.update(4000000000LL, true, 3, 5) == Action::Restart, "persistent outage not escalated");
+        check(recovery.update(4100000000LL, false, 3, 5) == Action::Wait, "one healthy input must cancel retry");
+        check(recovery.update(4200000000LL, true, 3, 5) == Action::Wait, "new outage reused previous attempts");
+        check(recovery.update(8200000000LL, true, 4, 5) == Action::Wait, "restart before RC retry");
+        check(recovery.update(8300000000LL, false, 4, 6) == Action::Wait, "short recovery ignored");
     }
     for (const bool missing_echo : {false, true}) {
         Fixture f;
@@ -450,6 +591,7 @@ void native_socket_cases() {
         feeder.join();
         reply_disabled = false;
         check(failure.empty() && remote_enabled && !sent.empty(), "managed startup did not wait for fresh RC");
+        check(f.devices->diagnostics().remote_reopen_attempts == 0, "first RC pairing caused repeated opens");
         for (const auto& frame : sent)
             check(withdrawal_frame(frame.frame), "startup wait allowed non-withdrawal output");
     }

@@ -2,6 +2,7 @@
 #include "control/lqr/lqr_controller.hpp"
 #include "control/rl/rl_controller.hpp"
 #include "control/rl/jump_policy_switch.hpp"
+#include "control/rl/down_ramp.hpp"
 #include "safety_supervisor.hpp"
 
 namespace direct::control {
@@ -46,12 +47,16 @@ public:
     }
 
 private:
+    int64_t capture_hold_begin_ns_ = -1;
+    unsigned capture_hold_stage_ = 0;
     void clear_session();
     void run_rl(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&, TickResult&);
     ChassisConfig config_;
     FeedbackEstimator estimator_;
     LqrController lqr_;
     RlController rl_;
+    DownRamp down_ramp_{};
+    bool down_selected_ = false, walk_wait_center_ = false;
     JumpPolicySwitch jump_switch_;
     SafetySupervisor safety_;
     Mode active_ = Mode::Idle;
@@ -61,6 +66,10 @@ private:
     PolicyInput pending_input_{};
     std::array<float, action_size> action_{};
     TorqueCommand held_{};
+    PolicyResult accepted_policy_{}, returned_policy_{};
+    int64_t policy_accepted_ns_ = 0, policy_received_ns_ = 0;
+    uint64_t rejected_results_ = 0;
+    bool result_event_ = false, result_accepted_ = false;
     int64_t fallen_since_ns_ = -1, ready_lost_ns_ = -1;
     bool pending_ = false, action_ready_ = false, action_unused_ = false, rl_failed_ = false;
 };

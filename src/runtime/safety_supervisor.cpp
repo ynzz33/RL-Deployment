@@ -78,7 +78,7 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
     const bool prearm = request.prearm_only && request.mode == Mode::Lqr && !request.operator_enabled;
     const bool released = !prearm && (!request.operator_enabled || request.mode == Mode::Idle);
     const bool fresh_release =
-        released && in.remote_valid && fresh(in.now_ns, in.remote_received_ns, config_.remote_timeout_ns);
+        released && in.remote_valid && fresh(in.now_ns, in.remote_received_ns, config_.serial_timeout_ns);
     const bool wanted = prearm || (!released && request.output_permitted);
     const bool communication_fault = fault_ == Status::ImuTimeout || fault_ == Status::RemoteTimeout ||
                                      fault_ == Status::DmTimeout || fault_ == Status::DjiTimeout ||
@@ -93,7 +93,7 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
         }
         if (healthy_since_ns_ < 0)
             healthy_since_ns_ = in.now_ns;
-        if (in.now_ns - healthy_since_ns_ < config_.imu_timeout_ns || oldest_feedback <= healthy_since_ns_)
+        if (in.now_ns - healthy_since_ns_ < config_.serial_timeout_ns || oldest_feedback <= healthy_since_ns_)
             return decision();
         fault_ = Status::Idle;
         restart_session();

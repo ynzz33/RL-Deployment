@@ -4,6 +4,7 @@
 namespace direct::control {
 struct RlPdState {
     std::array<float, action_size> target{}, model_torque{}, velocity{};
+    std::array<float, action_size> target_unclipped{}, torque_unclipped{};
     std::array<float, 4> position{};
 };
 

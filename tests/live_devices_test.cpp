@@ -5,6 +5,8 @@
 #include "serial.hpp"
 #ifdef DIRECT_NATIVE_SOCKETCAN
 #include "io/can/socketcan_bus.hpp"
+#include "diagnostics/can_reject_log.hpp"
+#include "io/serial/serial_recovery.hpp"
 #include "runtime/feedback_deadlines.hpp"
 #ifdef DIRECT_TEST_CAN_CLOCK
 namespace direct::control { extern std::atomic<int64_t> test_wall_shift_ns; }
@@ -15,6 +17,7 @@ namespace direct::control { extern std::atomic<int64_t> test_wall_shift_ns; }
 #endif
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -66,8 +69,10 @@ std::atomic<unsigned> address{1};
 unsigned destroys = 0;
 bool detach_during_start = false;
 std::atomic<bool> serial_failure{false};
+std::atomic<bool> fail_serial_open{false};
 std::atomic<bool> block_imu_open{false}, imu_open_waiting{false};
-std::atomic<bool> imu_only_failure{false};
+std::atomic<bool> slow_remote_open{false}, remote_open_waiting{false};
+std::atomic<bool> imu_only_failure{false}, remote_only_failure{false};
 std::function<void()> after_next_send;
 bool fail_next = false, stop_next = false;
 unsigned opens = 0, enabled = 0, tick = 0;
@@ -241,7 +246,9 @@ struct Fixture {
     std::unique_ptr<LiveDevices> devices;
 
     explicit Fixture(bool recovering = false, bool paced = false,
-                     decltype(LiveDeviceConfig::serial_timeout_probe) probe = nullptr) {
+                     decltype(LiveDeviceConfig::serial_timeout_probe) probe = nullptr,
+                     CanRejectQueue* rejects = nullptr) {
+        config.can_rejects = rejects;
         config.serial_timeout_probe = probe;
         config.paced_trial = paced;
 #ifdef DIRECT_NATIVE_SOCKETCAN
@@ -263,7 +270,9 @@ struct Fixture {
         device_count = 1;
         address = 1;
         serial_failure = false;
+        fail_serial_open = false;
         imu_only_failure = false;
+        remote_only_failure = false;
         after_next_send = {};
         fail_next = false;
         stop_next = false;
@@ -315,7 +324,17 @@ void Serial::close() {
 }
 
 bool Serial::open(const std::string& path, unsigned baud, bool parity, std::string&) {
+    if (mock::fail_serial_open.load()) {
+        fd_ = -1;
+        errno = EIO;
+        return false;
+    }
     fd_ = path == mock::paths[0] ? 0 : 1;
+    if (fd_ == 1 && mock::slow_remote_open.exchange(false)) {
+        mock::remote_open_waiting = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(220));
+        mock::remote_open_waiting = false;
+    }
     if (fd_ == 0 && mock::block_imu_open.load()) {
         mock::imu_open_waiting = true;
         const auto limit = mock::now() + 2000000000LL;
@@ -330,7 +349,8 @@ bool Serial::open(const std::string& path, unsigned baud, bool parity, std::stri
 }
 
 long Serial::read(uint8_t* data, std::size_t capacity, int, std::string&) {
-    if (mock::serial_failure.load() || (fd_ == 0 && mock::imu_only_failure.load()))
+    if (mock::serial_failure.load() || (fd_ == 0 && mock::imu_only_failure.load()) ||
+        (fd_ == 1 && mock::remote_only_failure.load()))
         return -1;
     std::lock_guard<std::mutex> l(mock::mutex);
     auto& q = mock::serial[unsigned(fd_)];
@@ -961,6 +981,143 @@ void receive_only_reconnect() {
           "shutdown waited for reconnect interval");
 }
 
+void serial_rx_diagnostics() {
+    Fixture f;
+    f.fresh();
+    const auto good = imu_packet();
+    bytes(0, good);
+    const auto initial = wait(*f.devices, [&](const ControlInput& in) {
+        return in.feedback.imu.sensor_ms == mock::tick;
+    });
+    const auto start = f.devices->diagnostics();
+    check(start.imu_rx.decoded && start.remote_rx.decoded && start.imu_rx.accepted && start.remote_rx.accepted,
+          "fresh samples missing diagnostics");
+    auto corrupt = good;
+    corrupt[4] ^= 1;
+    bytes(0, corrupt);
+    bytes(0, good); // 合法帧但传感器计数重复。
+    bytes(1, std::vector<uint8_t>(90, 0xff));
+    auto input = wait(*f.devices, [&](const ControlInput&) {
+        auto d = f.devices->diagnostics();
+        return d.imu_rx.rejected > start.imu_rx.rejected && d.remote_rx.sync_skips > start.remote_rx.sync_skips;
+    });
+    auto d = f.devices->diagnostics();
+    check(d.imu_rx.bytes == start.imu_rx.bytes + good.size() * 2 &&
+              d.imu_rx.decode_errors == start.imu_rx.decode_errors + 1 &&
+              d.imu_rx.crc_errors == start.imu_rx.crc_errors + 1 &&
+              d.imu_rx.invalid_payloads == start.imu_rx.invalid_payloads &&
+              d.imu_rx.decoded == start.imu_rx.decoded + 1 && d.imu_rx.accepted == start.imu_rx.accepted &&
+              d.imu_rx.last_byte_ns > start.imu_rx.last_byte_ns &&
+              input.feedback.imu_received_ns == initial.feedback.imu_received_ns,
+          "CRC or duplicate refreshed IMU");
+    check(d.remote_rx.bytes == start.remote_rx.bytes + 90 &&
+              d.remote_rx.last_byte_ns > start.remote_rx.last_byte_ns &&
+              d.remote_rx.decode_errors > start.remote_rx.decode_errors &&
+              d.remote_rx.decoded == start.remote_rx.decoded && d.remote_rx.accepted == start.remote_rx.accepted &&
+              input.feedback.remote_received_ns == initial.feedback.remote_received_ns,
+          "DR16 noise refreshed RC or lacked diagnostics");
+    remote(false);
+    wait(*f.devices, [&](const ControlInput& in) {
+        return in.feedback.remote_received_ns > initial.feedback.remote_received_ns;
+    });
+    check(f.devices->diagnostics().remote_rx.accepted > start.remote_rx.accepted, "DR16 could not resync");
+}
+
+// 只有遥控停更，端口一直可读且不报错。首次静默、重开后持续收到无效字节。
+void remote_silence_reconnect() {
+    Fixture f;
+    f.fresh();
+    f.devices->monitor_runtime_serial();
+    ChassisControl core;
+    MotorOutput output;
+    remote(true, 2);
+    auto input = wait(*f.devices, [](const ControlInput& i) { return i.request.prearm_only; });
+    auto decision = core.tick(input.feedback, input.request);
+    check(decision.enable_requested && output.apply(decision, *f.devices).enable_accepted == 4,
+          "prearm before RC loss");
+    all(true, 1);
+    input = wait(*f.devices, [](const ControlInput& i) { return i.feedback.hips_enabled; });
+    check(core.tick(input.feedback, input.request).status == Status::ArmedNoTorque, "prearm not confirmed");
+    const auto last = input.feedback.remote_received_ns;
+    const auto last_rc = f.devices->diagnostics().remote_rx;
+    int64_t first_open = -1, first_complete = -1;
+    bool withdrawn = false;
+    unsigned fresh_while_blocked = 0;
+    slow_remote_open = true;
+    while (now() - last < 3500000000LL) {
+        const auto mark = now();
+        imu();
+        motor(4);
+        motor(5);
+        if (first_complete >= 0)
+            bytes(1, std::vector<uint8_t>(54, 0xff));
+        input = wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.imu_received_ns >= mark && i.feedback.motor_received_ns[4] >= mark &&
+                   i.feedback.motor_received_ns[5] >= mark;
+        });
+        const auto d = f.devices->diagnostics();
+        const auto elapsed = now() - last;
+        check(!d.imu_reopen_attempts && !d.remote_serial_errors && !f.devices->serial_restart_requested(),
+              "RC silence disturbed IMU or requested Hub recovery");
+        decision = core.tick(input.feedback, input.request);
+        if (decision.disable_requested) {
+            check(!withdrawn && decision.status == Status::RemoteTimeout && elapsed > 200000000 &&
+                  !d.remote_reopen_attempts, "RC did not withdraw independently of reopening");
+            const auto off = output.apply(decision, *f.devices);
+            check(off.zero_accepted == 5 && off.disable_accepted == 4, "RC withdrawal incomplete");
+            withdrawn = true;
+        }
+        if (withdrawn)
+            check(!decision.permit && !decision.enable_requested && input.feedback.remote_received_ns == last,
+                  "silent or invalid RC refreshed control");
+        if (remote_open_waiting)
+            ++fresh_while_blocked;
+        if (d.remote_reopen_attempts) {
+            check(withdrawn && elapsed >= 300000000LL && !input.feedback.remote_valid, "early RC reopen");
+            if (first_open < 0) {
+                check(d.remote_rx.bytes == last_rc.bytes && d.remote_rx.last_byte_ns == last_rc.last_byte_ns,
+                      "quiet RC port reported fabricated bytes");
+                first_open = elapsed;
+            }
+            if (first_complete < 0 && !remote_open_waiting && !slow_remote_open &&
+                d.remote_state == ReceiveLinkState::WaitingValid)
+                first_complete = elapsed;
+            if (d.remote_reopen_attempts == 2 && d.remote_state == ReceiveLinkState::WaitingValid) {
+                check(d.remote_rx.bytes > last_rc.bytes && d.remote_rx.sync_skips > last_rc.sync_skips &&
+                      d.remote_rx.accepted == last_rc.accepted, "reopen lost invalid-byte history");
+                check(first_complete > 0 && elapsed - first_complete > 80000000LL,
+                      "reopened RC retried too soon");
+                break;
+            }
+        }
+        if (elapsed > 1800000000LL && first_open < 0)
+            throw std::runtime_error("silent RC alone never reopened");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(f.devices->diagnostics().remote_reopen_attempts == 2 && fresh_while_blocked >= 3,
+          "retry stalled or slow RC open blocked CAN/IMU");
+    const auto start = now();
+    do {
+        const auto mark = now();
+        imu();
+        motor(4);
+        motor(5);
+        remote(true, 2);
+        input = wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.remote_valid && i.feedback.remote_received_ns >= mark;
+        });
+        decision = core.tick(input.feedback, input.request);
+        check(!decision.permit && !decision.candidate.valid, "RC recovery reused old output");
+        if (decision.enable_requested)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (now() - start < 1000000000LL);
+    check(decision.enable_requested && now() - start >= 200000000 &&
+          f.devices->diagnostics().remote_reopen_attempts == 2, "RC recovery bypassed stability check");
+    std::cout << "PASS RC-only reopen at " << first_open / 1000000 << " ms, CAN/IMU updates during open="
+              << fresh_while_blocked << '\n';
+}
+
 void imu_silence_reconnect() {
     using namespace mock;
     Fixture f;
@@ -985,7 +1142,7 @@ void imu_silence_reconnect() {
     check(tick.status == Status::ArmedNoTorque, "standalone enable is confirmed");
     const auto last_imu = input.feedback.imu_received_ns;
     bool withdrawn = false;
-    const auto end = now() + 4200000000LL;
+    const auto end = now() + 2200000000LL;
     while (now() < end) {
         const auto refreshed = now();
         remote(true, 2);
@@ -1000,8 +1157,8 @@ void imu_silence_reconnect() {
         });
         tick = core.tick(input.feedback, input.request);
         const auto d = f.devices->diagnostics();
-        if (input.feedback.now_ns - last_imu <= 3000000000LL)
-            check(d.imu_reopen_attempts == 0, "IMU must wait for the full 3s silence before reopening");
+        if (now() - last_imu < 300000000LL)
+            check(d.imu_reopen_attempts == 0, "IMU reopened before timeout plus retry interval");
         if (tick.disable_requested) {
             check(!withdrawn && tick.status == Status::ImuTimeout && d.imu_reopen_attempts == 0,
                   "IMU timeout withdraws before any reopen");
@@ -1042,7 +1199,7 @@ void imu_counter_restart_connected() {
           input.feedback.imu_received_ns == initial.imu_received_ns, "counter reset refreshed IMU age");
     check(!f.devices->send(enable()) && f.devices->failure_status() == Status::ImuTimeout,
           "backward counter allowed enable");
-    const auto deadline = now() + 4500000000LL;
+    const auto deadline = now() + 2400000000LL;
     while (now() < deadline) {
         all(true);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1065,7 +1222,7 @@ void imu_counter_restart_connected() {
     throw std::runtime_error("continuous serial input blocked IMU counter reset recovery");
 }
 
-void imu_disconnect_held_switch() {
+void serial_disconnect_held_switch(bool imu_failure) {
     using namespace mock;
     Fixture f;
     f.fresh();
@@ -1073,34 +1230,49 @@ void imu_disconnect_held_switch() {
     MotorOutput output;
     // 在当前拍第一条驱动提交后制造单路断开，第二条应在调用驱动前被拒绝。
     after_next_send = [&] {
-        imu_only_failure = true;
+        (imu_failure ? imu_only_failure : remote_only_failure) = true;
         const auto deadline = now() + 200000000;
-        while (!f.devices->diagnostics().imu_serial_errors && now() < deadline)
+        while (now() < deadline) {
+            const auto d = f.devices->diagnostics();
+            if (imu_failure ? d.imu_serial_errors : d.remote_serial_errors)
+                break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     };
     TickResult run{};
     run.dispatch = run.permit = true;
     run.candidate = torque();
     const auto rejected = output.apply(run, *f.devices);
     check(rejected.accepted[0] && rejected.attempted[1] && !rejected.accepted[1] && !rejected.attempted[2] &&
-              !rejected.submissions[1].detail.driver_attempted && rejected.fault_status == Status::ImuTimeout,
-          "late IMU read error blocks the remaining force frames before the driver");
+              !rejected.submissions[1].detail.driver_attempted && rejected.fault_status == Status::TransportFault,
+          "late serial read error did not block the remaining batch before the driver");
     check(rejected.withdrawn && rejected.zero_accepted == 5 && rejected.disable_accepted == 4 &&
-              !output.fault_latched() && !f.devices->failed(),
-          "IMU-only guard rejection withdraws without a permanent output latch");
+              output.fault_latched() && f.devices->failed(),
+          "read failure must withdraw and block output pending confirmation");
+    const auto fault = f.devices->diagnostics();
+    check(fault.last_fault == (imu_failure ? DeviceFaultSource::ImuSerial : DeviceFaultSource::RemoteSerial),
+          "serial fault source lost");
     core.notify_output_failure(rejected.fault_status);
-    imu_only_failure = false;
+    (imu_failure ? imu_only_failure : remote_only_failure) = false;
+    auto failed = wait(*f.devices, [](const ControlInput& i) { return i.feedback.transport_fault; });
+    const auto off = core.tick(failed.feedback, failed.request);
+    check(off.disable_requested && !off.permit, "serial fault did not request confirmed withdrawal");
+    const auto ack = output.apply(off, *f.devices);
+    check(ack.zero_accepted == 5 && ack.disable_accepted == 4 && !ack.fault_latched,
+          "complete withdrawal did not release the output latch");
 
     const auto reopened_by = now() + 1800000000;
     while (now() < reopened_by) {
         const auto d = f.devices->diagnostics();
-        if (d.imu_reopen_attempts && d.imu_state == ReceiveLinkState::WaitingValid)
+        if (imu_failure ? (d.imu_reopen_attempts && d.imu_state == ReceiveLinkState::WaitingValid)
+                        : (d.remote_reopen_attempts && d.remote_state == ReceiveLinkState::WaitingValid))
             break;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     const auto reopened = f.devices->diagnostics();
-    check(reopened.imu_reopen_attempts == 1 && reopened.remote_reopen_attempts == 0 && !reopened.fault_latched,
-          "hard IMU read error reopens only the IMU");
+    check(reopened.imu_reopen_attempts == unsigned(imu_failure) &&
+              reopened.remote_reopen_attempts == unsigned(!imu_failure) && !reopened.fault_latched,
+          "hard serial read error must reopen only its own port");
 
     const auto refresh = [&](bool left_middle) {
         const auto issued = now();
@@ -1115,8 +1287,10 @@ void imu_disconnect_held_switch() {
     };
     auto input = refresh(true);
     auto tick = core.tick(input.feedback, input.request);
-    check(input.feedback.imu_recovery_pending && tick.fault_latched && !tick.enable_requested,
+    check((imu_failure ? input.feedback.imu_recovery_pending : !input.feedback.remote_valid) &&
+              tick.fault_latched && !tick.enable_requested,
           "first frame after reopen does not establish recovery");
+    const auto first = input.feedback.now_ns;
     const auto stable_by = now() + 650000000;
     do {
         input = refresh(true);
@@ -1124,11 +1298,13 @@ void imu_disconnect_held_switch() {
         check(!tick.permit, "recovery must not skip new hip enable confirmation");
         std::this_thread::sleep_for(std::chrono::milliseconds(8));
     } while (!tick.enable_requested && now() < stable_by);
-    check(input.feedback.imu_valid && input.feedback.imu_recovery_ready_ns > 0,
-          "continuous fresh frames qualify IMU recovery");
+    check(input.feedback.imu_valid && input.feedback.remote_valid &&
+              (!imu_failure || input.feedback.imu_recovery_ready_ns > 0) &&
+              input.feedback.now_ns - first >= 390000000,
+          "hard loss requires fresh stream and stable control inputs");
     check(!tick.fault_latched && tick.enable_requested && !tick.permit &&
               output.apply(tick, *f.devices).enable_accepted == 4,
-          "stable IMU recovery follows the held switch and requests all four confirmations");
+          "stable serial recovery follows the held switch and requests all four confirmations");
 }
 
 // 以真实主循环验证首次撤出失败、重试、连续反馈和再次断开。
@@ -1255,6 +1431,18 @@ void communication_recovery_without_switch_change() {
 int main(int argc, char** argv) {
     try {
 #ifdef DIRECT_NATIVE_SOCKETCAN
+        if (argc == 2 && std::string(argv[1]) == "--serial-diagnostics") {
+            serial_rx_diagnostics();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--can-reject-retry") {
+            can_reject_retry();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--remote-silence") {
+            remote_silence_reconnect();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--imu-counter-reset") {
             imu_counter_restart_connected();
             return 0;
@@ -1279,7 +1467,8 @@ int main(int argc, char** argv) {
         fault_and_stop();
         receive_only_reconnect();
         imu_silence_reconnect();
-        imu_disconnect_held_switch();
+        serial_disconnect_held_switch(true);
+        serial_disconnect_held_switch(false);
         communication_recovery_without_switch_change();
         usb_session_lifecycle();
 #ifdef DIRECT_NATIVE_SOCKETCAN

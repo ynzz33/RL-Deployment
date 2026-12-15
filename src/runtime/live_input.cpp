@@ -93,13 +93,13 @@ bool LiveInput::imu(const ImuSample& sample, int64_t received) {
     return true;
 }
 
-void LiveInput::remote(const Dr16Sample& sample, int64_t received) {
+bool LiveInput::remote(const Dr16Sample& sample, int64_t received) {
     if (received < 0 || received < remote_ns_ || sample.s1 < 1 || sample.s1 > 3 || sample.s2 < 1 ||
         sample.s2 > 3 || std::abs(sample.wheel) > 660)
-        return;
+        return false;
     for (int channel : sample.channels)
         if (std::abs(channel) > 660)
-            return;
+            return false;
     // 停止沿重置连续角基线，保留轮组最后一帧真实反馈时间。
     if (sample.s1 == 2 && (!remote_valid_ || remote_.s1 != 2)) {
         reset_motor_session();
@@ -108,6 +108,7 @@ void LiveInput::remote(const Dr16Sample& sample, int64_t received) {
     remote_ = sample;
     remote_ns_ = received;
     remote_valid_ = true;
+    return true;
 }
 
 void LiveInput::invalidate_transport() {
@@ -128,6 +129,10 @@ FeedbackFrame LiveInput::snapshot(int64_t now) const {
         now, motors_.hips(), motors_.wheels(), imu_, imu_ns_, imu_valid_, remote_ns_, remote_valid_);
     frame.motors_valid &= transport_valid_;
     frame.transport_fault = !transport_valid_;
+    frame.remote_channels = remote_.channels;
+    frame.remote_wheel = remote_.wheel;
+    frame.remote_s1 = remote_.s1;
+    frame.remote_s2 = remote_.s2;
     frame.hip_fault_confirmed |= motor_fault_latched_;
     frame.imu_sensor_counter_fault = imu_counter_fault_;
     frame.imu_duplicate_packets = imu_duplicates_;
@@ -155,13 +160,15 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     ControlRequest command{};
     command.leg_length = leg_length_;
     command.normal_balance = normal_confirmed;
-    const bool online = remote_valid_ && now >= remote_ns_ && now - remote_ns_ <= config_.remote_timeout_ns;
+    const bool online = remote_valid_ && now >= remote_ns_ && now - remote_ns_ <= config_.serial_timeout_ns;
     float dt = 0;
     if (request_ns_ >= 0 && now > request_ns_)
         dt = float(now - request_ns_) * 1e-9f;
     request_ns_ = now;
-    if (!rc_verified || !online)
+    if (!rc_verified || !online) {
+        height_capture_.reset();
         return command;
+    }
     const auto& rc = remote_;
     // 左中右上恢复独立补偿，右中投入LQR，右下仅使能。
     if (rc.s1 == 3) {
@@ -172,24 +179,50 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.mode = Mode::Rl;
         command.operator_enabled = true;
         command.spin = rc.s2 == 2;
-        command.jump_policy_standby = rc.s2 == 1;
+        command.down_observe = rc.s2 == 1 && config_.down_observe;
+        command.jump_policy_standby = rc.s2 == 1 && !command.down_observe;
     }
     command.jump = command.mode != Mode::Compensation && rc.channels[3] >= 330 && rc.channels[0] <= -330;
+    if (command.down_observe)
+        command.jump = false;
     command.output_permitted = transport_valid_ && command.operator_enabled;
     const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
     command.velocity = vx * (vx >= 0 ? config_.rc.vel_max : config_.rc.vel_max_rev);
     command.yaw_rate = -axis(rc.channels[2], config_.rc.deadband_yaw) * config_.rc.yaw_max;
+    command.operator_vx_unclipped = command.velocity;
+    command.operator_yaw_unclipped = command.yaw_rate;
+    if (config_.static_height_capture && rc.s1 == 1 && rc.s2 == 3) {
+        command.height_capture = height_capture_.update(
+            now,
+            rc.channels[3],
+            std::clamp(leg_length_ + (0.06f - 0.02352f), config_.rl.min_height, config_.rl.max_height));
+        command.velocity = command.yaw_rate = 0;
+        command.jump = command.jump_policy_standby = command.spin = false;
+        leg_length_ = command.height_capture.command_m - (0.06f - 0.02352f);
+        command.leg_length = leg_length_;
+        return command;
+    }
+    height_capture_.reset();
     if (command.spin) {
         command.velocity = 0;
         command.yaw_rate = 15;
     }
-    leg_length_ = std::clamp(leg_length_ + axis(rc.wheel, config_.rc.deadband_len) * config_.rc.len_rate *
-                                               dt * 0.3f,
-                             config_.min_leg_length,
-                             config_.max_leg_length);
+    leg_length_ =
+        std::clamp(leg_length_ + axis(rc.wheel, config_.rc.deadband_len) * config_.rc.len_rate * dt * 0.3f,
+                   config_.min_leg_length,
+                   config_.max_leg_length);
     if (!command.operator_enabled)
         leg_length_ = config_.rc.len_init;
     command.leg_length = leg_length_;
+    if (command.down_observe) {
+        // 只限制前进目标，保留原始摇杆值。指令就绪不依赖实测轮速或实测腿长。
+        command.velocity = std::min(command.velocity, 1.8f);
+        command.down_height_command = std::clamp(command.leg_length + (0.06f - 0.02352f),
+                                                  config_.rl.min_height, config_.rl.max_height);
+        command.down_target_ready = command.velocity >= 1.5f &&
+                                    command.down_height_command >= .30f - 1e-6f &&
+                                    command.down_height_command <= .35f + 1e-6f;
+    }
     return command;
 }
 }

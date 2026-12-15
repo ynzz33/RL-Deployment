@@ -3,6 +3,7 @@
 #include "control/math.hpp"
 #include <stdexcept>
 #include <utility>
+#include <chrono>
 
 namespace direct::control {
 PolicyWorker::PolicyWorker(Inference inference) : inference_(std::move(inference)) {
@@ -32,6 +33,9 @@ void PolicyWorker::submit(const PolicyInput& input) {
         if (stopping_)
             return;
         pending_ = input;
+        pending_->queued_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
     }
     ready_.notify_one();
 }
@@ -58,12 +62,18 @@ void PolicyWorker::run() {
         }
         PolicyResult result{};
         result.input = input;
+        result.inference_begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
         try {
             result.action = inference_(input); // 推理时不持有队列或控制互斥锁。
             result.valid = finite(result.action);
         } catch (...) {
             result.valid = false;
         }
+        result.inference_end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_)
             return;

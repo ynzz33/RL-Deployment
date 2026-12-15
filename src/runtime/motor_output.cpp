@@ -52,7 +52,6 @@ std::array<MotorFrame, 5> MotorOutput::encode(const TorqueCommand& adopted, cons
 OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, const std::atomic<bool>* stop) {
     // 1. 建立本拍记录及发送、故障和撤出操作。
     OutputRecord record{};
-    Status feedback_rejection = Status::Idle;
     record.now_ns = tick.now_ns;
     record.requested = tick.candidate;
     const auto submit = [&](const MotorFrame& frame, SubmissionKind kind) {
@@ -75,15 +74,9 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
             record.submission_trace_truncated = true;
         return item.accepted;
     };
-    const auto failed = [&](bool withdrawing = false) {
+    // 任一路反馈失效都中断本批提交，完成明确的撤出确认后才解除输出锁存。
+    const auto failed = [&] {
         const auto status = sender.failure_status();
-        const auto detail = sender.last_send_detail();
-        // IMU 保护在调用驱动以前拒绝本帧；撤出仍走常规的失败锁存。
-        if (!withdrawing && status == Status::ImuTimeout && detail.available && !detail.driver_attempted &&
-            detail.reason == SendReason::InputRejected) {
-            feedback_rejection = status;
-            return;
-        }
         if (!fault_)
             fault_status_ = status;
         fault_ = true;
@@ -106,14 +99,14 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
             if (submit(frame, SubmissionKind::Zero))
                 ++record.zero_accepted;
             else
-                failed(true);
+                failed();
         }
         for (unsigned i = 0; i < 4; ++i) {
             ++record.disable_attempts;
             if (submit(state_command(i, 0xfd), SubmissionKind::Disable))
                 ++record.disable_accepted;
             else
-                failed(true);
+                failed();
         }
     };
     // 2. 按停止、故障和失能请求决定是否立即撤出。
@@ -149,10 +142,10 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
                 break;
             }
         }
-        if (fault_ || record.interrupted || feedback_rejection != Status::Idle)
+        if (fault_ || record.interrupted)
             withdraw();
         record.fault_latched = fault_;
-        record.fault_status = fault_ ? fault_status_ : feedback_rejection;
+        record.fault_status = fault_status_;
         return record;
     }
     // 4. 校验并限制候选力矩，编码发送；中途失败时统一归零、失能。
@@ -177,11 +170,11 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
             break;
         }
     }
-    if (fault_ || record.interrupted || feedback_rejection != Status::Idle) {
+    if (fault_ || record.interrupted) {
         withdraw();
     }
     record.fault_latched = fault_;
-    record.fault_status = fault_ ? fault_status_ : feedback_rejection;
+    record.fault_status = fault_status_;
     return record;
 }
 }

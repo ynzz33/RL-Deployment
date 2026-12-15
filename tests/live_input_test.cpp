@@ -97,7 +97,8 @@ void mapping_and_cadence() {
     remote.s1 = 3;
     remote.s2 = 3;
     input.remote(remote, base);
-    check(input.request(base, true, true).operator_enabled && !input.request(base, false, true).operator_enabled,
+    check(input.request(base, true, true).operator_enabled &&
+              !input.request(base, false, true).operator_enabled,
           "startup follows the verified current switch");
     remote.s1 = 2;
     input.remote(remote, base + 1000000);
@@ -341,6 +342,42 @@ void restored_normal_rl_commands() {
     check(jump.mode == Mode::Rl && jump.jump_policy_standby && jump.jump &&
               std::abs(jump.leg_length - 0.30f) < 1e-6f,
           "original dual-switch jump standby and stick trigger restored");
+
+    ChassisConfig cfg;
+    cfg.down_observe = true;
+    LiveInput observer(cfg);
+    observer.reset_leg_length(.30f);
+    observer.remote(rc, base);
+    auto down = observer.request(base, true, true);
+    check(down.down_observe && down.mode == Mode::Rl && !down.jump && !down.jump_policy_standby &&
+              down.velocity == 1.8f && down.operator_vx_unclipped == walk.velocity && down.yaw_rate == walk.yaw_rate &&
+              down.leg_length == walk.leg_length,
+          "Down observer must bypass Jump and cap only the forward target");
+    rc.channels[1] = 660;
+    observer.reset_leg_length(.33f);
+    observer.remote(rc, base + 1000000);
+    down = observer.request(base + 1000000, true, true);
+    check(down.velocity == 1.8f && down.operator_vx_unclipped == 3.f &&
+          down.down_height_command == .30f && down.down_target_ready, "full target without measured speed");
+    rc.channels[1] = 330;
+    observer.reset_leg_length(.26352f);
+    observer.remote(rc, base + 2000000);
+    check(observer.request(base + 2000000, true, true).down_target_ready, "lower target boundary");
+    rc.channels[1] = 329;
+    observer.remote(rc, base + 3000000);
+    check(!observer.request(base + 3000000, true, true).down_target_ready, "low command accepted");
+    rc.channels[1] = 660;
+    observer.reset_leg_length(.22f);
+    observer.remote(rc, base + 4000000);
+    check(!observer.request(base + 4000000, true, true).down_target_ready, "low height accepted");
+    rc.s2 = 3;
+    observer.remote(rc, base + 10000000);
+    const auto normal = observer.request(base + 10000000, true, true);
+    check(!normal.down_observe && !normal.down_target_ready && normal.velocity == 3.f,
+          "right-middle must end observation and restore ordinary Walk command");
+    rc.s1 = 2;
+    observer.remote(rc, base + 20000000);
+    check(!observer.request(base + 20000000, true, true).output_permitted, "down observer bypassed disarm");
 }
 
 uint16_t crc16(const uint8_t* p, std::size_t size, uint16_t crc = 0) {
@@ -559,6 +596,57 @@ void imu_counter_continuity() {
     check(restarted.snapshot(base).imu_valid, "fresh process cannot seed a restarted sensor");
 }
 
+void static_height_capture_steps() {
+    ChassisConfig config;
+    config.static_height_capture = true;
+    LiveInput input(config);
+    Dr16Sample rc{};
+    rc.s1 = 1;
+    rc.s2 = 3;
+    rc.channels[3] = 660;
+    int64_t now = base;
+    const auto get = [&](int stick, int64_t advance = 1000000) {
+        now += advance;
+        rc.channels[3] = stick;
+        input.remote(rc, now);
+        return input.request(now, true, true);
+    };
+    auto c = get(660);
+    check(c.height_capture.stage == 0 && !c.height_capture.edge_ready, "held stick on entry advanced stage");
+    rc.channels[1] = 660;
+    rc.channels[2] = 660;
+    rc.wheel = 660;
+    get(0);
+    c = get(660);
+    check(c.height_capture.stage == 1 && c.velocity == 0 && c.yaw_rate == 0 && !c.jump,
+          "capture did not isolate zero command and single forward edge");
+    c = get(660, 3000000000LL);
+    check(c.height_capture.stage == 1 && !c.height_capture.transitioning &&
+              std::abs(c.leg_length + (0.06f - 0.02352f) - .20f) < 1e-6f,
+          "three-second height ramp or held edge broken");
+    c = get(660, 22000000000LL);
+    check(c.height_capture.hold_ready, "22-second hold flag missing");
+    for (unsigned stage = 2; stage <= 4; ++stage) {
+        get(0);
+        c = get(660);
+        check(c.height_capture.stage == stage, "center then forward did not advance once");
+        c = get(660, 3000000000LL);
+        check(c.height_capture.stage == stage, "holding stick skipped stages");
+    }
+    get(0);
+    c = get(660);
+    check(c.height_capture.stage == 4 && std::abs(c.height_capture.target_m - .26f) < 1e-6f,
+          "final height wrapped or exceeded 0.26");
+    rc.s1 = 2;
+    c = get(0);
+    check(!c.height_capture.active && !c.output_permitted, "left-down did not stop capture");
+    rc.s1 = 1;
+    c = get(0);
+    check(c.height_capture.stage == 0, "new capture did not reset first stage");
+    check(!input.request(now + config.serial_timeout_ns + 1, true, true).operator_enabled,
+          "capture bypassed RC freshness");
+}
+
 int main() {
     try {
         identity();
@@ -571,6 +659,7 @@ int main() {
         final_output_deadlines();
         coalesced_motor_fault();
         imu_counter_continuity();
+        static_height_capture_steps();
         std::cout << "PASS real protocol bytes -> live inputs -> safety -> LQR -> motor frames\n";
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';

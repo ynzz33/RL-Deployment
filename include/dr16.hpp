@@ -27,9 +27,14 @@ public:
 
     // 解码 frame 指向的 18 字节候选帧，结果写入 sample；范围不符返回 false。
     static bool decode(const uint8_t* frame, Dr16Sample& sample);
+    // 无帧头协议分别统计锁定后的解码失败、未锁定时跳过的候选窗口。
+    uint64_t decode_errors() const noexcept { return decode_errors_; }
+    static constexpr uint64_t crc_errors() noexcept { return 0; } // DR16 协议不含 CRC。
+    uint64_t sync_skips() const noexcept { return sync_skips_; }
 
 private:
     std::vector<uint8_t> buffer_;
     bool synchronized_ = false;
+    uint64_t decode_errors_ = 0, sync_skips_ = 0;
 };
 }

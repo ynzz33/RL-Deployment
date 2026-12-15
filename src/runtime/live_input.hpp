@@ -13,10 +13,11 @@ public:
     void motor(const DmCanFrame& frame);
     // sample 为原始 IMU 样本，received_ns 为主机接收单调纳秒；接受新样本时返回 true。
     bool imu(const ImuSample& sample, int64_t received_ns);
-    // sample 为遥控候选帧，received_ns 为接收单调纳秒；更新释放/投入条件。
-    void remote(const Dr16Sample& sample, int64_t received_ns);
+    // 仅接受有效且不倒退的遥控样本，返回值用于串口停更计时。
+    bool remote(const Dr16Sample& sample, int64_t received_ns);
     void invalidate_transport();
     void invalidate_imu();
+
     // 仅在串口重新打开且旧输入已清空后允许建立新的传感器计数基线。
     void imu_reopened() {
         imu_valid_ = false;
@@ -25,7 +26,9 @@ public:
             imu_counter_fault_ = false;
         }
     }
+
     void invalidate_remote();
+
     // 撤出后丢弃跨故障的圈数和使能反馈，等待各电机的新样本。
     void reset_motor_session() {
         motors_.reset_hips();
@@ -68,5 +71,6 @@ private:
     uint64_t imu_duplicates_ = 0, imu_backwards_ = 0, imu_wraps_ = 0;
     std::array<int64_t, 4> enable_since_{-1, -1, -1, -1};
     uint64_t motor_frames_ = 0;
+    StaticHeightCapture height_capture_;
 };
 }

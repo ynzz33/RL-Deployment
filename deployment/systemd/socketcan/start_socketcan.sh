@@ -45,10 +45,24 @@ if [ -f "$RUNTIME_DIRECTORY/started" ]; then
 else
     : > "$RUNTIME_DIRECTORY/started"
 fi
-logdir=$(mktemp -d /var/log/jetson-direct/session-XXXXXX)
-chmod 0750 "$logdir"
-printf 'LOG=%s/control.csv\n' "$logdir"
-exec "$program" --run --rc-verified --auto-usb --recover-idle-usb \
+# 缺设备期间仅写 journal，程序完成角色检查后再创建本次会话目录。
+if [ -n "${INVOCATION_ID:-}" ]; then
+    case "$INVOCATION_ID" in *[!0-9a-f]*) echo 'Invalid systemd invocation ID' >&2; exit 1 ;; esac
+    test "${#INVOCATION_ID}" -eq 32 || exit 1
+    logdir=/var/log/jetson-direct/session-$INVOCATION_ID
+else
+    logdir=$(mktemp -d /var/log/jetson-direct/session-XXXXXX)
+    chmod 0750 "$logdir"
+    printf 'LOG=%s/control.csv\n' "$logdir"
+fi
+# 临时复用左上右上。切回 Jump 只需在服务环境设置 RL_UP_MODE=jump。
+case "${RL_UP_MODE:-down}" in
+    down) set -- --down-engine "$release/down800.engine" --down-engine-sha256 "${DOWN800_SHA256:?missing verified Down engine identity}" ;;
+    down-observe) set -- --down-observe ;;
+    jump) set -- ;;
+    *) echo 'Invalid RL_UP_MODE' >&2; exit 2 ;;
+esac
+exec "$program" --run "$@" --rc-verified --auto-usb --recover-idle-usb \
     --can-serial "$CAN_SERIAL" --hip-dev-id "$HIP_DEV_ID" --configure-can --cpu 4 --fifo-priority 10 \
     --engine "$release/policy4400.engine" \
     --engine-sha256 bf5ff634476b8b9c3876b9cba188f889795e4a636f502ad66dc3ffce02f38ddc \

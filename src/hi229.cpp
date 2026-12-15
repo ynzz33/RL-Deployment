@@ -33,6 +33,7 @@ void Hi229::feed(const uint8_t* data,
     buffer_.insert(buffer_.end(), data, data + size);
     while (buffer_.size() >= 6) {
         if (buffer_[0] != 0x5a || buffer_[1] != 0xa5 || buffer_[2] != 76 || buffer_[3] != 0) {
+            ++stats_.sync_skips;
             buffer_.erase(buffer_.begin());
             continue;
         }

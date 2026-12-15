@@ -2,6 +2,7 @@
 #include "diagnostics/async_recorder.hpp"
 #include "diagnostics/log_session.hpp"
 #include "diagnostics/record_audit.hpp"
+#include "diagnostics/serial_audit.hpp"
 #include <condition_variable>
 #include <fstream>
 #include <iostream>
@@ -89,18 +90,22 @@ void recorder() {
               "writer never entered");
     }
     const auto begin = std::chrono::steady_clock::now();
-    for (unsigned i = 0; i < 1000; ++i)
+    for (unsigned i = 0; i < 788; ++i)
         writer->enqueue({});
-    check(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(500),
-          "slow writer blocked producer");
+    const bool absorbed_stall = writer->dropped() == 0;
+    for (unsigned i = 788; i < AsyncRecorder::queue_capacity + 1; ++i)
+        writer->enqueue({});
+    const auto producer_elapsed = std::chrono::steady_clock::now() - begin;
     {
         std::lock_guard lock(mutex);
         release = true;
     }
     wake.notify_one();
     writer->stop();
+    check(producer_elapsed < std::chrono::milliseconds(500), "slow writer blocked producer");
     const auto stats = writer->stats();
-    check(stats.attempted == 1001 && stats.accepted == stats.written && stats.dropped > 0 &&
+    check(absorbed_stall && stats.attempted == AsyncRecorder::queue_capacity + 2 &&
+              stats.accepted == stats.written && stats.dropped == 1 &&
               stats.attempted == stats.accepted + stats.dropped && !stats.complete(),
           "queue loss accounting inconsistent");
     check(!sequences.empty() && sequences.front() == 1, "record sequence missing");
@@ -153,12 +158,15 @@ void submission_trace() {
     }
     std::FILE* file = std::tmpfile();
     check(file, "audit temporary file");
-    std::fprintf(file, "base%s\n", record_audit_columns);
+    std::fprintf(file, "base%s%s\n", record_audit_columns, serial_audit_columns);
     ControlRecord record;
     record.output = result;
     record.log_sequence = 3;
     std::fputs("0", file);
     write_record_audit(file, record);
+    record.receiver.imu_rx = {11, 12, 13, 14, 15, 16, 17, 18, 19, 31, 32};
+    record.receiver.remote_rx = {21, 22, 23, 24, 25, 26, 27, 28, 29};
+    write_serial_audit(file, record.receiver);
     std::fputc('\n', file);
     std::rewind(file);
     std::string text;
@@ -173,6 +181,8 @@ void submission_trace() {
     check(columns(text.substr(0, split)) == columns(text.substr(split + 1)),
           "audit CSV header and data differ");
     check(text.find("11,0,") != std::string::npos, "submission trace not serialized");
+    check(text.find(",11,12,13,14,15,16,17,18,19,21,22,23,24,25,26,27,28,29,31,32\n") != std::string::npos,
+          "serial diagnostics missing or out of order");
 }
 }
 
