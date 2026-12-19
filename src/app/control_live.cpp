@@ -63,6 +63,7 @@ void usage() {
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
         << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
+        << "  [--step-engine Step.engine --step-engine-sha256 SHA256] Step up, Walk middle, optional Jump down\n"
         << "  [--down-observe] legacy Walk-only descent mode, mutually exclusive with --down-engine\n"
         << entry_name << " --check-communications --can-serial DUAL_SERIAL --imu PATH --rc PATH\n"
         << "  [--duration-ms N] observes feedback only; no model, motor enable, or motor commands.\n"
@@ -414,7 +415,7 @@ static int run_entry(int argc, char** argv) {
             } else if (option == "--normal-pose-confirmed") {
                 normal = true;
             } else {
-                const std::array<std::string, 13> names{"--can-serial",
+                const std::array<std::string, 15> names{"--can-serial",
                                                         "--imu",
                                                         "--rc",
                                                         "--engine",
@@ -423,6 +424,8 @@ static int run_entry(int argc, char** argv) {
                                                         "--jump-engine-sha256",
                                                         "--down-engine",
                                                         "--down-engine-sha256",
+                                                        "--step-engine",
+                                                        "--step-engine-sha256",
                                                         "--log",
                                                         "--cpu",
                                                         "--fifo-priority",
@@ -438,6 +441,9 @@ static int run_entry(int argc, char** argv) {
         if (down_observe && (!run || static_capture))
             throw std::invalid_argument("--down-observe requires --run without --static-height-capture");
         down_observe = down_observe || args.count("--down-engine");
+        if (args.count("--step-engine") != args.count("--step-engine-sha256") ||
+            (args.count("--step-engine") && (!run || static_capture || down_observe)))
+            throw std::invalid_argument("Step requires a dedicated paired engine without Down or height capture");
         if (run == check || (run && !rc_verified))
             throw std::invalid_argument("Select --check-communications or --run with verified RC hardware");
         const auto required = [&](const std::string& key) -> std::string {
@@ -486,6 +492,10 @@ static int run_entry(int argc, char** argv) {
         const auto log = run ? required("--log") : std::string{};
         if (args.count("--jump-engine") != args.count("--jump-engine-sha256"))
             throw std::invalid_argument("Jump engine path and SHA-256 must be provided together");
+        if (args.count("--step-engine") && args.count("--jump-engine") &&
+            (required("--jump-engine-sha256") == sha ||
+             required("--jump-engine-sha256") == required("--step-engine-sha256")))
+            throw std::invalid_argument("Jump engine must differ from Walk and Step");
         std::signal(SIGINT, signal_stop);
         std::signal(SIGTERM, signal_stop);
 #ifndef DIRECT_NATIVE_SOCKETCAN
@@ -541,6 +551,14 @@ static int run_entry(int argc, char** argv) {
         std::cout << "engine=" << engine << " sha256=" << sha << '\n';
         // 2. 校验并预热模型，建立推理线程和日志会话。
         TensorRtPolicy network(engine, sha);
+        std::unique_ptr<TensorRtPolicy> step_network;
+        if (args.count("--step-engine")) {
+            if (required("--step-engine-sha256") == sha)
+                throw std::invalid_argument("Step engine must differ from Walk");
+            step_network = std::make_unique<TensorRtPolicy>(required("--step-engine"),
+                                                           required("--step-engine-sha256"));
+            std::cout << "Step profile=3 ready: " << required("--step-engine") << std::endl;
+        }
         std::unique_ptr<TensorRtPolicy> down_network;
         if (args.count("--down-engine")) {
             if (required("--down-engine-sha256") == sha)
@@ -550,17 +568,20 @@ static int run_entry(int argc, char** argv) {
             std::cout << "Down profile=2 ready: " << required("--down-engine") << std::endl;
         }
         std::unique_ptr<TensorRtPolicy> jump_network;
-        if (args.count("--jump-engine"))
+        if (args.count("--jump-engine")) {
             jump_network =
                 std::make_unique<TensorRtPolicy>(required("--jump-engine"), required("--jump-engine-sha256"));
+            std::cout << "Jump profile=1 ready: " << required("--jump-engine") << std::endl;
+        }
         ChassisConfig chassis_config;
         chassis_config.static_height_capture = static_capture;
         chassis_config.down_observe = down_observe;
         chassis_config.rl.jump_model_available = bool(jump_network);
         chassis_config.rl.down_model_available = bool(down_network);
+        chassis_config.rl.step_model_available = bool(step_network);
         if (stop_requested.load())
             return 0;
-        PolicyWorker inference(PolicyRouter{network, jump_network.get(), down_network.get()});
+        PolicyWorker inference(PolicyRouter{network, jump_network.get(), down_network.get(), step_network.get()});
         // systemd 为每次调用分配唯一 ID。设备识别、USB 预检和模型准备通过后才建目录。
         if (managed_startup_recovery) {
             const char* id = std::getenv("INVOCATION_ID");

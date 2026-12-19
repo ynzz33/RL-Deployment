@@ -35,11 +35,22 @@ CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         mock::link_probe_waiting = false;
     }
-    return {true, hip, mock::bus_off && hip, hip ? 72u : 16u, 1000000, hip ? 4000000u : 0u, 750, hip ? 700u : 0u};
+    const bool off = mock::bus_off && hip;
+    return {true, hip, off, hip ? 72u : 16u, 1000000, hip ? 4000000u : 0u, 750, hip ? 700u : 0u, off};
+}
+
+static std::atomic<unsigned> restart_calls{0};
+static std::atomic<bool> restart_success{false};
+bool restart_bus_off(const CanPort& port, bool hip) {
+    mock::check(hip && port.name == "can4", "restarted healthy CAN link");
+    if (restart_success)
+        mock::bus_off = false;
+    ++restart_calls;
+    return restart_success;
 }
 
 std::array<CanRxSnapshot, 2> prepare_can_links(const CanPair&, unsigned hip_id, bool configure) {
-    mock::check(hip_id == 1 && !configure, "wrong dev_id or implicit configuration");
+    mock::check(hip_id == 1 && (!configure || mock::name == "BusOffTest"), "wrong dev_id or implicit configuration");
     if (mock::detach_during_start) {
         mock::address = 0;
         throw std::runtime_error("adapter removed at open");
@@ -306,16 +317,17 @@ void clock_transition_cases() {
                   !after.transport_fault && !f.devices->failed(), "clock step alone triggered CanDriver");
             check(after.motor_received_ns == before.motor_received_ns, "clock step refreshed feedback");
             for (const auto index : {0u, 4u}) {
-                for (const auto age : {199999999, 200000000, 200000001}) {
+                const int limit = 100000000;
+                for (const auto age : {limit - 1, limit, limit + 1}) {
                     auto sample = after;
                     sample.now_ns = after.motor_received_ns[index] + age;
                     sample.remote_received_ns = sample.imu_received_ns = sample.now_ns;
                     sample.motor_received_ns.fill(sample.now_ns);
                     sample.motor_received_ns[index] = after.motor_received_ns[index];
-                    const auto expected = age <= 200000000 ? Status::Running :
+                    const auto expected = age <= limit ? Status::Running :
                                           index == 0 ? Status::DmTimeout : Status::DjiTimeout;
                     check(feedback_deadline_status(sample, ChassisConfig{}, true) == expected,
-                          "clock isolation changed 200 ms deadline");
+                          "clock isolation changed motor deadline");
                 }
             }
             const auto count = f.devices->received_motor_frames();
@@ -357,7 +369,7 @@ void clock_transition_cases() {
               d.can_last_invalid_role == (overflow ? -1 : 1), "wrong timestamp classification during step");
         test_wall_shift_ns = 0;
     }
-    std::cout << "PASS CAN clock steps, dual queues, unchanged timestamps and 200ms guards\n";
+    std::cout << "PASS CAN clock steps, dual queues, unchanged timestamps and motor guards\n";
 }
 #endif
 
@@ -379,7 +391,7 @@ void paired_silence_case(bool io_errors) {
         const auto current = now();
         if (!f.devices->read(current, input))
             break;
-        if (stale_at < 0 && input.feedback.now_ns - last > 200000000)
+        if (stale_at < 0 && input.feedback.now_ns - last > 100000000)
             stale_at = input.feedback.now_ns;
         if (input.feedback.motor_received_ns[4] > last && input.feedback.motor_received_ns[5] > last)
             ++wheel_updates;
@@ -407,13 +419,51 @@ void can_reject_retry() {
     {
         CanRejectLog log(base);
         Fixture f(false, false, nullptr, &log.queue);
-        f.fresh();
+        const auto good = f.fresh().feedback;
         const auto before = f.devices->received_motor_frames();
         CanFrame bad{};
         bad.id = 0x14;
         bad.can_fd = bad.brs = bad.error_state_indicator = true;
         bad.length = 8;
-        bad.data = {0x14,0xaa,0x55,0x12,0x34,0x56,0x78,0x90};
+        bad.data = {0x14,0xc6,0x67,0x93,0x58,0xa9,0x1c,0x18};
+        const auto stamp = [](CanFrame& frame) {
+            frame.kernel_timestamp_valid = true;
+            frame.kernel_realtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+        };
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stamp(bad);
+            incoming[0].push_back(bad);
+            auto other = bad;
+            other.id = 0x12;
+            other.data[0] = 0x12;
+            other.error_state_indicator = false;
+            incoming[0].push_back(other);
+        }
+        const auto isolated = wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.motor_received_ns[2] > good.motor_received_ns[2] || i.feedback.transport_fault;
+        });
+        check(!isolated.feedback.transport_fault && !f.devices->diagnostics().can_invalid &&
+              isolated.feedback.motor_received_ns[3] == good.motor_received_ns[3] &&
+              f.devices->received_motor_frames() == before + 1, "ESI contaminated healthy frame or refreshed RR");
+        auto stale = isolated.feedback;
+        stale.now_ns = good.motor_received_ns[3] + 100000001;
+        for (auto& time : stale.motor_received_ns)
+            time = stale.now_ns;
+        stale.motor_received_ns[3] = isolated.feedback.motor_received_ns[3];
+        stale.imu_received_ns = stale.remote_received_ns = stale.now_ns;
+        check(feedback_deadline_status(stale, ChassisConfig{}, true) == Status::DmTimeout,
+              "ESI suppressed hip deadline");
+        motor(3);
+        auto resumed = wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.motor_received_ns[3] > good.motor_received_ns[3];
+        });
+        check(!resumed.feedback.transport_fault && resumed.feedback.hips_enabled, "healthy RR did not resume");
+        const auto recovered = f.devices->received_motor_frames();
+        // ESI 加错误载荷 ID 仍须触发原撤出逻辑。
+        bad.data[0] = 0x12;
+        stamp(bad);
         {
             std::lock_guard<std::mutex> lock(mutex);
             incoming[0].push_back(bad);
@@ -421,20 +471,61 @@ void can_reject_retry() {
         auto input = wait(*f.devices, [](const ControlInput& i) { return i.feedback.transport_fault; });
         const auto first = input.feedback.now_ns;
         check(input.retry_withdrawal && f.devices->diagnostics().can_invalid_format == 1 &&
-              f.devices->received_motor_frames() == before, "bad frame admitted or missing first retry");
-        check(f.devices->read(first + 99000000, input) && !input.retry_withdrawal, "retry too early");
-        check(f.devices->read(first + 100000000, input) && input.retry_withdrawal, "100ms retry not due");
+              f.devices->received_motor_frames() == recovered, "bad frame admitted or missing first retry");
+        for (int due : {10, 30, 70, 150, 250, 350}) {
+            check(f.devices->read(first + (due-1)*1000000LL, input) && !input.retry_withdrawal, "retry too early");
+            check(f.devices->read(first + due*1000000LL, input) && input.retry_withdrawal, "retry not due");
+        }
         check(!f.devices->send(enable()), "CAN fault allowed motor enable");
         log.drain();
     }
     const auto path = base + ".can_reject.csv";
     std::ifstream in(path);
-    std::string header, row, extra;
-    check(std::getline(in,header) && std::getline(in,row) && !std::getline(in,extra) &&
-          row.find(",hip,0x14,format,8,1,1,1,0,0,0,14aa551234567890,0") != std::string::npos,
+    std::string header, esi, row, extra;
+    check(std::getline(in,header) && std::getline(in,esi) && std::getline(in,row) && !std::getline(in,extra) &&
+          esi.find(",hip,0x14,esi,8,1,1,1,0,0,0,14c6679358a91c18,0") != std::string::npos &&
+          row.find(",hip,0x14,format,8,1,1,1,0,0,0,12c6679358a91c18,0") != std::string::npos,
           "bad CAN frame identity, ESI or payload lost");
     in.close();
     std::filesystem::remove(path);
+}
+
+void bus_off_recovery() {
+    using namespace mock;
+    for (bool success : {true, false}) {
+        name = "BusOffTest";
+        address = 1;
+        replace_link = block_link_probe = false;
+        bus_off = false;
+        restart_success = success;
+        restart_calls = 0;
+        incoming = {};
+        SocketCanBus bus;
+        bus.open(name, dual_can_usb_address(name), 1, true);
+        const auto begin = now();
+        bus_off = true;
+        pending_event = LinkEvent::Changed;
+        bus.interface_removed();
+        while (restart_calls < (success ? 1u : 6u) && now() - begin < 1800000000LL)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(now() - begin >= (success ? 10000000LL : 630000000LL), "early restart");
+        check(!bus.healthy(), "restart alone cannot confirm recovery");
+        if (success) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            check(!bus.healthy(), "new motor feedback required");
+            motor(0);
+            bus.take_frames();
+            while (!bus.healthy() && now() - begin < 1500000000LL)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            check(bus.healthy() && restart_calls == 1, "valid hip frame did not restore link");
+            check(!bus.poll_tx(now(), 100000000, 100000000), "new withdrawal required after restart");
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(550));
+            check(restart_calls == 6 && !bus.healthy(), "Bus-Off retry limit");
+        }
+        bus.close();
+        bus_off = false;
+    }
 }
 
 void native_socket_cases() {
@@ -602,7 +693,16 @@ void native_socket_cases() {
             ~ReleaseProbe() { block_link_probe = false; }
         } release_probe;
         block_link_probe = true;
-        wait(*f.devices, [](const ControlInput&) { return link_probe_waiting.load(); });
+        // 周期探测与串口过期同为 100 ms。等待探测期间保持两路串口在线，单独验证探测阻塞。
+        auto feed_at = now();
+        wait(*f.devices, [&](const ControlInput&) {
+            if (now() - feed_at >= 10000000) {
+                imu();
+                remote(true);
+                feed_at = now();
+            }
+            return link_probe_waiting.load();
+        });
         const auto started = now();
         all(true);
         wait(*f.devices, [&](const ControlInput& i) {

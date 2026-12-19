@@ -4,7 +4,7 @@
 
 namespace direct::control {
 // 仅单个 RX 线程写入。与有效帧分开，异常记录拥塞不阻塞 CAN 接收。
-enum class CanRejectReason { Format, MissingTimestamp, InvalidTimestamp, ErrorFrame };
+enum class CanRejectReason { Format, MissingTimestamp, InvalidTimestamp, ErrorFrame, Esi };
 struct CanReject {
     CanFrame frame;
     unsigned role;

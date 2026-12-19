@@ -53,7 +53,9 @@ direct::DmCanFrame wheel(uint16_t angle, int64_t ns, uint32_t id) {
 
 int main() {
     const auto profile = direct::old_car_h7_profile();
-    require(profile.hips[0].torque_max == 40.0f && profile.hips[2].sign == -1, "profile and 40Nm");
+    for (const auto& axis : profile.hips)
+        require(axis.torque_max == 54.0f, "MIT torque range on all four hips");
+    require(profile.hips[2].sign == -1, "right hip sign");
     direct::MotorFeedbackDecoder decoder(profile, 3, 7);
     require(decoder.configured(), "valid configuration");
     auto f = hip(0x11, 1000000000, 0, 1);
@@ -62,11 +64,11 @@ int main() {
     require(h.motor_id == 1 && h.status_raw == 1 && h.temp_mos == 42 && h.temp_rotor == 43, "DM metadata");
     require(near(h.position_rad, -3.14159f) && near(h.zeroed_rad, -3.14159f + 0.476998f),
             "DM position and zero");
-    require(near(h.velocity_rad_s, -45.0f) && near(h.torque_nm, -40.0f), "DM velocity and torque");
+    require(near(h.velocity_rad_s, -45.0f) && near(h.torque_nm, -54.0f), "DM velocity and torque");
     require(h.enabled(1000000000), "DM enabled");
     auto r = hip(0x12, 1000000000, 0, 1);
     require(decoder.feed(r), "right-front DM");
-    require(near(decoder.hips()[2].position_rad, 3.14159f) && near(decoder.hips()[2].torque_nm, 40.0f),
+    require(near(decoder.hips()[2].position_rad, 3.14159f) && near(decoder.hips()[2].torque_nm, 54.0f),
             "DM feedback sign and ID mapping");
     f = hip(0x11, 1010000000, 0, 8);
     require(decoder.feed(f), "DM fault sample");

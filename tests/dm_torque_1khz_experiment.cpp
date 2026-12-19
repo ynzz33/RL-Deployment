@@ -1,5 +1,6 @@
 // 单电机限时力矩实机实验，会执行使能、力矩发送和失能。
 #include <dmcan.h>
+#include "../include/robot_calibration.hpp"
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -115,8 +116,9 @@ int main(int argc, char** argv) {
     save('E', 0x01, enable, enabled);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     // 原 H7 纯力矩帧：P/V=0x0fff，Kp=Kd=0，T按 ±40Nm 线性量化。
-    constexpr uint16_t torque_code = static_cast<uint16_t>((0.8f + 40.0f) / 80.0f * 4095.0f);
-    static_assert(torque_code == 2088, "unexpected torque code");
+    constexpr float range = direct::ChassisCalibration::hip_mit_torque_max;
+    constexpr uint16_t torque_code = static_cast<uint16_t>((0.8f + range) / (2.f * range) * 4095.0f);
+    static_assert(torque_code == 2077, "unexpected torque code");
     uint8_t torque[8] = {0x0f, 0xff, 0xff, 0xf0, 0x00, 0x00, uint8_t(torque_code >> 8), uint8_t(torque_code)};
     uint8_t disable[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd};
     const auto start = Clock::now(), deadline = start + std::chrono::milliseconds(TEST_DURATION_MS);
@@ -147,7 +149,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     std::cout << "torque_code=" << torque_code
-              << " decoded_nm=" << (float(torque_code) * 80.0f / 4095.0f - 40.0f)
+              << " decoded_nm=" << (float(torque_code) * (2.f * range) / 4095.0f - range)
               << " torque_submitted=" << sent << " send_failures=" << failed << " late_events=" << late_events
               << " disable_submitted=" << disable_sent << " feedback=" << rx_count.load()
               << " enabled_feedback=" << enabled_count.load()

@@ -289,7 +289,10 @@ struct Fixture {
         config.rc_verified = true;
         config.recovering_usb = recovering;
         config.normal_pose_confirmed = true;
-        devices = std::make_unique<LiveDevices>(config, ChassisConfig{}, &stopping);
+        // 传输夹具按单帧注入，开关时间窗口在 live_input 和三引擎回归中单独验证。
+        ChassisConfig chassis;
+        chassis.rc_switch_hold_ns = 0;
+        devices = std::make_unique<LiveDevices>(config, chassis, &stopping);
     }
 
     ~Fixture() {
@@ -705,7 +708,7 @@ void deadlines() {
     for (int source = 0; source < 4; ++source) {
         Fixture f;
         f.fresh();
-        std::this_thread::sleep_for(std::chrono::milliseconds(205));
+        std::this_thread::sleep_for(std::chrono::milliseconds(105));
         const auto refreshed_at = now();
         all(true, source);
         auto input = wait(*f.devices, [&](const ControlInput& i) {
@@ -883,11 +886,11 @@ void fault_and_stop() {
         run.dispatch = true;
         run.permit = true;
         run.candidate = torque();
-        delay_next_ms = 205;
+        delay_next_ms = 105;
         const auto result = output.apply(run, *f.devices, &f.stopping);
         check(result.fault_latched && result.fault_status == Status::RemoteTimeout && result.attempted[1] &&
                   !result.accepted[1] && !result.attempted[2],
-              "SDK delay beyond 200ms must stop the remaining batch at final send boundary");
+              "SDK delay beyond 100ms must stop the remaining batch at final send boundary");
         check(result.zero_attempts == 5 && result.disable_attempts == 4,
               "late batch must withdraw all roles");
         for (unsigned i = 1; i < sent.size(); ++i)
@@ -910,7 +913,14 @@ void fault_and_stop() {
         Fixture f;
         f.fresh();
         motor(0, 8);
-        std::this_thread::sleep_for(std::chrono::milliseconds(105));
+        std::this_thread::sleep_for(std::chrono::milliseconds(55));
+        const auto halfway = now();
+        all(true, 2);
+        wait(*f.devices, [&](const ControlInput& i) {
+            return i.feedback.remote_received_ns >= halfway && i.feedback.imu_received_ns >= halfway &&
+                   i.feedback.motor_received_ns[4] >= halfway && i.feedback.motor_received_ns[5] >= halfway;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
         motor(0, 8);
         motor(0, 1);
         all(true);
@@ -918,7 +928,10 @@ void fault_and_stop() {
             return i.feedback.hip_fault_confirmed;
         });
         const auto before = sent.size();
-        check(!f.devices->send(enable()) && f.devices->failure_status() == Status::MotorFault &&
+        const auto accepted = f.devices->send(enable());
+        if (accepted || f.devices->failure_status() != Status::MotorFault)
+            std::cerr << "fault test accepted=" << accepted << " status=" << int(f.devices->failure_status()) << '\n';
+        check(!accepted && f.devices->failure_status() == Status::MotorFault &&
                   sent.size() == before,
               "coalesced confirmed motor fault reached SDK after healthy feedback");
     }
@@ -1061,7 +1074,7 @@ void remote_silence_reconnect() {
               "RC silence disturbed IMU or requested Hub recovery");
         decision = core.tick(input.feedback, input.request);
         if (decision.disable_requested) {
-            check(!withdrawn && decision.status == Status::RemoteTimeout && elapsed > 200000000 &&
+            check(!withdrawn && decision.status == Status::RemoteTimeout && elapsed > 100000000 &&
                   !d.remote_reopen_attempts, "RC did not withdraw independently of reopening");
             const auto off = output.apply(decision, *f.devices);
             check(off.zero_accepted == 5 && off.disable_accepted == 4, "RC withdrawal incomplete");
@@ -1073,7 +1086,7 @@ void remote_silence_reconnect() {
         if (remote_open_waiting)
             ++fresh_while_blocked;
         if (d.remote_reopen_attempts) {
-            check(withdrawn && elapsed >= 300000000LL && !input.feedback.remote_valid, "early RC reopen");
+            check(withdrawn && elapsed >= 200000000LL && !input.feedback.remote_valid, "early RC reopen");
             if (first_open < 0) {
                 check(d.remote_rx.bytes == last_rc.bytes && d.remote_rx.last_byte_ns == last_rc.last_byte_ns,
                       "quiet RC port reported fabricated bytes");
@@ -1112,7 +1125,7 @@ void remote_silence_reconnect() {
             break;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while (now() - start < 1000000000LL);
-    check(decision.enable_requested && now() - start >= 200000000 &&
+    check(decision.enable_requested && now() - start >= 100000000 &&
           f.devices->diagnostics().remote_reopen_attempts == 2, "RC recovery bypassed stability check");
     std::cout << "PASS RC-only reopen at " << first_open / 1000000 << " ms, CAN/IMU updates during open="
               << fresh_while_blocked << '\n';
@@ -1157,7 +1170,7 @@ void imu_silence_reconnect() {
         });
         tick = core.tick(input.feedback, input.request);
         const auto d = f.devices->diagnostics();
-        if (now() - last_imu < 300000000LL)
+        if (now() - last_imu < 200000000LL)
             check(d.imu_reopen_attempts == 0, "IMU reopened before timeout plus retry interval");
         if (tick.disable_requested) {
             check(!withdrawn && tick.status == Status::ImuTimeout && d.imu_reopen_attempts == 0,
@@ -1300,7 +1313,7 @@ void serial_disconnect_held_switch(bool imu_failure) {
     } while (!tick.enable_requested && now() < stable_by);
     check(input.feedback.imu_valid && input.feedback.remote_valid &&
               (!imu_failure || input.feedback.imu_recovery_ready_ns > 0) &&
-              input.feedback.now_ns - first >= 390000000,
+              input.feedback.now_ns - first >= 190000000,
           "hard loss requires fresh stream and stable control inputs");
     check(!tick.fault_latched && tick.enable_requested && !tick.permit &&
               output.apply(tick, *f.devices).enable_accepted == 4,
@@ -1333,7 +1346,7 @@ void usb_session_lifecycle() {
             }
         }
         if (r.output.enable_attempts) {
-            check(withdrawn_at >= 0 && current - withdrawn_at >= 200000000 && !r.control.permit &&
+            check(withdrawn_at >= 0 && current - withdrawn_at >= 100000000 && !r.control.permit &&
                       r.output.enable_accepted == 4, "D11: premature enable or missing confirmations");
             enabled_at = current;
         }
@@ -1417,7 +1430,7 @@ void communication_recovery_without_switch_change() {
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         } while (now() - stable_start < 900000000);
-        check(result.enable_requested && now() - stable_start >= 200000000 &&
+        check(result.enable_requested && now() - stable_start >= 100000000 &&
                   f.devices->diagnostics().transport_fault_epoch == expected_epoch,
               "stable links should re-enable once without counting an old SDK error again");
         check(output.apply(result, *f.devices).enable_accepted == 4, "recovery enable failed");
@@ -1472,10 +1485,11 @@ int main(int argc, char** argv) {
         communication_recovery_without_switch_change();
         usb_session_lifecycle();
 #ifdef DIRECT_NATIVE_SOCKETCAN
+        bus_off_recovery();
         native_socket_cases();
 #endif
         std::cout
-            << "PASS live device routing, 200ms guards, serial and CAN recovery with current RC mode\n";
+            << "PASS live device routing, 100ms guards, serial and CAN recovery with current RC mode\n";
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << '\n';
         return 1;

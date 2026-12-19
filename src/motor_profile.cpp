@@ -8,7 +8,7 @@ MotorProfile old_car_h7_profile() {
     for (unsigned i = 0; i < p.hips.size(); ++i) {
         p.hips[i] = {ChassisCalibration::hip_position_max,
                      ChassisCalibration::hip_velocity_max,
-                     ChassisCalibration::hip_torque_max,
+                     ChassisCalibration::hip_mit_torque_max,
                      ChassisCalibration::hip_zero[i],
                      ChassisCalibration::hip_feedback_sign[i]};
     }

@@ -8,6 +8,13 @@ namespace {
 float axis(int value, int deadband) {
     return std::abs(value) > deadband ? float(value) / 660.0f : 0.0f;
 }
+
+// 返回 CH5 档位对应的腿长（m）。RL 在可达机高范围内取中点，再沿用原观测换算。
+float ch5_leg_length(int wheel, Mode mode, const ChassisConfig& config) {
+    const float low = mode == Mode::Rl ? config.walk_leg_min() : config.min_leg_length;
+    const float high = mode == Mode::Rl ? config.walk_leg_max() : config.max_leg_length;
+    return wheel < 0 ? low : wheel > 0 ? high : (low + high) * 0.5f;
+}
 }
 
 LiveInput::LiveInput(const ChassisConfig& config)
@@ -23,6 +30,16 @@ LiveInput::LiveInput(const ChassisConfig& config)
       leg_length_(config.rc.len_init) {
 }
 
+void LiveInput::remember_motor_faults(int64_t now_ns) {
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto& hip = motors_.hips()[i];
+        if (hip.fault_confirmed(now_ns)) {
+            fault_after_[i] = std::max(fault_after_[i], hip.received_ns);
+            motor_fault_event_ = true;
+        }
+    }
+}
+
 void LiveInput::motor(const DmCanFrame& frame) {
     if (frame.channel != 0 || frame.extended || frame.remote || frame.length != 8)
         return;
@@ -32,19 +49,20 @@ void LiveInput::motor(const DmCanFrame& frame) {
         for (unsigned i = 0; i < 4; ++i) {
             if ((frame.id == ChassisCalibration::hip_control_id[i] ||
                  frame.id == ChassisCalibration::hip_feedback_id[i]) &&
-                frame.host_monotonic_ns < enable_since_[i])
+                (frame.host_monotonic_ns < enable_since_[i] ||
+                 frame.host_monotonic_ns <= recovery_[i].first_poll))
                 return;
         }
-    const auto confirmed_fault = [&](const auto& hips) {
-        return std::any_of(hips.begin(), hips.end(), [&](const HipFeedback& hip) {
-            return hip.fault_confirmed(frame.host_monotonic_ns);
-        });
-    };
-    // 消费有效帧前后均检查；同批后续健康反馈不能抹掉已持续足够时间的故障。
-    const bool previous_fault = confirmed_fault(motors_.hips());
-    if (motors_.feed(frame)) {
-        ++motor_frames_;
-        motor_fault_latched_ |= previous_fault || confirmed_fault(motors_.hips());
+    // 同批先异常后正常也要上报一次。解除故障只认该轴更新的正常反馈。
+    remember_motor_faults(frame.host_monotonic_ns);
+    if (!motors_.feed(frame))
+        return;
+    ++motor_frames_;
+    remember_motor_faults(frame.host_monotonic_ns);
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto& hip = motors_.hips()[i];
+        if (hip.seen && hip.received_ns > fault_after_[i] && hip.status_raw <= 1)
+            fault_after_[i] = -1;
     }
 }
 
@@ -52,10 +70,34 @@ void LiveInput::hip_enable_requested(uint32_t control_id, int64_t requested_ns) 
     for (unsigned i = 0; i < 4; ++i) {
         if (ChassisCalibration::hip_control_id[i] == control_id) {
             motors_.reset_hip(i);
+            recovery_[i] = {};
             enable_since_[i] = requested_ns;
             return;
         }
     }
+}
+
+void LiveInput::prepare_active_hip(unsigned axis, int64_t now, MotorFrame& frame, SubmissionKind& kind) {
+    auto& retry = recovery_[axis];
+    const auto& hip = motors_.hips()[axis];
+    if (source_fresh(now, hip.received_ns, config_.hip_poll_after_ns) &&
+        (retry.first_poll < 0 || hip.status_raw == 1)) {
+        retry = {};
+        return;
+    }
+    // 首次先按原 MIT 格式请求零力矩，下一发送拍仍未收到新回包才尝试重新使能。
+    // 保留最后有效时间和角度连续性，不能复用冷启动时清空解码器的流程。
+    if (retry.first_poll < 0) {
+        retry.first_poll = now;
+    } else if (retry.last_enable < 0 || now - retry.last_enable >= config_.hip_recovery_retry_ns) {
+        retry.last_enable = now;
+        kind = SubmissionKind::HipReenable;
+        frame.data.fill(0xff);
+        frame.data[7] = 0xfc;
+        return;
+    }
+    kind = SubmissionKind::HipPoll;
+    frame = MotorOutput::encode({})[axis];
 }
 
 bool LiveInput::imu(const ImuSample& sample, int64_t received) {
@@ -100,10 +142,29 @@ bool LiveInput::remote(const Dr16Sample& sample, int64_t received) {
     for (int channel : sample.channels)
         if (std::abs(channel) > 660)
             return false;
-    // 停止沿重置连续角基线，保留轮组最后一帧真实反馈时间。
-    if (sample.s1 == 2 && (!remote_valid_ || remote_.s1 != 2)) {
-        reset_motor_session();
-        motor_fault_latched_ = false;
+    const bool new_session = !remote_valid_ || received - remote_ns_ > config_.serial_timeout_ns;
+    if (new_session) {
+        left_switch_ = {};
+        right_switch_ = {};
+    }
+    // 两个开关独立计时，同时变化时一起确认，避免经过未选中的组合。
+    // 左下停机只看左开关。原始帧仍保存在 remote_，不延迟摇杆或刷新失联期限。
+    const bool left_ready = left_switch_.ready(sample.s1, received, config_.rc_switch_hold_ns);
+    const bool right_ready = right_switch_.ready(sample.s2, received, config_.rc_switch_hold_ns);
+    if (left_ready && (right_ready || sample.s1 == 2)) {
+        if (sample.s1 == 2 && left_switch_.confirmed != 2)
+            reset_motor_session();
+        left_switch_.confirmed = sample.s1;
+        if (right_ready)
+            right_switch_.confirmed = sample.s2;
+    }
+    // 失联或换档后从本帧重新计时。保留原始 wheel 供采集和故障复盘。
+    const int level = (sample.wheel > 0) - (sample.wheel < 0);
+    if (new_session || level != ch5_candidate_) {
+        ch5_candidate_ = level;
+        ch5_since_ns_ = received;
+    } else if (received - ch5_since_ns_ > ch5_hold_ns) {
+        ch5_level_ = level;
     }
     remote_ = sample;
     remote_ns_ = received;
@@ -133,7 +194,8 @@ FeedbackFrame LiveInput::snapshot(int64_t now) const {
     frame.remote_wheel = remote_.wheel;
     frame.remote_s1 = remote_.s1;
     frame.remote_s2 = remote_.s2;
-    frame.hip_fault_confirmed |= motor_fault_latched_;
+    frame.hip_fault_confirmed |= motor_fault_event_ ||
+        std::any_of(fault_after_.begin(), fault_after_.end(), [](int64_t t) { return t >= 0; });
     frame.imu_sensor_counter_fault = imu_counter_fault_;
     frame.imu_duplicate_packets = imu_duplicates_;
     frame.imu_counter_backwards = imu_backwards_;
@@ -161,15 +223,13 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     command.leg_length = leg_length_;
     command.normal_balance = normal_confirmed;
     const bool online = remote_valid_ && now >= remote_ns_ && now - remote_ns_ <= config_.serial_timeout_ns;
-    float dt = 0;
-    if (request_ns_ >= 0 && now > request_ns_)
-        dt = float(now - request_ns_) * 1e-9f;
-    request_ns_ = now;
     if (!rc_verified || !online) {
         height_capture_.reset();
         return command;
     }
-    const auto& rc = remote_;
+    auto rc = remote_;
+    rc.s1 = left_switch_.confirmed;
+    rc.s2 = right_switch_.confirmed;
     // 左中右上恢复独立补偿，右中投入LQR，右下仅使能。
     if (rc.s1 == 3) {
         command.mode = rc.s2 == 1 ? Mode::Compensation : Mode::Lqr;
@@ -178,13 +238,19 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     } else if (rc.s1 == 1) {
         command.mode = Mode::Rl;
         command.operator_enabled = true;
-        command.spin = rc.s2 == 2;
+        // Step 和 Jump 同时加载时，右上选 Step，右中 Walk，右下跳跃待定。
+        const bool step_jump = config_.rl.step_model_available && config_.rl.jump_model_available;
+        command.spin = rc.s2 == 2 && !step_jump;
         command.down_observe = rc.s2 == 1 && config_.down_observe;
-        command.jump_policy_standby = rc.s2 == 1 && !command.down_observe;
+        command.step_selected = rc.s2 == 1 && config_.rl.step_model_available;
+        command.step_walk_switch = rc.s2 == 3 && config_.rl.step_model_available;
+        command.jump_policy_standby = step_jump ? rc.s2 == 2 :
+                                      rc.s2 == 1 && !command.down_observe && !command.step_selected;
     }
-    command.jump = command.mode != Mode::Compensation && rc.channels[3] >= 330 && rc.channels[0] <= -330;
-    if (command.down_observe)
-        command.jump = false;
+    // RL 跳跃待定只看左杆前推，右杆独立控制速度。传统 LQR 保留原手势。
+    const bool left_forward = rc.channels[3] >= 330;
+    const bool lqr_gesture = command.mode == Mode::Lqr && rc.channels[0] <= -330;
+    command.jump = left_forward && (command.jump_policy_standby || lqr_gesture);
     command.output_permitted = transport_valid_ && command.operator_enabled;
     const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
     command.velocity = vx * (vx >= 0 ? config_.rc.vel_max : config_.rc.vel_max_rev);
@@ -207,12 +273,9 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.velocity = 0;
         command.yaw_rate = 15;
     }
-    leg_length_ =
-        std::clamp(leg_length_ + axis(rc.wheel, config_.rc.deadband_len) * config_.rc.len_rate * dt * 0.3f,
-                   config_.min_leg_length,
-                   config_.max_leg_length);
-    if (!command.operator_enabled)
-        leg_length_ = config_.rc.len_init;
+    // 根据确认后的档位映射到当前模式的可达腿长（m）。
+    leg_length_ = command.operator_enabled ? ch5_leg_length(ch5_level_, command.mode, config_)
+                                          : config_.rc.len_init;
     command.leg_length = leg_length_;
     if (command.down_observe) {
         // 只限制前进目标，保留原始摇杆值。指令就绪不依赖实测轮速或实测腿长。

@@ -189,6 +189,59 @@ void actual_adoption_and_serialization() {
         std::filesystem::remove(file + suffix);
 }
 
+void step_capture() {
+    const auto file = (std::filesystem::temp_directory_path() /
+                       ("step-capture-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
+    ChassisConfig cfg;
+    cfg.rl.step_model_available = true;
+    ChassisControl core(cfg);
+    MotorOutput output;
+    Sender sender;
+    RlCaptureLog log(file);
+    ControlRequest command;
+    command.mode = Mode::Rl;
+    command.output_permitted = command.operator_enabled = true;
+    command.velocity = 2.f;
+    for (int i=0;i<=70;++i) {
+        auto f=feedback(i);
+        command.step_selected=i>=30 && i<60;
+        const auto tick=core.tick(f,command);
+        log.write(ControlRecord{f,tick,output.apply(tick,sender)});
+        if (tick.policy_requested)
+            check(core.accept_policy({tick.policy,{},true},tick.now_ns+1),"Step fixture acceptance");
+    }
+    log.finish();
+    std::ifstream stream(file+".capture.csv");
+    std::string line;
+    std::getline(stream,line);
+    const auto columns=split(line);
+    int seen=0;
+    while (std::getline(stream,line)) {
+        const auto row=split(line);
+        check(row.size()==columns.size(),"Step CSV count");
+        const auto field=[&](const char* name){return row[column(columns,name)];};
+        const int tick=std::stoi(field("tick"));
+        if (tick==30 || tick==60) {
+            const bool up=tick==30;
+            check(field("step_requested_profile")== (up?"3":"0") &&
+                  field("profile")== (up?"0":"3") && field("applied_valid")=="1" &&
+                  field("step_selected")== (up?"1":"0") && field("step_handback")== (up?"0":"1"),
+                  "Step request and actual adoption conflated");
+            ++seen;
+        }
+        if (tick==35 || tick==65) {
+            check(field("profile")== (tick==35?"3":"0") &&
+                  std::abs(std::stof(field("model_height_m"))-.35f)<1.e-5f,
+                  "Step transition missing or height clipped");
+            ++seen;
+        }
+    }
+    check(seen==4,"missing Step rows");
+    stream.close();
+    for (const auto* suffix : {".capture.csv",".policy.csv",".capture.meta.json",".raw_can.csv"})
+        std::filesystem::remove(file+suffix);
+}
+
 void hardware_feedback_preserved() {
     direct::MotorFeedbackDecoder decoder(direct::old_car_h7_profile(), 0, 1);
     direct::DmCanFrame frame{};
@@ -324,6 +377,7 @@ int main() {
         descent_events();
         down_speed_command();
         hardware_feedback_preserved();
+        step_capture();
         actual_adoption_and_serialization();
         std::cout << "PASS capture correlation, FP32, raw feedback and CSV serialization\n";
     } catch (const std::exception& e) {

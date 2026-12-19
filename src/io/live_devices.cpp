@@ -100,6 +100,7 @@ struct LiveDevices::Impl {
     std::atomic<uint64_t> withdrawn_epoch{0};
     uint64_t observed_fault_epoch = 0;
     int64_t retry_withdrawal_ns = 0;
+    unsigned withdrawal_attempt = 0;
     std::atomic<uint64_t> can_errors{0}, can_drops{0}, can_invalid{0};
     std::atomic<uint64_t> can_clock_steps{0}, can_clock_discards{0};
     std::atomic<uint64_t> can_invalid_format{0}, can_timestamp_missing{0}, can_timestamp_invalid{0};
@@ -699,6 +700,7 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     unsigned captured_count = 0;
     uint64_t captured_overflow = 0;
     DmCanFrame event{};
+    x.input.begin_motor_batch();
     for (unsigned n = 0; n < 2048 && x.events.pop(event); ++n) {
         if (captured_count < captured_can.size())
             captured_can[captured_count++] = event;
@@ -714,6 +716,7 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     // 接收事件可能晚于本拍起点到达，快照使用重新获取的当前时刻。
     now = std::max(now, now_ns());
     result.feedback = x.input.snapshot(now);
+    x.input.finish_motor_batch(now);
     result.feedback.captured_can = captured_can;
     result.feedback.captured_can_count = captured_count;
     result.feedback.captured_can_overflow = captured_overflow;
@@ -733,8 +736,16 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
 #endif
     // 通信故障期间只重试归零和失能，不重放动作。
     result.retry_withdrawal = result.feedback.transport_fault && now >= x.retry_withdrawal_ns;
-    if (result.retry_withdrawal)
-        x.retry_withdrawal_ns = now + recovery_timing::ns(recovery_timing::withdrawal_retry);
+    if (!result.feedback.transport_fault) {
+        x.withdrawal_attempt = 0;
+        x.retry_withdrawal_ns = 0;
+    } else if (result.retry_withdrawal) {
+        const auto delay = std::min(recovery_timing::withdrawal_retry,
+                                    recovery_timing::can_delay(x.withdrawal_attempt));
+        x.retry_withdrawal_ns = now + recovery_timing::ns(delay);
+        if (delay < recovery_timing::withdrawal_retry)
+            ++x.withdrawal_attempt;
+    }
     result.feedback.imu_recovery_pending = x.imu.pending();
     result.feedback.imu_recovery_ready_ns = x.imu.ready_ns();
     result.feedback.imu_valid &= !result.feedback.imu_recovery_pending;
@@ -813,7 +824,16 @@ bool LiveDevices::send(const MotorFrame& frame) noexcept {
     return submit_frame(frame, SubmissionKind::Torque);
 }
 
-bool LiveDevices::submit_frame(const MotorFrame& frame, SubmissionKind kind) noexcept {
+bool LiveDevices::submit_frame(const MotorFrame& input, SubmissionKind kind) noexcept {
+    auto frame = input;
+    return transmit(frame, kind, 4);
+}
+
+bool LiveDevices::submit_active_hip(unsigned axis, MotorFrame& frame, SubmissionKind& kind) noexcept {
+    return transmit(frame, kind, axis);
+}
+
+bool LiveDevices::transmit(MotorFrame& frame, SubmissionKind& kind, unsigned active_hip) noexcept {
     // 1. 识别使能/撤出帧，检查停止、反馈和故障锁存。
     auto& x = *impl_;
     x.last_send = {true, false, SendReason::InputRejected};
@@ -823,7 +843,7 @@ bool LiveDevices::submit_frame(const MotorFrame& frame, SubmissionKind kind) noe
         return false;
     };
     const bool enable = dm_state_frame(frame, 0xfc);
-    const bool withdrawing = withdrawal_frame(frame);
+    const bool withdrawing = active_hip >= 4 && withdrawal_frame(frame);
 #ifdef DIRECT_NATIVE_SOCKETCAN
     if (x.can.removed())
         x.mark_usb_lost();
@@ -877,9 +897,12 @@ bool LiveDevices::submit_frame(const MotorFrame& frame, SubmissionKind kind) noe
     if (!withdrawing) {
         if (!check_final_permission())
             return false;
-        x.send_failure = x.input.output_status(now_ns(), enable);
+        const auto now = now_ns();
+        x.send_failure = x.input.output_status(now, enable);
         if (x.send_failure != Status::Running)
             return false;
+        if (active_hip < 4)
+            x.input.prepare_active_hip(active_hip, now, frame, kind);
     }
     x.send_failure = Status::TransportFault;
     // 2. 逐帧复查异步停止条件，再按总线角色提交。

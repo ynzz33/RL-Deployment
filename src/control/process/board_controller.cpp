@@ -263,8 +263,10 @@ struct BoardController::Impl {
             frame.wheel_vel[i] = in.wheel_velocity[i];
         frame.height_valid = Leg_Height_Estimate(&frame.left, &frame.right, &frame.height);
         bool fresh = in.imu_valid && source_fresh(in.now_ns, in.imu_received_ns, config.serial_timeout_ns);
-        for (auto time : in.motor_received_ns)
-            fresh &= source_fresh(in.now_ns, time, config.active_dm_timeout_ns);
+        for (unsigned i = 0; i < in.motor_received_ns.size(); ++i) {
+            const auto limit = i < 4 ? config.active_dm_timeout_ns : config.dji_timeout_ns;
+            fresh &= source_fresh(in.now_ns, in.motor_received_ns[i], limit);
+        }
         frame.joint_ready = uint8_t(in.motors_valid && in.hips_enabled && fresh && !in.transport_fault &&
                                     !in.hip_fault_confirmed);
         frame.drive_permit = uint8_t(drive && frame.joint_ready);

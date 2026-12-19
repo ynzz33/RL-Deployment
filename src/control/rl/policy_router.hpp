@@ -8,6 +8,7 @@ struct PolicyRouter {
     TensorRtPolicy& walk;
     TensorRtPolicy* jump;
     TensorRtPolicy* down;
+    TensorRtPolicy* step = nullptr;
 
     std::array<float, action_size> operator()(const PolicyInput& input) const {
         switch (input.profile) {
@@ -20,6 +21,10 @@ struct PolicyRouter {
         case PolicyProfile::Down:
             if (down)
                 return down->run(input);
+            break;
+        case PolicyProfile::Step:
+            if (step)
+                return step->run(input);
             break;
         }
         throw std::runtime_error("Requested policy engine unavailable");

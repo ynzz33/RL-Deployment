@@ -8,7 +8,7 @@
 using namespace direct::control;
 
 namespace {
-constexpr int64_t start = 1000000000, deadline = 200000000;
+constexpr int64_t start = 1000000000, deadline = 100000000;
 
 void check(bool condition, const char* message) {
     if (!condition)
@@ -94,7 +94,8 @@ void timeouts() {
         ChassisControl core;
         settle(core);
         check(core.tick(feedback(start), request()).permit, "initial control entry");
-        for (int64_t age : {deadline - 1, deadline}) {
+        const int64_t limit = deadline;
+        for (int64_t age : {limit - 1, limit}) {
             auto in = feedback(start + age);
             if (source == 0)
                 in.imu_received_ns = start;
@@ -104,7 +105,7 @@ void timeouts() {
                 in.motor_received_ns[source - 2] = start;
             check(core.tick(in, request()).permit, "confirmed deadline inclusive boundary");
         }
-        auto in = feedback(start + deadline + 1);
+        auto in = feedback(start + limit + 1);
         if (source == 0)
             in.imu_received_ns = start;
         if (source == 1)
@@ -119,7 +120,7 @@ void timeouts() {
         check(result.status == expected && result.fault_latched && !result.permit &&
                   !result.candidate.valid && result.disable_requested,
               "over-deadline source withdraws even if online flag stayed true");
-        check(!core.tick(feedback(start + deadline + 2), request()).permit, "fresh data alone cannot rearm");
+        check(!core.tick(feedback(start + limit + 2), request()).permit, "fresh data alone cannot rearm");
         const auto ready_at = start + 2 * deadline + 2;
         const auto stopped = core.tick(feedback(ready_at), ControlRequest{});
         check(!stopped.permit && !stopped.enable_requested && stopped.status == Status::Idle,
@@ -155,27 +156,31 @@ void dm_lifecycle() {
         for (unsigned i = 0; i < 4; ++i)
             in.motor_received_ns[i] = -1;
         result = core.tick(in, request());
-        check(result.status == Status::WaitingEnable && !result.fault_latched && !result.enable_requested,
-              "waiting for DM confirmation does not run active-control watchdog or auto-retry enable");
+        check(result.status == Status::WaitingEnable && !result.fault_latched && result.enable_requested,
+              "missing DM confirmation retries enable without torque");
     }
     in = feedback(start + 901000000);
     for (unsigned i = 0; i < 4; ++i)
         in.motor_received_ns[i] = start;
     check(!core.tick(in, request()).permit, "old pre-request enabled cache cannot confirm arming");
-    const int64_t active = start + 902000000;
-    check(core.tick(feedback(active), request()).status == Status::WaitingObservation,
+    const int64_t entry = start + 902000000;
+    check(core.tick(feedback(entry), request()).status == Status::WaitingObservation,
           "new enabled feedback starts public observer confirmation");
-    for (unsigned i = 1; i <= 60; ++i) {
+    for (unsigned i = 1; i <= 60; ++i)
+        core.tick(feedback(entry + int64_t(i) * 1000000), request());
+    const int64_t active = entry + 60000000;
+    for (unsigned i = 1; i < 100; ++i) {
         auto sample = feedback(active + int64_t(i) * 1000000);
         for (unsigned j = 0; j < 4; ++j)
             sample.motor_received_ns[j] = active;
         core.tick(sample, request());
     }
-    in = feedback(active + deadline);
+    const int64_t hip_limit = 100000000;
+    in = feedback(active + hip_limit);
     for (unsigned i = 0; i < 4; ++i)
         in.motor_received_ns[i] = active;
     check(core.tick(in, request()).permit, "DM deadline starts only after control entry");
-    in = feedback(active + deadline + 1);
+    in = feedback(active + hip_limit + 1);
     for (unsigned i = 0; i < 4; ++i)
         in.motor_received_ns[i] = active;
     check(core.tick(in, request()).status == Status::DmTimeout, "active DM no-response deadline");
@@ -189,26 +194,12 @@ void fault_rearm() {
     bad.motors_valid = false;
     check(core.tick(bad, request()).fault_latched, "invalid feedback latches");
     core.reset();
-    check(!core.tick(feedback(start + 2000000), request()).permit,
-          "numerical reset cannot acknowledge a fault");
-    auto off = request();
-    off.operator_enabled = false;
-    auto cached = feedback(start + 2500000);
+    auto cached = feedback(start + 2000000);
     cached.remote_received_ns = start;
-    core.tick(cached, off);
-    check(!core.tick(feedback(start + 2700000), request()).permit,
-          "cached pre-fault RC packet cannot acknowledge a fault");
-    auto stale = feedback(start + 3000000);
-    stale.remote_valid = false;
-    core.tick(stale, off);
-    check(!core.tick(feedback(start + 4000000), request()).permit,
-          "offline RC appearing disabled is not operator acknowledgement");
-    core.tick(feedback(start + 5000000), off);
-    auto unchanged_packet = feedback(start + 5500000);
-    unchanged_packet.remote_received_ns = start + 5000000;
-    check(!core.tick(unchanged_packet, request()).permit, "same RC packet cannot represent off and new on");
-    auto rearmed = core.tick(feedback(start + 6000000), request());
-    check(!rearmed.fault_latched, "fresh RC off/on explicitly acknowledges the fault");
+    check(!core.tick(cached, request()).enable_requested, "stale RC cannot acknowledge a fault");
+    auto rearmed = core.tick(feedback(start + 5000000), request());
+    check(!rearmed.fault_latched && rearmed.enable_requested && !rearmed.permit,
+          "healthy inputs automatically restart DM confirmation without release");
     for (unsigned i = 1; i <= 60 && !rearmed.permit; ++i)
         rearmed = core.tick(feedback(start + 6000000 + int64_t(i) * 1000000), request());
     check(rearmed.permit, "rearmed control waits for renewed public observation before output");
@@ -216,7 +207,7 @@ void fault_rearm() {
     check(!core.tick(feedback(start + 70000000), request()).permit, "transport fault needs fresh samples");
 }
 
-void rl_terminal_latch() {
+void rl_terminal_recovery() {
     ChassisControl core;
     TickResult result{};
     int64_t now = start;
@@ -235,8 +226,63 @@ void rl_terminal_latch() {
     core.tick(bad, request(Mode::Rl));
     core.reset();
     result = core.tick(feedback(now + 1000000), request(Mode::Rl));
-    check(result.status == Status::RlFailed && !result.candidate.valid,
-          "bad sample and reset cannot bypass RL terminal latch");
+    check(!result.permit && !result.candidate.valid, "reset cannot bypass confirmation");
+    result = core.tick(feedback(now + 2000000), request(Mode::Rl));
+    check(!result.fault_latched && !result.permit, "automatic RL restart must await fresh inference");
+}
+
+void recover_current_rc_mode() {
+    constexpr int64_t ms = 1000000;
+    for (const auto reason : {Status::CalculationFailed, Status::PolicyTimeout, Status::EnableLost,
+                              Status::MotorFault, Status::RlFailed, Status::PolicyUnavailable}) {
+        SafetySupervisor safety;
+        safety.trip(reason, start);
+        check(safety.decision().withdraw, "fault must withdraw first");
+        auto sample = feedback(start + ms);
+        sample.hip_fault_confirmed = true;
+        check(!safety.evaluate(sample, request(Mode::Rl), true).enable_requested,
+              "current drive error blocks recovery");
+        sample = feedback(start + 2*ms);
+        auto state = safety.evaluate(sample, request(Mode::Compensation), true);
+        check(state.enable_requested && !state.permit, "same-stick recovery needs fresh DM reply");
+        state = safety.evaluate(feedback(start + 3*ms), request(Mode::Compensation), true);
+        check(state.permit && !state.fault_latched, "no left-down to clear recovered fault");
+        safety.trip(reason, start + 4*ms);
+        safety.decision();
+        state = safety.evaluate(feedback(start + 5*ms), ControlRequest{}, true);
+        check(!state.permit && !state.enable_requested && !state.fault_latched,
+              "disabled RC remains off");
+    }
+}
+
+void retry_after_missing_rf() {
+    constexpr int64_t ms = 1000000;
+    ChassisControl core;
+    settle(core);
+    check(core.tick(feedback(start), request()).permit, "initial entry");
+    auto failed = feedback(start + 101*ms);
+    failed.motor_received_ns[2] = start;
+    check(core.tick(failed, request()).status == Status::DmTimeout, "RF stopped");
+    auto waiting = [&](int t) {
+        auto sample = feedback(start + t*ms);
+        sample.hips_enabled = sample.motors_valid = false;
+        sample.motor_received_ns[2] = -1;
+        return core.tick(sample, request());
+    };
+    for (int due = 111; due <= 451; due += 20) {
+        check(!waiting(due - 1).enable_requested, "no early enable");
+        auto retry = waiting(due);
+        check(retry.enable_requested && !retry.permit && !retry.candidate.valid, "DM backoff retry");
+    }
+    auto late = feedback(start + 452*ms);
+    late.motor_received_ns[2] = start + 450*ms;
+    check(!core.tick(late, request()).permit, "pre-retry response rejected");
+    TickResult tick;
+    for (int i = 453; i <= 520; ++i)
+        tick = core.tick(feedback(start + i*ms), request());
+    check(tick.permit && tick.candidate.valid, "RF recovery without left-down");
+    core.notify_stop();
+    check(!core.tick(feedback(start + 600*ms), request()).enable_requested, "no retry after stop");
 }
 
 void transport_and_stop() {
@@ -369,7 +415,7 @@ void stale_enable_confirmation() {
         in.motor_received_ns[i] = start + 1000000;
     const auto result = core.tick(in, request());
     check(!result.permit && !result.candidate.valid && result.status == Status::WaitingEnable,
-          "enabled report older than 200ms cannot activate DM or reset feedback age");
+          "enabled report older than 100ms cannot activate DM or reset feedback age");
 }
 
 void prearm_after_feedback_expiry() {
@@ -391,8 +437,8 @@ void prearm_after_feedback_expiry() {
     std::fill_n(in.motor_received_ns.begin(), 4, confirmed);
     auto result = core.tick(in, prearm);
     check(result.status == Status::WaitingEnable && !result.permit && !result.fault_latched &&
-              !result.enable_requested,
-          "standalone enable uses no running DM timeout or repeated command");
+              result.enable_requested,
+          "stale prearm confirmation retries without torque");
 
     const auto engage = expiry + ms;
     in = feedback(engage);
@@ -446,13 +492,15 @@ void premature_rearm() {
 int main() {
     try {
         timeouts();
-        std::cout << "PASS per-source 200ms boundaries and stale flags\n";
+        std::cout << "PASS global 100ms feedback deadlines and DM retry\n";
         dm_lifecycle();
         std::cout << "PASS standby, enable confirmation and active-only DM watchdog\n";
         fault_rearm();
-        std::cout << "PASS explicit RC rearm and preserved faults\n";
-        rl_terminal_latch();
-        std::cout << "PASS RL terminal latch cannot be bypassed\n";
+        retry_after_missing_rf();
+        recover_current_rc_mode();
+        std::cout << "PASS automatic rearm with fresh feedback\n";
+        rl_terminal_recovery();
+        std::cout << "PASS RL terminal recovery waits for healthy input\n";
         transport_and_stop();
         std::cout << "PASS partial submission and stop preemption\n";
         arming_exit_withdrawal();

@@ -20,6 +20,12 @@ inline constexpr auto withdrawal_retry = 100ms;
 
 constexpr int64_t ns(std::chrono::nanoseconds value) noexcept { return value.count(); }
 
+// 与旧车 can_bus.h 一致，首次 10 ms，随后翻倍。整路 Bus-Off 最多重启六次。
+inline constexpr unsigned can_restart_limit = 6;
+constexpr auto can_delay(unsigned attempt) noexcept {
+    return std::chrono::milliseconds(std::min(500u, 10u << std::min(attempt, 6u)));
+}
+
 // 从一次失败操作完成后计时。串口收到有效新样本后才复位退避。
 class RetryBackoff {
 public:

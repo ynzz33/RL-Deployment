@@ -32,7 +32,9 @@ enum class SubmissionKind : uint8_t {
     Enable,
     Torque,
     Zero,
-    Disable
+    Disable,
+    HipPoll,     // 单髋零力矩轮询，仍受发送前许可检查
+    HipReenable  // 只替换当前轴原本的力矩帧
 };
 
 struct Submission {
@@ -75,6 +77,11 @@ public:
         return send(frame);
     }
 
+    // 仅运行中调用，实际发送器可在分时等待后把该髋本拍替换为恢复帧。
+    virtual bool submit_active_hip(unsigned, MotorFrame& frame, SubmissionKind& kind) noexcept {
+        return submit_frame(frame, kind);
+    }
+
     // 实机发送器在归零和失能全部提交后复核故障代次。
     virtual bool confirm_withdrawal() noexcept {
         return false;
@@ -108,7 +115,8 @@ public:
     }
 
     // 将 adopted 关节力矩按 config 标定编码为四髋一轮组共 5 帧。
-    static std::array<MotorFrame, 5> encode(const TorqueCommand& adopted, const ChassisConfig& config = {});
+    static std::array<MotorFrame, 5> encode(const TorqueCommand& adopted, const ChassisConfig& config = {},
+                                            PolicyProfile profile = PolicyProfile::Walk);
 
 private:
     ChassisConfig config_;

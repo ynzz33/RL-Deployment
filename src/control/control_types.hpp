@@ -59,10 +59,14 @@ struct ControlRequest {
     bool operator_enabled = false, output_permitted = false, normal_balance = false;
     bool spin = false;
     bool jump = false, jump_policy_standby = false;
+    bool jump_crouching = false; // RL 跳前 Walk 正在请求最低腿长
     bool prearm_only = false; // 允许四髋使能，不请求控制力矩。
     bool down_observe = false;
     float down_height_command = 0; // 按当前模型限幅后的目标机高，m。
     bool down_target_ready = false; // 仅表示指令达标，不代表已到沿或已落稳。
+    bool step_selected = false;
+    bool step_walk_switch = false; // 仅有效的左上右中可重新准备 Step。
+    float step_model_height = 0.f; // 仅 Step 与交接期间覆盖模型高度，单位 m。
 };
 
 struct TorqueCommand {
@@ -73,7 +77,8 @@ struct TorqueCommand {
 enum class PolicyProfile {
     Walk = 0,
     Jump = 1,
-    Down = 2
+    Down = 2,
+    Step = 3
 };
 
 struct PolicyInput {
@@ -146,6 +151,11 @@ struct TickResult {
     ControlRequest command{};
     bool down_ramp_active = false;
     float down_ramp_cap = 0.f;
+    bool step_handback = false;
+    bool step_wait_center = false;
+    bool step_switch_up = false, step_completed = false, step_rearmed = false;
+    unsigned step_phase = 0, step_support_ticks = 0; // 连续双侧承重的完整 10 ms 周期数。
+    float step_rise_m = 0, step_travel_m = 0;
     uint32_t scenario_phase = 0;
     RlCapture capture{};
 };

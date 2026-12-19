@@ -32,7 +32,7 @@ int main() {
             std::cerr << "FAIL SDK frame decoding\n";
             return 1;
         }
-    if (!decoder.hips()[0].seen || decoder.hips()[0].motor_id != 1 || decoder.hips()[0].torque_nm != -40.0f) {
+    if (!decoder.hips()[0].seen || decoder.hips()[0].motor_id != 1 || decoder.hips()[0].torque_nm != -54.0f) {
         std::cerr << "FAIL SDK frame to H7 hip feedback\n";
         return 1;
     }

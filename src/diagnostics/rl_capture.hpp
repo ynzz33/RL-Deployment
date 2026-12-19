@@ -98,6 +98,9 @@ public:
         std::fputs(
             ",height_capture_active,height_stage,height_stage_target_m,height_ramp_command_m,height_transitioning,height_transition_begin_ns,height_transition_end_ns,height_hold_ns,height_hold_ready,height_edge_ready,height_advances,operator_vx_unclipped,operator_yaw_unclipped,raw_can_batch_count,raw_can_batch_overflow,height_pd_hold_ns,height_pd_hold_ready,down_ramp_active,down_ramp_cap_m_s",
             pd_);
+        std::fputs(",step_selected,step_cmd_height_m,step_handback,step_wait_center,step_requested_profile", pd_);
+        std::fputs(",step_switch_up,step_phase,step_completed,step_rearmed,step_support_ticks,step_rise_est_m,step_travel_est_m", pd_);
+        std::fputs(",jump_crouching", pd_);
         std::fputc('\n', pd_);
         std::fputs(
             "control_ns,log_sequence,log_dropped_before,batch_overflow,rx_ns,source_timestamp_raw,device_index,channel,can_id,length,fd,brs,extended,remote,esi,direction_raw,ack_raw,payload_hex\n",
@@ -339,7 +342,9 @@ private:
             }
             const auto& cmd = o.frames[hip ? j : 4];
             const unsigned slot = j == 0 ? 1 : 0;
-            const int code = hip ? int((unsigned(cmd.data[6] & 15) << 8) | cmd.data[7])
+            // 单髋使能帧不携带力矩码，不能把 0xfffc 误读为大力矩。
+            const int code = hip && submit && submit->kind == SubmissionKind::HipReenable ? -1 :
+                             hip ? int((unsigned(cmd.data[6] & 15) << 8) | cmd.data[7])
                                  : int(int16_t((unsigned(cmd.data[slot * 2]) << 8) | cmd.data[slot * 2 + 1]));
             std::fprintf(pd_,
                          ",%.9g,%.9g,%.9g,%d,%d,%d,%u,%d,%u,%u,%u,%lld,%llu,%u,%u,",
@@ -355,7 +360,7 @@ private:
                          hip ? unsigned(f.hip_status[j]) : 0,
                          unsigned(f.feedback_valid[i] && f.motor_received_ns[i] > 0 &&
                                   f.now_ns >= f.motor_received_ns[i] &&
-                                  f.now_ns - f.motor_received_ns[i] <= 200000000),
+                                  f.now_ns - f.motor_received_ns[i] <= ChassisConfig::feedback_timeout_ns),
                          (long long)f.motor_received_ns[i],
                          (unsigned long long)f.feedback_source_timestamp_raw[i],
                          unsigned(f.feedback_source_timestamp_raw[i] != 0),
@@ -405,6 +410,13 @@ private:
                      (long long)c.height_pd_hold_ns,
                      unsigned(c.height_pd_hold_ns >= 22000000000LL));
         std::fprintf(pd_, ",%u,%.9g", unsigned(t.down_ramp_active), t.down_ramp_cap);
+        std::fprintf(pd_, ",%u,%.9g,%u,%u,%d", unsigned(t.command.step_selected), t.command.step_model_height,
+                     unsigned(t.step_handback), unsigned(t.step_wait_center),
+                     t.policy_requested ? int(t.policy.profile) : -1);
+        std::fprintf(pd_, ",%u,%u,%u,%u,%u,%.9g,%.9g", unsigned(t.step_switch_up), t.step_phase,
+                     unsigned(t.step_completed), unsigned(t.step_rearmed), t.step_support_ticks,
+                     t.step_rise_m, t.step_travel_m);
+        std::fprintf(pd_, ",%u", unsigned(t.command.jump_crouching));
         std::fputc('\n', pd_);
     }
 

@@ -16,8 +16,8 @@ int main() {
         if (!pass)
             throw std::runtime_error(message);
     };
-    const auto tick = [&](unsigned flags, float force) {
-        const bool active = state.update(flags, 1, time, force);
+    const auto tick = [&](unsigned flags, float force, bool ready=true) {
+        const bool active = state.update(flags, 1, time, force, ready);
         const auto x = state.input(walk);
         require(x[6] == 3.0f && x[8] == 0.26f * 5.0f, "5500 command scale and height");
         require(x[25 + 100 + 8] == x[8], "newest Jump history matches command height");
@@ -27,7 +27,8 @@ int main() {
     const auto takeoff = [&] {
         tick(4, 80);
         require(!tick(5, 80), "Jump standby does not engage the model");
-        require(tick(7, 80) && state.phase == JumpPolicySwitch::Takeoff, "fresh trigger starts Takeoff");
+        require(!tick(7, 80) && state.phase == JumpPolicySwitch::Crouch, "first request must crouch in Walk");
+        require(tick(7, 80) && state.phase == JumpPolicySwitch::Takeoff, "ready legs start Takeoff");
     };
     const auto flight = [&] {
         for (int i = 0; i < 4; ++i)
@@ -43,6 +44,18 @@ int main() {
     };
     try {
         require(JumpPolicyConfig{}.total_timeout_us == 5000000, "Jump total deadline is 5 seconds");
+        tick(4,80);
+        tick(5,80);
+        require(!tick(7,80,false),"premature Jump");
+        require(!tick(5,80,false) && state.phase==JumpPolicySwitch::Crouch,
+                "centering must not cancel crouch");
+        require(!tick(5,35) && !tick(5,0),"unloaded crouch launched");
+        require(tick(5,80),"latched crouch did not launch on fresh loaded feedback");
+        tick(4,80);
+        tick(5,80);
+        tick(7,80,false);
+        require(!tick(4,80) && !tick(5,80) && state.phase==JumpPolicySwitch::Armed,
+                "leaving standby must clear the pending crouch");
         takeoff();
         flight();
         tick(7, 35);

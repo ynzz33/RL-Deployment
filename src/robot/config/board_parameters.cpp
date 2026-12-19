@@ -239,8 +239,8 @@ static const machine_cfg_t machine_big = [] {
     value.wheel.dji_bus = 3;
     value.hip.dm_pos_max = direct::ChassisCalibration::hip_position_max;
     value.hip.dm_vel_max = direct::ChassisCalibration::hip_velocity_max;
-    value.hip.dm_trq_max = direct::ChassisCalibration::hip_torque_max;
-    value.hip.dm_trq_clamp = direct::ChassisCalibration::hip_torque_max;
+    value.hip.dm_trq_max = direct::ChassisCalibration::hip_mit_torque_max;
+    value.hip.dm_trq_clamp = direct::ChassisCalibration::hip_torque_limit;
     for (unsigned i = 0; i < 4; ++i)
         value.hip.dm_sign[i] = {int8_t(direct::ChassisCalibration::hip_feedback_sign[i]),
                                 int8_t(direct::ChassisCalibration::hip_output_sign[i])};

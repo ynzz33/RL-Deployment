@@ -37,6 +37,7 @@ public:
     // 最终检查后提交 frame；true 仅表示驱动接受，详细结果由 last_send_detail 提供。
     bool send(const MotorFrame& frame) noexcept override;
     bool submit_frame(const MotorFrame& frame, SubmissionKind kind) noexcept override;
+    bool submit_active_hip(unsigned axis, MotorFrame& frame, SubmissionKind& kind) noexcept override;
     bool confirm_withdrawal() noexcept override;
     Status failure_status() const noexcept override;
     SendDetail last_send_detail() const noexcept override;
@@ -61,6 +62,7 @@ public:
     LiveDeviceDiagnostics diagnostics() const noexcept;
 
 private:
+    bool transmit(MotorFrame& frame, SubmissionKind& kind, unsigned active_hip) noexcept;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

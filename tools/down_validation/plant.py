@@ -10,7 +10,7 @@ nom=np.array([-.6047205544565015,.6083241726212976,0,.6047205544560037,-.6083241
 legs=[0,1,3,4]
 wheels=[2,5]
 
-def init_model(train, reset=1):
+def init_model(train, reset=1, *, step_distance=None):
     env=train/'mjlab_training/src/ct_mjlab/envs/chuanliantui'
     course=json.loads((env/'fudan_ppo_down/measured_profile.json').read_text())
     xml=train/'resources/robots/chuanliantui_new_1/mjlab/chuanliantui.xml'
@@ -34,15 +34,19 @@ def init_model(train, reset=1):
         spec.worldbody.add_geom(name=name,type=mj.mjtGeom.mjGEOM_BOX,
             pos=[(x0+x1)/2,0,(z-.10)/2],size=[(x1-x0)/2,width,(z+.10)/2],rgba=color)
     box('floor',-8,8,0,2,[.21,.25,.30,1])
-    box('approach',-thick-course['approach_length_m'],-thick,top,h,[.30,.40,.49,1])
-    box('lip',-thick,0,lip,h,[.86,.48,.20,1])
-    left,ly=course['apron_taper']['left']
-    right,ry=course['apron_taper']['right']
-    depth=course['landing_depth_m']
-    corners=[(0,-h),(left,-h),(depth,ly),(depth,ry),(right,h),(0,h)]
-    vertices=[k for z in (-.06,low) for x,y in corners for k in (x,y,z)]
-    spec.add_mesh(name='mid_shape',uservert=vertices)
-    spec.worldbody.add_geom(name='middle',type=mj.mjtGeom.mjGEOM_MESH,meshname='mid_shape',rgba=[.25,.54,.48,1])
+    if step_distance is not None:
+        top=0.
+        box('platform',0,2.09,.2,1.148/2,[.25,.54,.48,1])
+    else:
+        box('approach',-thick-course['approach_length_m'],-thick,top,h,[.30,.40,.49,1])
+        box('lip',-thick,0,lip,h,[.86,.48,.20,1])
+        left,ly=course['apron_taper']['left']
+        right,ry=course['apron_taper']['right']
+        depth=course['landing_depth_m']
+        corners=[(0,-h),(left,-h),(depth,ly),(depth,ry),(right,h),(0,h)]
+        vertices=[k for z in (-.06,low) for x,y in corners for k in (x,y,z)]
+        spec.add_mesh(name='mid_shape',uservert=vertices)
+        spec.worldbody.add_geom(name='middle',type=mj.mjtGeom.mjGEOM_MESH,meshname='mid_shape',rgba=[.25,.54,.48,1])
     m=spec.compile()
     m.opt.timestep=.001
     m.opt.integrator=mj.mjtIntegrator.mjINT_IMPLICITFAST
@@ -79,7 +83,7 @@ def init_model(train, reset=1):
         start=m.mesh_vertadr[mesh]
         vert=m.mesh_vert[start:start+m.mesh_vertnum[mesh]]
         bottoms.append((vert@d.geom_xmat[i].reshape(3,3).T+d.geom_xpos[i])[:,2].min())
-    d.qpos[0]=-thick-(course['approach_length_m']-.22 if reset==1 else .64)
+    d.qpos[0]=-step_distance if step_distance is not None else -thick-(course['approach_length_m']-.22 if reset==1 else .64)
     d.qpos[2]=top-min(bottoms)+.002
     mj.mj_forward(m,d)
     return m,d,course,wheel

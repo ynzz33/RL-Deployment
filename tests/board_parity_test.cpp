@@ -291,7 +291,8 @@ void jump() {
 int main() {
     try {
         check(machine->lqr.pd.leg_len[0].kp == Reference_machine->lqr.pd.leg_len[0].kp &&
-                  machine->hip.dm_trq_max == 40 && Reference_machine->hip.dm_trq_max == 40,
+                  machine->hip.dm_trq_max == 54 && Reference_machine->hip.dm_trq_max == 40 &&
+                  machine->hip.dm_trq_clamp == 40 && Reference_machine->hip.dm_trq_clamp == 40,
               "reference config");
         normal();
         std::cout << "PASS current-board differential normal LQR/4-state axial/compensation\n";

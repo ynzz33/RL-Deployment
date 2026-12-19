@@ -15,6 +15,7 @@ public:
     enum Phase {
         Walk,
         Armed,
+        Crouch,
         Takeoff,
         Flight,
         Landing,
@@ -32,7 +33,8 @@ private:
     std::array<float, 125> history_{};
 
 public:
-    bool update(uint32_t flags, uint32_t reset, uint64_t now, float force) {
+    bool update(uint32_t flags, uint32_t reset, uint64_t now, float force,
+                bool legs_ready, bool require_fresh_push = false) {
         const bool selected = flags & 1u, top = flags & 2u;
         const bool valid = (flags & 4u) && std::isfinite(force);
         const bool unloaded = force < config_.force_threshold, loaded = force > config_.force_threshold;
@@ -50,9 +52,16 @@ public:
             off_ = on_ = 0;
             return false;
         }
-        if (phase == Walk)
+        if (phase == Walk) {
+            if (require_fresh_push)
+                at_top_ = top;
             phase = Armed;
+        }
+        // 触发拍先由 Walk 请求最低腿长。后续策略拍两腿均到位且仍承重才起跳。
         if (phase == Armed && top && !at_top_ && valid && loaded) {
+            phase = Crouch;
+        } else if (phase == Crouch && legs_ready && valid && loaded) {
+            // 前推沿已锁存，松杆不取消。退出档位或重置会话时在上方清除。
             phase = Takeoff;
             begin_ = now;
             off_ = on_ = 0;
@@ -91,7 +100,7 @@ public:
                 phase = Armed;
             }
         }
-        // 总期限从触发起算，覆盖起跳、飞行和落地缓冲；超时不冒充落地。
+        // 5 s 期限从请求 Jump 开始，覆盖起跳、飞行和落地缓冲。
         if (phase >= Takeoff && phase <= Landing && now - begin_ >= config_.total_timeout_us)
             phase = Fault;
         if (phase >= Takeoff && phase <= Landing && !valid)

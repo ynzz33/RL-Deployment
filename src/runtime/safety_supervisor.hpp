@@ -14,7 +14,7 @@ public:
 
     // 根据本拍反馈、操作请求和 IMU 数值有效性，更新许可及故障状态。
     SafetyDecision evaluate(const FeedbackFrame&, const ControlRequest&, bool imu_numerically_valid);
-    // 锁存 reason 并请求撤出；now_ns 为故障时刻，未提供时沿用已有时间信息。
+    // 记录撤出原因；恢复依据新鲜输入和当前 RC 档位。
     void trip(Status reason, int64_t now_ns = -1);
     // 读取当前决策并消费一次性使能/撤出请求。
     SafetyDecision decision();
@@ -31,10 +31,11 @@ private:
     ChassisConfig config_;
     Status fault_ = Status::Idle, status_ = Status::Idle;
     int64_t arming_since_ = -1, active_since_ = -1;
-    int64_t last_now_ns_ = -1, fault_since_ns_ = -1, release_received_ns_ = -1;
-    bool release_seen_ = false, pending_withdraw_ = false, enable_sent_ = false;
+    int64_t last_now_ns_ = -1, fault_since_ns_ = -1;
+    bool pending_withdraw_ = false, enable_sent_ = false;
     bool enable_requested_ = false;
     bool prearm_previous_ = false;
     int64_t healthy_since_ns_ = -1;
+    unsigned dm_attempt_ = 0; // 仅 DM 超时后的使能确认采用退避。
 };
 }

@@ -58,8 +58,11 @@ bool RlController::build(const ControlRequest& command, PolicyInput& input) {
     obs[5] = c * gravity_[2] - s * gravity_[0];
     obs[6] = clip(command.velocity, cfg.velocity_limit) * cfg.velocity_scale;
     obs[7] = (command.spin ? command.yaw_rate : clip(command.yaw_rate, cfg.yaw_limit)) * cfg.gyro_scale;
-    obs[8] = std::clamp(command.leg_length + (0.06f - 0.02352f), cfg.min_height, cfg.max_height) *
+    obs[8] = std::clamp(command.leg_length + MACHINE_RL_LEG_TO_HEIGHT, cfg.min_height, cfg.max_height) *
              cfg.height_scale;
+    // 在写入最新历史帧前设置命令，不改普通 Walk 的 0.30 m 上限。
+    if (config_.rl.step_model_available && command.step_model_height > 0.f)
+        obs[8] = command.step_model_height * cfg.height_scale;
     for (unsigned i = 0; i < 4; ++i)
         obs[9 + i] = pd_.position[i] - cfg.nominal[i];
     for (unsigned i = 0; i < action_size; ++i) {
@@ -112,9 +115,9 @@ TorqueCommand RlController::torque(const std::array<float, action_size>& action,
     }
     if (profile == PolicyProfile::Jump) {
         for (auto& torque : out.hips)
-            torque *= cfg.jump_policy.output_scale;
+            torque *= JumpPolicyConfig::output_scale;
         for (auto& torque : out.wheels)
-            torque *= cfg.jump_policy.output_scale;
+            torque *= JumpPolicyConfig::output_scale;
     }
     out.valid = finite(out.hips) && finite(out.wheels) && finite(pd_.target);
     if (out.valid && !warmed())

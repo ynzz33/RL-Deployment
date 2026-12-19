@@ -87,8 +87,59 @@ struct Sender : MotorSender {
     }
 };
 
+// 原有单帧夹具只验证档位映射、反馈或控制时序。真实 100 ms 边界单列测试。
+static ChassisConfig single_frame_switches() {
+    ChassisConfig c;
+    c.rc_switch_hold_ns = 0;
+    return c;
+}
+
+void switch_debounce() {
+    ChassisConfig cfg;
+    cfg.rl.step_model_available = cfg.rl.jump_model_available = true;
+    LiveInput input(cfg);
+    constexpr int64_t ms = 1000000;
+    const auto rx = [&](int when, int left, int right) {
+        Dr16Sample rc{};
+        rc.s1 = left;
+        rc.s2 = right;
+        rc.channels[1] = 330;
+        const auto now = base + when * ms;
+        check(input.remote(rc, now), "switch sample");
+        const auto f = input.snapshot(now);
+        check(f.remote_s1 == left && f.remote_s2 == right, "raw switches overwritten");
+        return input.request(now, true, true);
+    };
+    check(rx(0,1,3).mode == Mode::Idle && rx(99,1,3).mode == Mode::Idle, "early startup");
+    check(rx(100,1,3).step_walk_switch, "100ms startup");
+    for (int i=0; i<4; ++i)
+        input.motor(hip(i,base+102*ms));
+    check(rx(112,2,3).step_walk_switch && rx(182,2,3).step_walk_switch &&
+          rx(196,1,3).step_walk_switch, "short left stop pulse applied");
+    check(input.snapshot(base+196*ms).hips_enabled, "unconfirmed stop cleared hip feedback");
+    check(rx(210,1,1).step_walk_switch && rx(224,1,2).step_walk_switch &&
+          rx(308,1,2).step_walk_switch, "short right pulse applied");
+    check(input.request(base+340*ms,true,true).step_walk_switch, "stale sample advanced candidate");
+    check(rx(340,1,2).jump_policy_standby, "right down not confirmed");
+    check(rx(360,3,2).jump_policy_standby && rx(400,3,1).jump_policy_standby &&
+          rx(460,3,1).jump_policy_standby, "intermediate combination activated");
+    check(rx(500,3,1).mode==Mode::Compensation, "combined change missing");
+    check(rx(520,2,3).mode==Mode::Compensation && rx(600,2,2).mode==Mode::Compensation,
+          "stop before 100ms");
+    check(rx(620,2,1).mode==Mode::Idle && !input.snapshot(base+620*ms).hips_enabled,
+          "confirmed stop failed to clear hips");
+    rx(640,1,1);
+    input.invalidate_remote();
+    check(rx(752,1,1).mode==Mode::Idle && rx(852,1,1).step_selected, "stale candidate on reconnect");
+    check(!input.request(base+1054*ms,true,true).operator_enabled, "RC loss delayed");
+    check(rx(1056,1,3).mode==Mode::Idle && rx(1112,1,3).mode==Mode::Idle &&
+          rx(1168,1,3).step_walk_switch, "gap must requalify");
+    check(rx(1196,2,3).step_walk_switch && rx(1280,2,3).step_walk_switch &&
+          rx(1308,2,1).mode==Mode::Idle, "right switch blocked a sustained stop");
+}
+
 void mapping_and_cadence() {
-    LiveInput input;
+    LiveInput input(single_frame_switches());
     ChassisControl core;
     MotorOutput output;
     Sender sender;
@@ -117,6 +168,8 @@ void mapping_and_cadence() {
     result = core.tick(input.snapshot(base + 3000000), input.request(base + 3000000, true, true));
     for (unsigned i = 1; i <= 60 && !result.candidate.valid; ++i) {
         const auto time = base + 3000000 + int64_t(i) * 1000000;
+        for (unsigned j = 0; j < 4; ++j)
+            input.motor(hip(j, time));
         result = core.tick(input.snapshot(time), input.request(time, true, true));
     }
     check(result.permit && result.candidate.valid, "decoded real-motor/IMU/RC path reaches LQR");
@@ -147,12 +200,12 @@ void mapping_and_cadence() {
     check(!result.permit && result.fault_latched,
           "the first restored RC packet cannot immediately resume control");
     check(!input.request(base + 204000000, false, true).output_permitted, "unverified RC never authorizes");
-    for (unsigned i = 1; i <= 200; ++i) {
+    for (unsigned i = 1; i <= 100; ++i) {
         const auto time = base + 204500000 + int64_t(i) * 1000000;
         fill(input, time, i + 4);
         input.remote(remote, time);
         result = core.tick(input.snapshot(time), input.request(time, true, true));
-        if (i < 200)
+        if (i < 100)
             check(!result.enable_requested && !result.permit, "recovering data cannot bypass stability time");
     }
     check(result.enable_requested && !result.permit,
@@ -163,6 +216,8 @@ void mapping_and_cadence() {
     result = core.tick(input.snapshot(base + 406000000), input.request(base + 406000000, true, true));
     for (unsigned i = 1; i <= 60 && !result.candidate.valid; ++i) {
         const auto time = base + 406000000 + int64_t(i) * 1000000;
+        for (unsigned j = 0; j < 4; ++j)
+            input.motor(hip(j, time));
         result = core.tick(input.snapshot(time), input.request(time, true, true));
     }
     check(result.permit && result.candidate.valid,
@@ -171,7 +226,7 @@ void mapping_and_cadence() {
 
 void standalone_enable_and_stop() {
     constexpr int64_t ms = 1000000;
-    LiveInput input;
+    LiveInput input(single_frame_switches());
     ChassisControl core;
     MotorOutput output;
     Sender sender;
@@ -223,8 +278,11 @@ void standalone_enable_and_stop() {
     result = core.tick(input.snapshot(base + 225 * ms), input.request(base + 225 * ms, true, true));
     check(!result.enable_requested && !result.fault_latched && result.status != Status::WaitingEnable,
           "fresh hip confirmation is reusable when engaging LQR");
-    for (int64_t time = base + 226 * ms; time <= base + 285 * ms && !result.candidate.valid; time += ms)
+    for (int64_t time = base + 226 * ms; time <= base + 285 * ms && !result.candidate.valid; time += ms) {
+        for (unsigned j = 0; j < 4; ++j)
+            input.motor(hip(j, time));
         result = core.tick(input.snapshot(time), input.request(time, true, true));
+    }
     check(result.permit && result.candidate.valid, "both switches middle engage LQR");
 
     remote.s1 = 2;
@@ -246,7 +304,7 @@ void standalone_enable_and_stop() {
 
 void compensation_mode() {
     constexpr int64_t ms = 1000000;
-    LiveInput input;
+    LiveInput input(single_frame_switches());
     ChassisControl core;
     MotorOutput output;
     Sender sender;
@@ -285,8 +343,8 @@ void compensation_mode() {
     bool nonzero = false;
     for (unsigned i = 0; i < 4; ++i) {
         const auto expected = std::clamp(p.spring_delta[i] + p.gravity_delta[i],
-                                         -ChassisCalibration::hip_torque_max,
-                                         ChassisCalibration::hip_torque_max);
+                                         -ChassisCalibration::hip_torque_limit,
+                                         ChassisCalibration::hip_torque_limit);
         check(std::abs(result.candidate.hips[i] - expected) < 1e-5f, "compensation model sum");
         nonzero |= std::abs(expected) > 1e-3f;
     }
@@ -318,66 +376,199 @@ void compensation_mode() {
     check(!result.permit && result.fault_latched, "upright alone does not rearm after posture fault");
 }
 
-void restored_normal_rl_commands() {
+static void hold_ch5(LiveInput& input, const Dr16Sample& rc, int64_t end) {
+    for (int i = 11; i >= 0; --i)
+        check(input.remote(rc, end - int64_t(i) * 50000000), "CH5 sample rejected");
+}
+
+void ch5_debounce() {
+    constexpr int64_t ms = 1000000;
     LiveInput input;
+    Dr16Sample rc{};
+    rc.s1 = 1;
+    rc.s2 = 3;
+    check(input.remote(rc,base-100*ms),"CH5 fixture");
+    const auto sample = [&](int at, int wheel, float expected) {
+        const auto now = base + at * ms;
+        rc.wheel = wheel;
+        check(input.remote(rc, now), "CH5 frame rejected");
+        check(input.snapshot(now).remote_wheel == wheel, "raw CH5 must remain in capture");
+        check(std::abs(input.request(now, true, true).leg_length - expected) < 1e-6f,
+              "CH5 debounce boundary or interrupted hold");
+    };
+    constexpr float low = .14f, mid = .20176f, high = .26352f;
+    for (int i = 0; i <= 500; i += 50)
+        sample(i, i % 100 ? -1 : -660, mid);
+    check(std::abs(input.request(base + 514*ms, true, true).leg_length-mid)<1e-6f,
+          "reused RC data completed the hold");
+    sample(514, -660, low);
+    sample(528, 364, low);
+    sample(556, -660, low);
+    sample(570, 0, low);
+    sample(598, -660, low);
+    for (int i = 600; i <= 1050; i += 50)
+        sample(i, 512, low);
+    input.invalidate_remote();
+    rc.wheel = 660;
+    check(input.remote(rc,base+1060*ms) && !input.request(base+1060*ms,true,true).operator_enabled,
+          "first RC after invalidation must requalify");
+    for (int i = 1160; i <= 1560; i += 50)
+        sample(i, 660, low);
+    sample(1574, 1, high);
+    for (int i = 1600; i <= 2050; i += 50)
+        sample(i, 0, high);
+    check(!input.request(base + 2151*ms,true,true).operator_enabled, "RC timeout delayed by CH5");
+    check(input.remote(rc,base+2160*ms) && !input.request(base+2160*ms,true,true).operator_enabled,
+          "first RC after timeout must requalify");
+    for (int i = 2260; i <= 2660; i += 50)
+        sample(i, 0, high);
+    sample(2674, 0, mid);
+    rc.s1 = 2;
+    check(input.remote(rc,base + 2680*ms) && input.remote(rc,base + 2780*ms) &&
+          !input.request(base + 2780*ms,true,true).operator_enabled,
+          "CH5 debounce delayed stop");
+}
+
+void ch5_height_levels() {
+    LiveInput input;
+    int64_t now = base;
+    for (int left : {3, 1}) {
+        for (int value : {-660, -1, 0, 1, 660, 0, -8}) {
+            // DR16 线上 CH5 为小端，解码后等于 1024 减去线上的数值。
+            std::array<uint8_t, 18> bytes{};
+            uint64_t bits = 0;
+            for (unsigned i = 0; i < 4; ++i)
+                bits |= uint64_t(1024) << (11 * i);
+            for (unsigned i = 0; i < 6; ++i)
+                bytes[i] = uint8_t(bits >> (8 * i));
+            bytes[5] |= uint8_t((left << 6) | (3 << 4));
+            bytes[16] = uint8_t(1024 - value);
+            bytes[17] = uint8_t((1024 - value) >> 8);
+            Dr16Sample rc{};
+            check(Dr16::decode(bytes.data(), rc) && rc.wheel == value, "CH5 wire sign");
+            now += 650000000;
+            hold_ch5(input, rc, now);
+            const float expected = left == 3 ? (value < 0 ? .14f : value > 0 ? .33f : .235f)
+                                             : (value < 0 ? .14f : value > 0 ? .26352f : .20176f);
+            const auto cmd = input.request(now, true, true);
+            check(cmd.mode == (left == 3 ? Mode::Lqr : Mode::Rl) && std::abs(cmd.leg_length-expected)<1e-6f,
+                  "CH5 did not select the requested leg length");
+            check(input.request(now + 80000000, true, true).leg_length == cmd.leg_length,
+                  "held CH5 drifted");
+        }
+    }
+
+    ChassisConfig cfg;
+    cfg.min_leg_length = .16f;
+    cfg.max_leg_length = .32f;
+    cfg.rl.min_height = .21f;
+    cfg.rl.max_height = .29f;
+    LiveInput custom(cfg);
+    for (int value : {-1, 0, 1}) {
+        Dr16Sample rc{};
+        rc.s1 = rc.s2 = 3;
+        rc.wheel = value;
+        now += 600000000;
+        hold_ch5(custom, rc, now);
+        check(std::abs(custom.request(now, true, true).leg_length - (.24f + .08f*value)) < 1e-6f,
+              "LQR levels must track configured leg bounds");
+        rc.s1 = 1;
+        custom.remote(rc, ++now);
+        now += 100000000;
+        custom.remote(rc, now);
+        const auto target = custom.request(now, true, true).leg_length + MACHINE_RL_LEG_TO_HEIGHT;
+        check(std::abs(target - (.25f + .04f*value)) < 1e-6f, "RL levels must track reachable heights");
+    }
+}
+
+void restored_normal_rl_commands() {
+    LiveInput input(single_frame_switches());
     Dr16Sample rc{};
     rc.s1 = 2;
     rc.s2 = 3;
-    input.remote(rc, base);
+    rc.wheel = 660;
+    hold_ch5(input, rc, base);
     input.request(base, true, true);
-    input.reset_leg_length(0.30f);
     rc.s1 = 1;
     rc.channels[1] = 400;
     rc.channels[2] = -400;
     input.remote(rc, base + 10000000);
     const auto walk = input.request(base + 10000000, true, true);
     check(walk.mode == Mode::Rl && walk.velocity > 0 && walk.yaw_rate > 0 &&
-              std::abs(walk.leg_length - 0.30f) < 1e-6f && !walk.jump_policy_standby,
+              std::abs(walk.leg_length + MACHINE_RL_LEG_TO_HEIGHT - 0.30f) < 1e-6f && !walk.jump_policy_standby,
           "normal walk travel commands and manually selected height restored");
     rc.s2 = 1;
     rc.channels[3] = 400;
-    rc.channels[0] = -400;
+    rc.channels[0] = 0;
     input.remote(rc, base + 20000000);
     const auto jump = input.request(base + 20000000, true, true);
     check(jump.mode == Mode::Rl && jump.jump_policy_standby && jump.jump &&
-              std::abs(jump.leg_length - 0.30f) < 1e-6f,
-          "original dual-switch jump standby and stick trigger restored");
+              jump.velocity == walk.velocity && jump.operator_vx_unclipped == walk.velocity && jump.yaw_rate == walk.yaw_rate &&
+              jump.leg_length == walk.leg_length,
+          "RL Jump keeps the travel command while triggered");
+    const auto gesture = [&](int left, int right, int horizontal, int64_t tick) {
+        rc.channels[3] = left;
+        rc.channels[1] = right;
+        rc.channels[0] = horizontal;
+        input.remote(rc, base + tick);
+        return input.request(base + tick, true, true);
+    };
+    const auto stationary = gesture(330, 0, 0, 21000000);
+    check(stationary.jump && stationary.velocity == 0.f, "left stick alone triggers at 330");
+    check(gesture(660, 0, -660, 21500000).jump, "horizontal right stick does not gate RL Jump");
+    const auto right_only = gesture(329, 660, 0, 22000000);
+    check(!right_only.jump && right_only.velocity == 3.f && right_only.operator_vx_unclipped == 3.f,
+          "right stick alone preserves travel without triggering Jump");
+    const auto reverse = gesture(660, -400, 0, 23000000);
+    check(reverse.jump && reverse.velocity < 0.f, "right stick is independent of Jump trigger");
+    const auto boundary = gesture(330, 330, 0, 24000000);
+    check(boundary.jump && boundary.velocity == 1.5f, "left stick trigger preserves forward speed");
+    check(!gesture(0, 660, 0, 24500000).jump, "right stick alone cannot trigger RL Jump");
+    rc.s2 = 3;
+    const auto travel = gesture(660, 660, 0, 25000000);
+    check(!travel.jump && travel.velocity == 3.f, "ordinary Walk stays independent");
+    rc.s1 = 3;
+    check(!gesture(660, 660, 0, 26000000).jump, "RL gesture does not trigger LQR");
+    check(gesture(660, 0, -660, 27000000).jump, "LQR gesture unchanged");
+    rc.s1 = rc.s2 = 1;
+    rc.channels[0] = 0;
+    rc.channels[1] = rc.channels[3] = 400;
 
     ChassisConfig cfg;
     cfg.down_observe = true;
+    cfg.rc_switch_hold_ns = 0;
     LiveInput observer(cfg);
-    observer.reset_leg_length(.30f);
-    observer.remote(rc, base);
+    hold_ch5(observer, rc, base);
     auto down = observer.request(base, true, true);
     check(down.down_observe && down.mode == Mode::Rl && !down.jump && !down.jump_policy_standby &&
               down.velocity == 1.8f && down.operator_vx_unclipped == walk.velocity && down.yaw_rate == walk.yaw_rate &&
               down.leg_length == walk.leg_length,
           "Down observer must bypass Jump and cap only the forward target");
     rc.channels[1] = 660;
-    observer.reset_leg_length(.33f);
     observer.remote(rc, base + 1000000);
     down = observer.request(base + 1000000, true, true);
     check(down.velocity == 1.8f && down.operator_vx_unclipped == 3.f &&
           down.down_height_command == .30f && down.down_target_ready, "full target without measured speed");
     rc.channels[1] = 330;
-    observer.reset_leg_length(.26352f);
     observer.remote(rc, base + 2000000);
     check(observer.request(base + 2000000, true, true).down_target_ready, "lower target boundary");
     rc.channels[1] = 329;
     observer.remote(rc, base + 3000000);
     check(!observer.request(base + 3000000, true, true).down_target_ready, "low command accepted");
     rc.channels[1] = 660;
-    observer.reset_leg_length(.22f);
+    rc.wheel = 0;
     observer.remote(rc, base + 4000000);
-    check(!observer.request(base + 4000000, true, true).down_target_ready, "low height accepted");
+    check(observer.request(base + 4000000, true, true).down_target_ready, "transient CH5 changed Down height");
+    hold_ch5(observer, rc, base + 560000000);
+    check(!observer.request(base + 560000000, true, true).down_target_ready, "low height accepted");
     rc.s2 = 3;
-    observer.remote(rc, base + 10000000);
-    const auto normal = observer.request(base + 10000000, true, true);
+    observer.remote(rc, base + 570000000);
+    const auto normal = observer.request(base + 570000000, true, true);
     check(!normal.down_observe && !normal.down_target_ready && normal.velocity == 3.f,
           "right-middle must end observation and restore ordinary Walk command");
     rc.s1 = 2;
-    observer.remote(rc, base + 20000000);
-    check(!observer.request(base + 20000000, true, true).output_permitted, "down observer bypassed disarm");
+    observer.remote(rc, base + 580000000);
+    check(!observer.request(base + 580000000, true, true).output_permitted, "down observer bypassed disarm");
 }
 
 uint16_t crc16(const uint8_t* p, std::size_t size, uint16_t crc = 0) {
@@ -467,9 +658,11 @@ void late_send_and_enable_barriers() {
     fill(input, base + 1000000, 2);
     rc.s1 = 3;
     input.remote(rc, base + 1000000);
-    check(input.output_status(base + 201000000, false) == Status::Running,
-          "final output guard allows exact 200ms boundary");
-    check(input.output_status(base + 201000001, false) == Status::RemoteTimeout,
+    check(input.output_status(base + 21000000, false) == Status::Running,
+          "final output guard allows exact 20ms hip boundary");
+    check(input.output_status(base + 21000001, false) == Status::Running,
+          "a single hip entering recovery must not withdraw the whole chassis");
+    check(input.output_status(base + 101000001, false) == Status::RemoteTimeout,
           "deadline guard blocks candidate that became stale after computation");
     input.begin_enable(base + 3000000);
     input.hip_enable_requested(ChassisCalibration::hip_control_id[0], base + 4000000);
@@ -497,6 +690,95 @@ void late_send_and_enable_barriers() {
           "transport fault cannot be disguised as a default idle request");
 }
 
+// 真实解码器、输出记录和发送前的同一套时间判据。只替换物理驱动。
+void per_hip_recovery() {
+    constexpr int64_t ms = 1000000;
+    struct RecoverySender : Sender {
+        LiveInput input;
+        int64_t now = base;
+        Status reason = Status::Running;
+        bool submit_active_hip(unsigned axis, MotorFrame& frame, SubmissionKind& kind) noexcept override {
+            reason = input.output_status(now, false);
+            if (reason != Status::Running)
+                return false;
+            input.prepare_active_hip(axis, now, frame, kind);
+            return send(frame);
+        }
+        Status failure_status() const noexcept override { return reason; }
+    };
+    TickResult tick{};
+    tick.now_ns = base;
+    tick.dispatch = tick.permit = tick.candidate.valid = true;
+    tick.candidate.hips = {1.f, -2.f, 3.f, -4.f};
+    tick.candidate.wheels = {.3f, -.4f};
+    const auto normal = MotorOutput::encode(tick.candidate);
+    const auto zero = MotorOutput::encode({});
+    // 逐一覆盖四个单轴、任意两轴、三轴和四轴同时过期。
+    for (unsigned mask = 1; mask < 16; ++mask) {
+        RecoverySender tx;
+        MotorOutput output;
+        Dr16Sample rc{};
+        rc.s1 = 1;
+        rc.s2 = 3;
+        tx.input.remote(rc,base);
+        fill(tx.input,base);
+        auto run = [&](int64_t elapsed, SubmissionKind expected) {
+            tx.now = base + elapsed;
+            for (unsigned i=0; i<4; ++i)
+                if (!(mask & (1u<<i)))
+                    tx.input.motor(hip(i,tx.now));
+            const auto o = output.apply(tick,tx);
+            check(!o.withdrawn && o.submission_count==5 && o.accepted[4] &&
+                  o.frames[4].data==normal[4].data,"recovery disturbed wheels");
+            for (unsigned i=0; i<4; ++i) {
+                const auto kind = mask & (1u<<i) ? expected : SubmissionKind::Torque;
+                check(o.submissions[i].kind==kind && o.frames[i].id==normal[i].id && o.accepted[i],
+                      "wrong hip retry or ID");
+                if (kind==SubmissionKind::Torque)
+                    check(o.frames[i].data==normal[i].data,"healthy torque changed");
+                else {
+                    check(o.applied.hips[i]==0.f,"stale torque logged");
+                    check(kind==SubmissionKind::HipPoll ? o.frames[i].data==zero[i].data :
+                          dm_state_frame(o.frames[i],0xfc),"wrong recovery payload");
+                }
+            }
+        };
+        run(20*ms,SubmissionKind::Torque);
+        run(20*ms+1,SubmissionKind::HipPoll);
+        run(25*ms,SubmissionKind::HipReenable);
+        run(45*ms-1,SubmissionKind::HipPoll);
+        run(45*ms,SubmissionKind::HipReenable);
+        run(65*ms,SubmissionKind::HipReenable);
+        run(85*ms,SubmissionKind::HipReenable);
+        run(100*ms,SubmissionKind::HipPoll);
+        tx.now=base+100*ms+1;
+        tx.input.remote(rc,tx.now);
+        tx.input.imu(imu(2),tx.now);
+        for (unsigned i=0;i<2;++i)tx.input.motor(wheel(i,tx.now));
+        const auto stopped=output.apply(tick,tx);
+        check(stopped.withdrawn && stopped.zero_accepted==5 && stopped.disable_accepted==4 &&
+              stopped.fault_status==Status::DmTimeout,"retry refreshed hard deadline");
+    }
+    RecoverySender tx;
+    MotorOutput output;
+    Dr16Sample rc{};
+    rc.s1=1;rc.s2=3;
+    tx.input.remote(rc,base);
+    fill(tx.input,base);
+    tx.now=base+21*ms;
+    output.apply(tick,tx);
+    tx.input.motor(hip(0,base+22*ms));
+    tx.input.motor(hip(1,base+19*ms));
+    tx.now=base+26*ms;
+    check(tx.input.snapshot(tx.now).motor_received_ns[1]==base,"queued reply extended hard deadline");
+    auto o=output.apply(tick,tx);
+    check(o.submissions[0].kind==SubmissionKind::Torque &&
+          o.submissions[1].kind==SubmissionKind::HipReenable &&
+          o.submissions[2].kind==SubmissionKind::HipReenable,"delayed pre-poll frame rearmed a hip");
+    tx.input.invalidate_remote();
+    check(output.apply(tick,tx).withdrawn,"remote stop bypassed during recovery");
+}
+
 void final_output_deadlines() {
     for (unsigned source = 0; source < 8; ++source) {
         LiveInput input;
@@ -507,7 +789,7 @@ void final_output_deadlines() {
         fill(input, base + 1000000, 1);
         rc.s1 = 3;
         input.remote(rc, base + 1000000);
-        const int64_t now = base + 201000001;
+        const int64_t now = base + 101000001;
         if (source != 0)
             input.imu(imu(2), now);
         if (source != 1)
@@ -541,13 +823,25 @@ void coalesced_motor_fault() {
     input.begin_enable(base + 103000000);
     check(input.snapshot(base + 103000000).hip_fault_confirmed,
           "another enable attempt must not clear the confirmed motor fault event");
+    input.finish_motor_batch(base + 103000000);
+    input.begin_motor_batch();
+    fill(input, base + 105000000, 1);
+    check(!input.snapshot(base + 105000000).hip_fault_confirmed,
+          "new healthy feedback clears fault without RC release");
+    input.motor(hip(2, base + 106000000, 8));
+    input.motor(hip(2, base + 206000000, 8));
+    input.finish_motor_batch(base + 206000000);
+    input.begin_motor_batch();
     Dr16Sample rc{};
     rc.s1 = 2;
     rc.s2 = 3;
-    input.remote(rc, base + 104000000);
-    fill(input, base + 105000000, 2);
-    check(!input.snapshot(base + 105000000).hip_fault_confirmed,
-          "fresh explicit remote release resets the motor fault event");
+    input.remote(rc, base + 107000000);
+    input.remote(rc, base + 207000000);
+    input.motor(hip(1, base + 208000000, 1));
+    check(input.snapshot(base + 208000000).hip_fault_confirmed,
+          "left down or another hip must not clear a drive fault");
+    input.motor(hip(2, base + 209000000, 0));
+    check(!input.snapshot(base + 209000000).hip_fault_confirmed, "healthy same-axis feedback recovers");
     LiveInput transient;
     fill(transient, base);
     transient.motor(hip(0, base + 1000000, 8));
@@ -597,7 +891,7 @@ void imu_counter_continuity() {
 }
 
 void static_height_capture_steps() {
-    ChassisConfig config;
+    ChassisConfig config = single_frame_switches();
     config.static_height_capture = true;
     LiveInput input(config);
     Dr16Sample rc{};
@@ -654,8 +948,12 @@ int main() {
         mapping_and_cadence();
         standalone_enable_and_stop();
         compensation_mode();
+        switch_debounce();
+        ch5_debounce();
+        ch5_height_levels();
         restored_normal_rl_commands();
         late_send_and_enable_barriers();
+        per_hip_recovery();
         final_output_deadlines();
         coalesced_motor_fault();
         imu_counter_continuity();

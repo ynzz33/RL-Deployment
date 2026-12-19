@@ -7,7 +7,9 @@ namespace direct {
 struct ChassisCalibration {
     static constexpr float hip_position_max = 3.14159f;
     static constexpr float hip_velocity_max = 45.0f;
-    static constexpr float hip_torque_max = 40.0f;
+    // 四髋驱动器 MIT T_MAX 决定收发刻度，控制限幅独立于协议量程。
+    static constexpr float hip_mit_torque_max = 54.0f;
+    static constexpr float hip_torque_limit = 40.0f;
     static constexpr float upper_length = 0.21f, lower_length = 0.25f;
     static constexpr float wheel_reduction = 15.3333333f, wheel_radius = 0.0525f;
     static constexpr float wheel_torque_max = 6.0f * (wheel_reduction / 19.2f);
@@ -21,5 +23,6 @@ struct ChassisCalibration {
     inline static constexpr std::array<uint32_t, 2> wheel_feedback_id{0x202, 0x201};
 };
 
-static_assert(ChassisCalibration::hip_torque_max == 40.0f);
+static_assert(ChassisCalibration::hip_torque_limit == 40.0f);
+static_assert(ChassisCalibration::hip_mit_torque_max >= ChassisCalibration::hip_torque_limit);
 }

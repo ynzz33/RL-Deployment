@@ -13,6 +13,7 @@ struct CanLink {
     // rtnetlink 使用千分比。沿用本车 SDK 读回的仲裁/数据采样点。
     uint32_t sample_point = 0;
     uint32_t data_sample_point = 0;
+    bool bus_off = false;
 
     bool matches(bool hips) const noexcept {
         return up && !unusable && fd == hips && mtu == (hips ? 72u : 16u) && bitrate == 1000000 &&
@@ -28,6 +29,7 @@ struct CanRxSnapshot {
     bool already_up = false;
 };
 CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx = nullptr);
+bool restart_bus_off(const CanPort& port, bool hips);
 // 按物理 dev_id 返回上线核验时的快照。只在明确允许时配置 DOWN 的端口。
 std::array<CanRxSnapshot, 2> prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure);
 // 在启动恢复已取得设备独占权时关闭已核对的两路接口。

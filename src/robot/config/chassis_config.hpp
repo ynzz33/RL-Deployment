@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
 #include "robot_calibration.hpp"
@@ -19,7 +20,9 @@ inline constexpr unsigned history_size = observation_size * history_frames;
 // 与旧车 5500 跳跃部署一致。高度单位 m，支持力单位 N，计时单位 us。
 struct JumpPolicyConfig {
     float force_threshold = 35.0f, velocity_scale_ratio = 1.5f, height_target = 0.26f, height_scale = 5.0f;
-    float output_scale = 0.5f; // 仅作用于实际采用的 Jump 动作，乘在原有力矩限幅之后。
+    static constexpr float output_scale = 0.8f; // Jump 限幅后统一缩放，单髋 32 N·m、单轮 3.12 N·m。
+    static constexpr float crouch_tolerance_m = 0.02f; // 左右腿分别与最低目标比较
+    static_assert(output_scale > 0 && output_scale <= 1.f);
     uint64_t feedback_gap_us = 100000, takeoff_confirm_us = 30000, landing_confirm_us = 50000,
              landing_buffer_us = 200000, total_timeout_us = 5000000;
 };
@@ -29,6 +32,7 @@ struct RlConfig {
     JumpPolicyConfig jump_policy{};
     bool jump_model_available = false;
     bool down_model_available = false;
+    bool step_model_available = false; // 独立 Step 3300 配置，默认不占用跳跃档。
     std::array<int, 6> signs{};
     std::array<float, 4> zero{};
     std::array<float, 4> nominal{}, reference{}, kp{}, kd{};
@@ -58,7 +62,7 @@ struct GeometryPdConfig {
 };
 
 struct ChassisConfig {
-    static constexpr float hip_torque_limit = ChassisCalibration::hip_torque_max;
+    static constexpr float hip_torque_limit = ChassisCalibration::hip_torque_limit;
     static constexpr float dt = 0.001f;
     static constexpr unsigned rl_divisor = 5, policy_divisor = 10;
     float upper_length = ChassisCalibration::upper_length, lower_length = ChassisCalibration::lower_length;
@@ -73,6 +77,13 @@ struct ChassisConfig {
     std::array<int, 2> wheel_output_sign = ChassisCalibration::wheel_output_sign;
     imu_cfg_t imu = Board_Default_Parameters().imu;
     RlConfig rl{};
+    // Walk 能达到的模型高度范围折算回腿长，单位 m。手动选档和跳前下蹲共用。
+    float walk_leg_min() const {
+        return std::max(min_leg_length, rl.min_height - MACHINE_RL_LEG_TO_HEIGHT);
+    }
+    float walk_leg_max() const {
+        return std::min(max_leg_length, rl.max_height - MACHINE_RL_LEG_TO_HEIGHT);
+    }
     LqrConfig lqr = Board_Default_Parameters().lqr;
     machine_rc_cfg_t rc = Board_Default_Parameters().rc;
     machine_stair_cfg_t stair = Board_Default_Parameters().stair;
@@ -87,10 +98,16 @@ struct ChassisConfig {
     bool spring_compensation = true, gravity_compensation = true;
     bool ground_recovery = true, inverted_recovery = true;
     GeometryPdConfig geometry_pd{};
-    // 按 2026-12-02 确认，反馈期限统一为 200ms。
-    int64_t serial_timeout_ns = 200000000; // 串口反馈与通信恢复的稳定窗口。
-    int64_t active_dm_timeout_ns = 200000000;
-    int64_t dji_timeout_ns = 200000000;
+    // 每轴从最后有效反馈独立计时。轮询与重新使能不刷新整车撤出期限。
+    static constexpr int64_t hip_poll_after_ns = 20000000;
+    static constexpr int64_t hip_running_limit_ns = 100000000;
+    static constexpr int64_t hip_recovery_retry_ns = 20000000;
+    static constexpr int64_t feedback_timeout_ns = 100000000;
+    int64_t serial_timeout_ns = feedback_timeout_ns;
+    int64_t rc_switch_hold_ns = 100000000; // 左、右开关换档，按有效遥控帧计时。
+    int64_t active_dm_timeout_ns = feedback_timeout_ns;
+    static constexpr int64_t enable_retry_ns = 100000000; // 使能确认未齐，100 ms 后重试。
+    int64_t dji_timeout_ns = feedback_timeout_ns;
     bool static_height_capture = false; // 专用静置采集入口，正常部署默认关闭。
     bool down_observe = false; // 左上右上改为 Walk 下台事件观察，旁路 Jump。
 };

@@ -1,5 +1,6 @@
 #pragma once
 #include "control/control_types.hpp"
+#include <algorithm>
 
 namespace direct::control {
 inline bool source_fresh(int64_t now, int64_t received, int64_t timeout) {
@@ -22,7 +23,8 @@ inline Status feedback_deadline_status(const FeedbackFrame& in,
             return Status::DjiTimeout;
     if (include_dm)
         for (unsigned i = 0; i < 4; ++i)
-            if (!source_fresh(in.now_ns, in.motor_received_ns[i], config.active_dm_timeout_ns))
+            if (!source_fresh(in.now_ns, in.motor_received_ns[i],
+                              std::min(config.active_dm_timeout_ns, config.hip_running_limit_ns)))
                 return Status::DmTimeout;
     return Status::Running;
 }

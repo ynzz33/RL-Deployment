@@ -1,6 +1,7 @@
-// 管理投入许可、反馈期限和故障锁存。
+// 管理投入许可、反馈期限和按当前档位自动恢复。
 #include "safety_supervisor.hpp"
 #include "feedback_deadlines.hpp"
+#include "io/recovery_timing.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -15,9 +16,14 @@ void SafetySupervisor::trip(Status reason, int64_t now_ns) {
         fault_since_ns_ = now_ns >= 0 ? now_ns : last_now_ns_;
         pending_withdraw_ = true;
     }
-    // 再次故障使旧释放确认失效，后续恢复不能沿用旧关闭指令作为投入许可。
-    release_received_ns_ = -1;
-    release_seen_ = false;
+    // 恢复期间若整条通信链失效，不能沿用单髋的快速恢复路径。
+    if (fault_ == Status::DmTimeout && (reason == Status::TransportFault ||
+        reason == Status::RemoteTimeout || reason == Status::ImuTimeout || reason == Status::DjiTimeout)) {
+        fault_ = reason;
+        fault_since_ns_ = now_ns >= 0 ? now_ns : last_now_ns_;
+    }
+    if (reason == Status::Stopped)
+        fault_ = Status::Stopped;
     healthy_since_ns_ = -1;
     status_ = fault_;
     arming_since_ = active_since_ = -1;
@@ -27,6 +33,7 @@ void SafetySupervisor::trip(Status reason, int64_t now_ns) {
 }
 
 void SafetySupervisor::restart_session() {
+    dm_attempt_ = 0;
     healthy_since_ns_ = -1;
     arming_since_ = active_since_ = -1;
     enable_requested_ = enable_sent_ = false;
@@ -56,9 +63,11 @@ Status SafetySupervisor::base_health(const FeedbackFrame& in, bool imu_valid) co
 SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
                                           const ControlRequest& request,
                                           bool imu_valid) {
-    // 检查基础健康与操作员释放，再推进待机、使能确认、运行及故障恢复状态。
+    // 停机信号优先，其他故障仅在原因仍存在时阻止恢复。
     last_now_ns_ = in.now_ns;
     enable_requested_ = false;
+    if (fault_ == Status::Stopped)
+        return decision();
     if (in.transport_fault) {
         trip(Status::TransportFault);
         return decision();
@@ -67,60 +76,47 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
         trip(Status::ImuTimeout);
         return decision();
     }
-    // 遥控断线不能被解释成操作员主动释放。
-    if (fault_ == Status::Idle && (active_since_ >= 0 || enable_sent_)) {
-        const auto health = base_health(in, imu_valid);
-        if (health != Status::Running) {
-            trip(health);
-            return decision();
-        }
+    const auto health = base_health(in, imu_valid);
+    if (fault_ == Status::Idle && (active_since_ >= 0 || enable_sent_) && health != Status::Running) {
+        trip(health);
+        return decision();
     }
     const bool prearm = request.prearm_only && request.mode == Mode::Lqr && !request.operator_enabled;
     const bool released = !prearm && (!request.operator_enabled || request.mode == Mode::Idle);
-    const bool fresh_release =
-        released && in.remote_valid && fresh(in.now_ns, in.remote_received_ns, config_.serial_timeout_ns);
     const bool wanted = prearm || (!released && request.output_permitted);
     const bool communication_fault = fault_ == Status::ImuTimeout || fault_ == Status::RemoteTimeout ||
                                      fault_ == Status::DmTimeout || fault_ == Status::DjiTimeout ||
                                      fault_ == Status::TransportFault;
-    if (communication_fault) {
-        // 以新鲜的 IMU、遥控及两轮回传验证恢复。DM 需在新使能请求后逐个确认。
-        const auto oldest_feedback = std::min({in.imu_received_ns, in.remote_received_ns,
-                                               in.motor_received_ns[4], in.motor_received_ns[5]});
-        if (base_health(in, imu_valid) != Status::Running || oldest_feedback <= fault_since_ns_) {
+    if (fault_ != Status::Idle) {
+        // 只认故障后的新输入，恢复目标由本拍 RC 决定。四髋在重新使能后单独确认。
+        const auto oldest = std::min({in.imu_received_ns, in.remote_received_ns,
+                                      in.motor_received_ns[4], in.motor_received_ns[5]});
+        if (health != Status::Running || oldest <= fault_since_ns_ ||
+            (in.imu_recovery_ready_ns > 0 && in.remote_received_ns <= in.imu_recovery_ready_ns) ||
+            (!released && !wanted)) {
             healthy_since_ns_ = -1;
             return decision();
         }
-        if (healthy_since_ns_ < 0)
-            healthy_since_ns_ = in.now_ns;
-        if (in.now_ns - healthy_since_ns_ < config_.serial_timeout_ns || oldest_feedback <= healthy_since_ns_)
-            return decision();
+        const bool dm_recovery = fault_ == Status::DmTimeout;
+        if (dm_recovery) {
+            if (in.now_ns - fault_since_ns_ < recovery_timing::ns(recovery_timing::can_delay(0)))
+                return decision();
+        } else if (communication_fault) {
+            if (healthy_since_ns_ < 0)
+                healthy_since_ns_ = in.now_ns;
+            if (in.now_ns - healthy_since_ns_ < config_.serial_timeout_ns || oldest <= healthy_since_ns_)
+                return decision();
+        }
         fault_ = Status::Idle;
         restart_session();
         if (wanted) {
+            dm_attempt_ = dm_recovery ? 1u : 0u;
             arming_since_ = in.now_ns;
             enable_sent_ = enable_requested_ = true;
             prearm_previous_ = prearm;
             status_ = Status::WaitingEnable;
         }
         return decision();
-    }
-    if (fault_ != Status::Idle) {
-        if (fresh_release && in.remote_received_ns > std::max(fault_since_ns_, in.imu_recovery_ready_ns)) {
-            release_seen_ = true;
-            release_received_ns_ = in.remote_received_ns;
-        }
-        if (!release_seen_ || released || in.remote_received_ns <= release_received_ns_)
-            return decision();
-        if (!wanted || base_health(in, imu_valid) != Status::Running) {
-            // 输入异常期间的开启请求不保留为后续自动投入授权。
-            release_seen_ = false;
-            release_received_ns_ = -1;
-            return decision();
-        }
-        fault_ = Status::Idle;
-        release_seen_ = false;
-        restart_session();
     }
     if (!wanted) {
         if (!released && (active_since_ >= 0 || enable_sent_)) {
@@ -132,7 +128,6 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
         restart_session();
         return decision();
     }
-    const auto health = base_health(in, imu_valid);
     if (health != Status::Running) {
         trip(health);
         return decision();
@@ -149,17 +144,19 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
                          fresh(in.now_ns, in.motor_received_ns[i], config_.active_dm_timeout_ns);
         if (!confirmed) {
             status_ = Status::WaitingEnable;
-            // 待机反馈过期后，正式投入需要重新确认使能。
-            if (from_prearm && !prearm) {
+            // 每轮重建全部四髋的确认基线，拒绝迟到的上一轮应答。
+            // 只有髋反馈超时走 20 ms 重试，普通使能仍为 100 ms。
+            const auto delay = dm_attempt_ ? std::min(config_.hip_recovery_retry_ns,
+                recovery_timing::ns(recovery_timing::can_delay(dm_attempt_))) : config_.enable_retry_ns;
+            if (!enable_sent_ || (from_prearm && !prearm) || in.now_ns - arming_since_ >= delay) {
                 arming_since_ = in.now_ns;
-                enable_sent_ = false;
+                enable_requested_ = enable_sent_ = true;
+                if (dm_attempt_ && dm_attempt_ < recovery_timing::can_restart_limit)
+                    ++dm_attempt_;
             }
-            if (!enable_sent_) {
-                enable_requested_ = true;
-                enable_sent_ = true;
-            }
-            return decision(); // 待机和等待使能确认阶段不启动 DM 运行期无反馈计时。
+            return decision();
         }
+        dm_attempt_ = 0;
         if (prearm) {
             status_ = Status::ArmedNoTorque;
             return decision();
@@ -169,7 +166,7 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
     // 投入后检查反馈期限与使能状态。
     for (unsigned i = 0; i < 4; ++i) {
         const auto last = in.motor_received_ns[i];
-        if (!fresh(in.now_ns, last, config_.active_dm_timeout_ns)) {
+        if (!fresh(in.now_ns, last, std::min(config_.active_dm_timeout_ns, config_.hip_running_limit_ns))) {
             trip(Status::DmTimeout);
             return decision();
         }

@@ -12,13 +12,14 @@ ChassisControl::ChassisControl(const ChassisConfig& config)
         config.min_leg_length <= 0 || config.max_leg_length < config.min_leg_length ||
         config.rl.action_timeout_ns <= 0 || config.serial_timeout_ns <= 0 ||
         config.active_dm_timeout_ns <= 0 || config.dji_timeout_ns <= 0 || config.rl.ready_timeout_ns <= 0 ||
-        config.rl.terminal_timeout_ns <= 0 || !std::isfinite(config.rl.jump_policy.output_scale) ||
-        config.rl.jump_policy.output_scale <= 0 || config.rl.jump_policy.output_scale > 1)
+        config.rl.terminal_timeout_ns <= 0)
         throw std::invalid_argument("Invalid chassis geometry or timing configuration");
     reset();
 }
 
 void ChassisControl::clear_session() {
+    if (safety_.fault() != Status::Idle)
+        need_recovery_action_ = true;
     capture_hold_begin_ns_ = -1;
     ++generation_;
     tick_ = 0;
@@ -27,6 +28,8 @@ void ChassisControl::clear_session() {
     lqr_.reset();
     rl_.reset();
     down_ramp_ = {};
+    step_.interrupt();
+    step_pd_active_ = false;
     down_selected_ = walk_wait_center_ = false;
     held_ = {};
     action_ = {};
@@ -124,21 +127,36 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         out.status = Status::CalculationFailed;
         return;
     }
-    // 2. 构建观测，选择行走/跳跃策略并发布异步推理请求。
-    if (policy_due && !pending_ && (!rl_.warmup_started() || rl_.warmed())) {
+    // 2. 使用连续历史选择策略，发布异步推理请求。
+    const bool request_due = policy_due && !pending_ && (!rl_.warmup_started() || rl_.warmed());
+    bool jumping = false;
+    if (request_due) {
+        const auto& process = lqr_.diagnostics();
+        const float force = 0.5f * (process.support_force[0] + process.support_force[1]);
+        const uint32_t flags = (request.jump_policy_standby ? 1u : 0u) | (request.jump ? 2u : 0u) |
+                               (process.air_valid ? 4u : 0u);
+        const float low = config_.walk_leg_min();
+        const bool legs_ready = jump_switch_.phase == JumpPolicySwitch::Crouch &&
+            std::all_of(state.legs.begin(), state.legs.end(), [low](const auto& leg) {
+                return leg.valid && std::abs(leg.length - low) <= JumpPolicyConfig::crouch_tolerance_m;
+            }) && std::all_of(in.motor_received_ns.begin(), in.motor_received_ns.begin()+4,
+                [&](int64_t ns) { return in.now_ns - ns <= config_.hip_poll_after_ns; });
+        jumping = jump_switch_.update(flags, uint32_t(generation_),
+            uint64_t(in.now_ns / 1000), force, legs_ready, config_.rl.step_model_available);
+    }
+    // 只在蓄力期间覆盖 CH5，保证 Walk 当前帧、历史和中间 PD 拍记录一致。
+    if (request.jump_policy_standby && jump_switch_.phase == JumpPolicySwitch::Crouch) {
+        out.command.jump_crouching = true;
+        out.command.leg_length = config_.walk_leg_min();
+    }
+    if (request_due) {
         const bool warmup = !rl_.warmup_started();
-        if (!rl_.build(request, pending_input_)) {
+        if (!rl_.build(out.command, pending_input_)) {
             held_ = {};
             out.dispatch = true;
             out.status = Status::CalculationFailed;
             return;
         }
-        const auto& process = lqr_.diagnostics();
-        const float force = 0.5f * (process.support_force[0] + process.support_force[1]);
-        const uint32_t flags = (request.jump_policy_standby ? 1u : 0u) | (request.jump ? 2u : 0u) |
-                               (process.air_valid ? 4u : 0u);
-        const bool jumping =
-            jump_switch_.update(flags, uint32_t(generation_), uint64_t(in.now_ns / 1000), force);
         JumpPolicyInput flat{};
         std::copy(pending_input_.observation.begin(), pending_input_.observation.end(), flat.begin());
         std::copy(
@@ -148,9 +166,12 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         if (config_.rl.down_model_available && request.down_observe && request.down_target_ready &&
             !jumping && !warmup)
             down_selected_ = true;
-        pending_input_.profile = down_selected_ ? PolicyProfile::Down :
+        pending_input_.profile = request.step_selected ? PolicyProfile::Step :
+                                 down_selected_ ? PolicyProfile::Down :
                                  jumping ? PolicyProfile::Jump : PolicyProfile::Walk;
-        if (jump_switch_.phase == JumpPolicySwitch::Fault || (jumping && !config_.rl.jump_model_available)) {
+        if (jump_switch_.phase == JumpPolicySwitch::Fault ||
+            ((jumping || out.command.jump_crouching) && !config_.rl.jump_model_available) ||
+            (request.step_selected && !config_.rl.step_model_available)) {
             out.status =
                 jump_switch_.phase == JumpPolicySwitch::Fault ? Status::RlFailed : Status::PolicyUnavailable;
             held_ = {};
@@ -233,6 +254,16 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         }
         out.dispatch = true;
     }
+    // 恢复预热只推进历史，首个新策略结果到达 PD 拍之前保持零输出。
+    if (need_recovery_action_ && out.status == Status::Running) {
+        if (pd_due && accepted_policy_.valid && held_.valid) {
+            need_recovery_action_ = false;
+        } else {
+            out.permit = false;
+            out.status = Status::WaitingPolicy;
+            held_ = {};
+        }
+    }
     out.candidate = held_;
     out.policy_profile = action_profile_;
 }
@@ -257,7 +288,7 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     const bool time_ok = in.now_ns >= 0 && (last_ns_ < 0 || in.now_ns > last_ns_);
     last_ns_ = in.now_ns;
     const auto& state = estimator_.update(in);
-    // 观测随当前输入健康状态推进；故障锁存仍独立禁止出力，直到显式重新投入。
+    // 恢复阶段也更新观测，不沿用故障前动作。
     lqr_.observe(in, state, request, time_ok && request.output_permitted);
     out.process = lqr_.diagnostics();
     // 2. 检查时间、操作目标及安全许可。
@@ -270,8 +301,13 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     Status failure = Status::Running;
     if (!time_ok)
         failure = Status::TimeDiscontinuity;
-    else if (!request_ok)
+    else if (!request_ok || (request.step_selected &&
+             (request.mode != Mode::Rl || request.down_observe || request.jump_policy_standby ||
+              request.jump || request.spin || request.height_capture.active || request.step_walk_switch)))
         failure = Status::InvalidRequest;
+    else if (request.mode == Mode::Rl && request.operator_enabled && need_recovery_action_ &&
+             state.imu.valid && state.imu.gravity[2] > config_.rl.terminal_gravity_z)
+        failure = Status::RlFailed;
     else if (request.mode == Mode::Lqr && request.operator_enabled && request.output_permitted &&
              !request.normal_balance && !config_.ground_recovery)
         failure = Status::PostureRequired;
@@ -286,6 +322,8 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         safety = safety_.decision();
     }
     if (!safety.permit) {
+        if (safety.fault_latched)
+            need_recovery_action_ = true;
         if (active_ != Mode::Idle)
             clear_session();
         // 单独使能时沿用 H7 的零力矩轮询，让 DM 继续反馈。
@@ -307,6 +345,7 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     out.status = Status::Running;
     out.permit = true;
     if (request.mode == Mode::Lqr || request.mode == Mode::Compensation) {
+        need_recovery_action_ = false;
         held_ = lqr_.step(in, state, request);
         out.process = lqr_.diagnostics();
         out.leg_length_reset = lqr_.take_length_reset();
@@ -330,10 +369,20 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
                 walk_wait_center_ = false;
         }
         down_ramp_.apply(out);
+        if (config_.rl.step_model_available) {
+            // 先用上一 PD 拍实际采用的策略解释本拍反馈，再决定本次请求哪套模型。
+            step_.observe(out, in, state.imu.gyro[1], step_pd_active_ && held_.valid);
+            step_.apply(out);
+        }
+        // Step 回切期间保持 Walk 和原高度斜坡，不把切档时已前推的左杆当作跳跃沿。
+        if (out.step_handback)
+            out.command.jump = out.command.jump_policy_standby = false;
         run_rl(in, state, out.command, out);
+        if (out.capture.pd_tick)
+            step_pd_active_ = out.capture.applied_valid && out.policy_profile == PolicyProfile::Step;
         down_ramp_.observe(out, in);
     }
-    // 4. 计算或策略失败时锁存故障并撤销本拍动作。
+    // 4. 计算或策略失败时撤销本拍动作，下次从新代次开始。
     if (out.status == Status::CalculationFailed || out.status == Status::RlFailed ||
         out.status == Status::PolicyTimeout || out.status == Status::PolicyUnavailable) {
         safety_.trip(out.status);

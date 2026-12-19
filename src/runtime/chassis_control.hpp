@@ -3,6 +3,7 @@
 #include "control/rl/rl_controller.hpp"
 #include "control/rl/jump_policy_switch.hpp"
 #include "control/rl/down_ramp.hpp"
+#include "control/rl/step_handoff.hpp"
 #include "safety_supervisor.hpp"
 
 namespace direct::control {
@@ -14,9 +15,9 @@ public:
     TickResult tick(const FeedbackFrame& feedback, const ControlRequest& request);
     // 接收异步推理结果；now_ns 为当前单调纳秒，拒绝代次不符或过期动作。
     bool accept_policy(const PolicyResult& result, int64_t now_ns);
-    // 重置控制会话和数值历史，安全故障仍按原恢复流程处理。
+    // 重置数值历史，不跳过恢复所需的新反馈。
     void reset();
-    // 通信异常、输出失败或停止时锁存原因并清理当前控制会话。
+    // 通信异常、输出失败或停止时记录原因并清理当前控制会话。
     void notify_transport_fault();
     void notify_output_failure(Status reason);
     void notify_stop();
@@ -56,6 +57,8 @@ private:
     LqrController lqr_;
     RlController rl_;
     DownRamp down_ramp_{};
+    StepHandoff step_{};
+    bool step_pd_active_ = false;
     bool down_selected_ = false, walk_wait_center_ = false;
     JumpPolicySwitch jump_switch_;
     SafetySupervisor safety_;
@@ -72,5 +75,6 @@ private:
     bool result_event_ = false, result_accepted_ = false;
     int64_t fallen_since_ns_ = -1, ready_lost_ns_ = -1;
     bool pending_ = false, action_ready_ = false, action_unused_ = false, rl_failed_ = false;
+    bool need_recovery_action_ = false;
 };
 }

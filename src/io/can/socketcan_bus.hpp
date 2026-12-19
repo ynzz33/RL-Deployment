@@ -98,6 +98,9 @@ private:
     std::array<uint32_t, 2> drops_{};
     std::atomic<LinkVerification> verification_{};
     std::atomic<uint64_t> monitor_errors_{0};
+    std::array<std::atomic<int64_t>, 2> last_motor_rx_{};
+    std::atomic<unsigned> restarted_mask_{0};
+    bool allow_restart_ = false;
     std::vector<DmCanFrame> frames_;
     CanRejectQueue* rejects_ = nullptr;
     DmCanStats counters_{};

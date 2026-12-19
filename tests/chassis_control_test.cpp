@@ -5,6 +5,7 @@
 #include "runtime/control_loop.hpp"
 #include "diagnostics/async_recorder.hpp"
 #include "robot/estimation/kinematics/leg_solver.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -98,9 +99,25 @@ void encoding() {
     torque.hips = {1000, -1000, 1000, -1000};
     torque.wheels[0] = 0.4f;
     auto frames = MotorOutput::encode(torque);
-    require(dm_code(frames[0]) == 4095 && dm_code(frames[1]) == 0 && dm_code(frames[2]) == 0 &&
-                dm_code(frames[3]) == 4095,
-            "40Nm limits and physical output signs");
+    require(dm_code(frames[0]) == 3564 && dm_code(frames[1]) == 531 && dm_code(frames[2]) == 531 &&
+                dm_code(frames[3]) == 3564,
+            "40 Nm limit inside 54 Nm MIT range with physical signs");
+    const ChassisConfig config{};
+    for (const auto profile : {PolicyProfile::Walk, PolicyProfile::Jump}) {
+        const float limit = profile == PolicyProfile::Jump ? 32.f : 40.f;
+        for (int i = -540; i <= 540; ++i) {
+            const float requested = i / 10.f;
+            torque.hips.fill(requested);
+            const auto encoded = MotorOutput::encode(torque, config, profile);
+            for (int hip = 0; hip < 4; ++hip) {
+                const float decoded = (float(dm_code(encoded[hip])) * 108.f / 4095.f - 54.f) *
+                                      (hip < 2 ? 1.f : -1.f);
+                require(std::abs(decoded) <= limit &&
+                            std::abs(decoded - std::clamp(requested, -limit, limit)) <= 108.f / 4095.f + 1e-5f,
+                        "MIT torque round trip within one code and inside the software limit");
+            }
+        }
+    }
     require(frames[0].id == 1 && frames[1].id == 3 && frames[2].id == 2 && frames[3].id == 4,
             "hip ID mapping");
     require(raw(frames[4], 1) == -1367 && raw(frames[4], 0) == 0 && raw(frames[4], 2) == 0 &&
@@ -179,11 +196,38 @@ void walk_and_jump_deployment() {
     require(walk.valid && jump.valid, "both deployed profiles produce finite torques");
     require(std::abs(walk.hips[0]) == ChassisConfig::hip_torque_limit &&
                 std::abs(walk.wheels[0]) == config.rl.wheel_torque_limit,
-            "exercise the original hip and wheel limits before scaling");
-    for (unsigned i = 0; i < walk.hips.size(); ++i)
-        require(jump.hips[i] == walk.hips[i] * 0.5f, "Jump scales limited hip torque only");
-    for (unsigned i = 0; i < walk.wheels.size(); ++i)
-        require(jump.wheels[i] == walk.wheels[i] * 0.5f, "Jump scales limited wheel torque only");
+            "exercise the original hip and wheel limits");
+    for (unsigned i = 0; i < jump.wheels.size(); ++i)
+        require(jump.wheels[i] == .8f * walk.wheels[i] && std::abs(std::abs(jump.wheels[i]) - 3.12f) < 1e-5f,
+                "Jump scales the clipped wheel torque once");
+    for (int sign : {-1, 1}) {
+        in.hip_velocity.fill(float(-sign * 200));
+        require(rl.sample(in, estimated), "signed saturation feedback");
+        const auto limited = rl.torque(action, PolicyProfile::Jump);
+        const auto frames = MotorOutput::encode(limited, config, PolicyProfile::Jump);
+        for (unsigned i = 0; i < 4; ++i) {
+            require(limited.hips[i] == sign * 32.f && std::abs(rl.pd_state().model_torque[i]) == 40.f,
+                    "Jump scales the clipped hip torque once");
+            const float decoded = float(dm_code(frames[i])) * 108.f / 4095.f - 54.f;
+            require(decoded * sign * config.hip_output_sign[i] > 31.97f && std::abs(decoded) <= 32.f,
+                    "Jump MIT code within signed limit");
+        }
+    }
+    const auto down = rl.torque(action, PolicyProfile::Down);
+    require(down.hips == walk.hips && down.wheels == walk.wheels, "Down and Walk remain unscaled");
+    in.hip_velocity.fill(0.f);
+    in.wheel_velocity.fill(0.f);
+    require(rl.sample(in, estimated), "Jump partial torque feedback");
+    action = {.1f, -.2f, .3f, -.1f, .2f, -.4f};
+    const auto walk_partial = rl.torque(action, PolicyProfile::Walk);
+    const auto jump_partial = rl.torque(action, PolicyProfile::Jump);
+    for (unsigned i = 0; i < jump_partial.hips.size(); ++i)
+        require(jump_partial.hips[i] == .8f * walk_partial.hips[i], "Jump unsaturated hips scaled once");
+    for (unsigned i = 0; i < jump_partial.wheels.size(); ++i)
+        require(jump_partial.wheels[i] == .8f * walk_partial.wheels[i], "Jump unsaturated wheels scaled once");
+    const auto step = rl.torque(action, PolicyProfile::Step);
+    require(step.hips == walk_partial.hips && step.wheels == walk_partial.wheels,
+            "Step must not inherit Jump scaling");
 }
 
 void rl_lifecycle() {
@@ -220,12 +264,26 @@ void rl_lifecycle() {
     require(tick.dispatch && !tick.permit && !tick.candidate.valid, "withdrawal even on non-PD tick");
     require(!core.accept_policy(action, feedback(18).now_ns), "old generation action rejected");
     ChassisControl timeout;
-    for (int i = 0; i <= 105; ++i)
+    PolicyInput old{};
+    for (int i = 0; i <= 100; ++i) {
         tick = timeout.tick(feedback(i), command);
-    require(tick.status == Status::PolicyTimeout && tick.fault_latched && !tick.candidate.valid,
-            "policy timeout latches instead of automatically recovering");
-    tick = timeout.tick(feedback(105), command);
-    require(!tick.candidate.valid && tick.fault_latched, "bad time cannot clear an existing safety fault");
+        if (tick.policy_requested)
+            old = tick.policy;
+    }
+    require(tick.status == Status::PolicyTimeout && tick.disable_requested && !tick.candidate.valid,
+            "expired action withdraws");
+    tick = timeout.tick(feedback(101), command);
+    require(tick.enable_requested && !tick.permit, "policy timeout must automatically request enable");
+    require(!timeout.accept_policy({old, {}, true}, feedback(102).now_ns), "stale action after timeout");
+    for (int i = 102; i <= 112; ++i) {
+        tick = timeout.tick(feedback(i), command);
+        require(!tick.permit && !tick.candidate.valid, "no warmup torque during recovery");
+    }
+    require(tick.policy_requested && tick.policy.generation != old.generation, "new policy request");
+    require(timeout.accept_policy({tick.policy, {.1f}, true}, feedback(113).now_ns), "fresh policy");
+    for (int i = 113; i <= 117; ++i)
+        tick = timeout.tick(feedback(i), command);
+    require(tick.permit && tick.candidate.valid && tick.capture.applied_valid, "fresh policy restores RL");
 }
 
 void worker() {

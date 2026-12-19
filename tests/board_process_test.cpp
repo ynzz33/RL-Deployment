@@ -100,8 +100,18 @@ void normal_and_safety() {
     auto fault = core.tick(stale, r);
     check(fault.fault_latched && fault.disable_requested && !fault.candidate.valid,
           "fourth hip timeout does not withdraw");
-    for (unsigned i = 0; i < 100; ++i)
-        check(!core.tick(feedback(tick++), r).permit, "new healthy data automatically rearmed");
+    // 按现行恢复合同，失联轴未回报时禁止恢复；重新确认后才进入观测。
+    bool retried = false;
+    for (unsigned i = 0; i < 100; ++i) {
+        auto missing = feedback(tick++);
+        missing.motor_received_ns[3] = stale.motor_received_ns[3];
+        missing.hips_enabled = missing.motors_valid = false;
+        const auto wait = core.tick(missing, r);
+        check(!wait.permit && !wait.candidate.valid, "output with a missing fourth hip");
+        retried |= wait.enable_requested;
+    }
+    check(retried, "missing hip did not start re-confirmation");
+    settle(core, r, tick);
 }
 
 void recovery(bool inverted) {
@@ -301,9 +311,14 @@ void rl_jump_profile() {
         bool requested = false, unavailable = false;
         for (unsigned tick = 0; tick < 150; ++tick) {
             r.jump = tick >= 60;
-            auto out = core.tick(feedback(tick), r);
+            // 触发后仍在高位，直到第 100 拍才进入最低目标的 20 mm 容差。
+            auto out = core.tick(feedback(tick, tick < 100 ? .23f : .15f), r);
             if (out.policy_requested) {
+                if (tick >= 60 && tick < 100)
+                    check(out.command.jump_crouching && out.policy.profile == PolicyProfile::Walk,
+                          "jump before legs reached low position");
                 if (out.policy.profile == PolicyProfile::Jump) {
+                    check(tick >= 100, "jump started before crouch");
                     requested = true;
                     check(std::abs(out.policy.observation[8] - 1.3f) < 1e-6f, "5500 jump model height conversion");
                 }
@@ -315,6 +330,7 @@ void rl_jump_profile() {
                       "selected-profile result refused");
             }
             if (out.status == Status::PolicyUnavailable) {
+                check(tick == 60, "missing Jump must be detected before crouching");
                 unavailable = true;
                 check(out.fault_latched && !out.candidate.valid, "missing jump model did not lock safely");
                 break;
@@ -410,7 +426,12 @@ void independent_policy_deadlines() {
         check(first_failure == (unavailable ? 27 : 17),
               "ready/action deadlines are not independent configured clocks");
         check(!unavailable || waiting, "unavailable action skipped configured waiting interval");
-        check(core.tick(feedback(46), r).fault_latched, "policy deadline fault auto-recovered");
+        const auto rearm = core.tick(feedback(46), r);
+        check(rearm.status == Status::WaitingEnable && rearm.enable_requested &&
+                  !rearm.permit && !rearm.candidate.valid, "timeout recovery must first confirm all hips");
+        const auto warmup = core.tick(feedback(47), r);
+        check(warmup.status == Status::WaitingPolicy && !warmup.permit && !warmup.candidate.valid,
+              "timeout recovery used a stale action");
     }
 }
 

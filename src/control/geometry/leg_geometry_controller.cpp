@@ -84,7 +84,7 @@ GeometryLegResult LegGeometryController::step(const FeedbackFrame& in) {
                                angle_pd.angle_torque_max);
         const auto mapped = leg.torques(out.force[side], out.swing[side]);
         for (unsigned joint = 0; joint < 2; ++joint)
-            out.torque.hips[2 * side + joint] = clip(mapped[joint], ChassisCalibration::hip_torque_max);
+            out.torque.hips[2 * side + joint] = clip(mapped[joint], ChassisCalibration::hip_torque_limit);
     }
     out.torque.valid = finite(out.torque.hips) && finite(out.force) && finite(out.swing);
     last_length_reference_ = out.length_reference;

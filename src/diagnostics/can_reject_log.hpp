@@ -19,7 +19,7 @@ public:
     CanRejectQueue queue;
 
     void drain(unsigned limit = 64) {
-        static constexpr const char* names[] = {"format", "timestamp_missing", "timestamp_invalid", "error_frame"};
+        static constexpr const char* names[] = {"format", "timestamp_missing", "timestamp_invalid", "error_frame", "esi"};
         CanReject e;
         bool changed = false;
         auto* f = file_.get();

@@ -1,5 +1,6 @@
 #include "socketcan_bus.hpp"
 #include "robot/config/chassis_config.hpp"
+#include "io/recovery_timing.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -130,6 +131,10 @@ void SocketCanBus::open(const std::string& serial, const std::string& address, i
     if (pair_.adapter.address != address)
         throw std::runtime_error("CAN USB address changed before bind");
     hip_ = unsigned(hip_id);
+    allow_restart_ = configure;
+    restarted_mask_ = 0;
+    for (auto& stamp : last_motor_rx_)
+        stamp = 0;
     const auto link_up = prepare_can_links(pair_, hip_, configure);
     events_.open();
     frames_.reserve(2 * burst_per_port);
@@ -221,6 +226,12 @@ void SocketCanBus::monitor_links(const std::string& serial) {
     constexpr auto event_check = std::chrono::milliseconds(10);
     auto next_check = Clock::now() + periodic_check;
     uint32_t checked_generation = 0;
+    struct Recovery {
+        int64_t since = -1;
+        unsigned attempts = 0;
+        Clock::time_point due{};
+    };
+    std::array<Recovery, 2> recovery{};
     std::unique_lock lock(monitor_mutex_);
     while (!monitor_stopping_) {
         auto current = verification_.load();
@@ -234,9 +245,58 @@ void SocketCanBus::monitor_links(const std::string& serial) {
         }
         lock.unlock();
         auto state = LinkState::Removed;
+        auto wake = now + periodic_check;
         try {
-            if (same_session(serial))
-                state = links_match() ? LinkState::Valid : LinkState::Invalid;
+            if (same_session(serial)) {
+                state = LinkState::Valid;
+                for (unsigned role = 0; role < 2; ++role) {
+                    const auto& port = pair_.ports[hip_ ^ role];
+                    auto& r = recovery[role];
+                    CanLink link;
+                    try {
+                        link = inspect_can_link(port);
+                    } catch (...) {
+                        state = LinkState::Invalid;
+                        continue;
+                    }
+                    if (link.matches(role == 0)) {
+                        if (r.since >= 0 && last_motor_rx_[role].load() <= r.since) {
+                            state = LinkState::Invalid;
+                            wake = std::min(wake, now + event_check);
+                        } else {
+                            r = {};
+                        }
+                        continue;
+                    }
+                    state = LinkState::Invalid;
+                    if (!allow_restart_ || !link.bus_off)
+                        continue;
+                    if (r.since < 0) {
+                        r.since = clock_ns<Clock>();
+                        r.due = Clock::now() + recovery_timing::can_delay(0);
+                    }
+                    if (r.attempts >= recovery_timing::can_restart_limit)
+                        continue;
+                    if (now >= r.due && current.state == LinkState::Invalid &&
+                        verification_.load().generation == current.generation) {
+                        bool restarted = false;
+                        try {
+                            restarted = restart_bus_off(port, role == 0);
+                        } catch (const std::exception& e) {
+                            std::fprintf(stderr, "CAN restart %s: %s\n", port.name.c_str(), e.what());
+                        }
+                        ++r.attempts;
+                        r.since = clock_ns<Clock>();
+                        r.due = Clock::now() + recovery_timing::can_delay(r.attempts);
+                        if (restarted)
+                            restarted_mask_.fetch_or(1u << role);
+                        std::fprintf(stderr, "D16 bus-off port=%s attempt=%u restart=%d\n",
+                                     port.name.c_str(), r.attempts, int(restarted));
+                        wake = std::min(wake, Clock::now() + event_check);
+                    }
+                    wake = std::min(wake, r.due);
+                }
+            }
         } catch (...) {
             // 无法重新核对身份时，沿用原有 USB 会话失效路径。
         }
@@ -245,7 +305,7 @@ void SocketCanBus::monitor_links(const std::string& serial) {
         // 慢检查返回时，丢弃属于旧接口通知的结果。
         if (verification_.compare_exchange_strong(current, {checked_generation, state}) && link_fault)
             ++monitor_errors_;
-        next_check = Clock::now() + periodic_check;
+        next_check = wake;
         lock.lock();
     }
 }
@@ -294,7 +354,7 @@ bool SocketCanBus::receive_one(unsigned role) {
         return true;
     };
     if (frame.can_fd != (role == 0) || frame.brs != (role == 0) || frame.extended || frame.remote ||
-        frame.length != 8 || frame.error_state_indicator)
+        frame.length != 8)
         return reject(counters_.invalid_format, CanRejectReason::Format);
     if (!frame.kernel_timestamp_valid)
         return reject(counters_.timestamp_missing, CanRejectReason::MissingTimestamp);
@@ -310,6 +370,18 @@ bool SocketCanBus::receive_one(unsigned role) {
     }
     if (timestamp < 0)
         return reject(counters_.timestamp_invalid, CanRejectReason::InvalidTimestamp);
+    // 仅隔离已知髋轴、ID 匹配、使能正常且唯一异常为 ESI 的回包。
+    // 不交给解码器，不刷新轴或总线时钟，也不连带丢弃同批正常帧。
+    const auto& ids = ChassisCalibration::hip_feedback_id;
+    if (frame.error_state_indicator) {
+        const auto it = std::find(ids.begin(), ids.end(), frame.id);
+        if (role != 0 || it == ids.end() ||
+            frame.data[0] != (0x10u | ChassisCalibration::hip_control_id[it - ids.begin()]))
+            return reject(counters_.invalid_format, CanRejectReason::Format);
+        if (rejects_)
+            rejects_->push(frame, role, CanRejectReason::Esi);
+        return true;
+    }
     DmCanFrame mapped{};
     mapped.channel = uint8_t(role);
     mapped.id = frame.id;
@@ -318,6 +390,10 @@ bool SocketCanBus::receive_one(unsigned role) {
     mapped.brs = frame.brs;
     mapped.host_monotonic_ns = timestamp;
     std::copy_n(frame.data.begin(), frame.length, mapped.data.begin());
+    const auto& wheels = ChassisCalibration::wheel_feedback_id;
+    if (role == 0 ? std::find(ids.begin(), ids.end(), frame.id) != ids.end()
+                  : std::find(wheels.begin(), wheels.end(), frame.id) != wheels.end())
+        last_motor_rx_[role].store(timestamp);
     frames_.push_back(mapped);
     return true;
 }
@@ -359,6 +435,14 @@ bool SocketCanBus::drain_confirmations(unsigned role) noexcept {
 }
 
 bool SocketCanBus::poll_tx(int64_t now, int64_t hip_timeout, int64_t wheel_timeout) noexcept {
+    // 重启使旧发送窗口失效，重新完成零力矩和失能确认后才允许恢复。
+    const unsigned reset = restarted_mask_.exchange(0);
+    if (reset) {
+        for (unsigned role = 0; role < 2; ++role)
+            if (reset & (1u << role))
+                windows_[role] = {};
+        return false;
+    }
     const bool hip = drain_confirmations(0);
     const bool wheel = drain_confirmations(1);
     return hip && wheel && !windows_[0].expired(now, hip_timeout) && !windows_[1].expired(now, wheel_timeout);

@@ -9,11 +9,19 @@ namespace direct::control {
 namespace {
 constexpr auto hip_ids = ChassisCalibration::hip_control_id;
 constexpr std::array<unsigned, 2> wheel_slots{1, 0}; // 左轮 0x202，右轮 0x201。
-constexpr float hip_limit = ChassisCalibration::hip_torque_max;
+constexpr float hip_limit = ChassisCalibration::hip_torque_limit;
+constexpr float mit_range = ChassisCalibration::hip_mit_torque_max;
 
-uint16_t torque_code(float value) {
-    const float bounded = clip(value, hip_limit);
-    return static_cast<uint16_t>((bounded + hip_limit) / (2.0f * hip_limit) * 4095.0f);
+constexpr uint16_t mit_code(float value) {
+    return static_cast<uint16_t>((value + mit_range) / (2.f * mit_range) * 4095.f);
+}
+
+uint16_t torque_code(float value, PolicyProfile profile) {
+    // Jump 的倍率已在 PD 后应用。此处仅把正负端点向限幅内量化。
+    constexpr auto normal_upper = mit_code(hip_limit);
+    constexpr auto jump_upper = mit_code(hip_limit * JumpPolicyConfig::output_scale);
+    const auto upper = profile == PolicyProfile::Jump ? jump_upper : normal_upper;
+    return std::clamp(mit_code(clip(value, hip_limit)), uint16_t(4095 - upper), upper);
 }
 
 bool finite_command(const TorqueCommand& torque) {
@@ -21,7 +29,8 @@ bool finite_command(const TorqueCommand& torque) {
 }
 }
 
-std::array<MotorFrame, 5> MotorOutput::encode(const TorqueCommand& adopted, const ChassisConfig& config) {
+std::array<MotorFrame, 5> MotorOutput::encode(const TorqueCommand& adopted, const ChassisConfig& config,
+                                             PolicyProfile profile) {
     TorqueCommand value{};
     if (adopted.valid && finite_command(adopted))
         value = adopted;
@@ -30,7 +39,7 @@ std::array<MotorFrame, 5> MotorOutput::encode(const TorqueCommand& adopted, cons
         auto& frame = frames[i];
         frame.bus = BusRole::Hips;
         frame.id = hip_ids[i];
-        const auto code = torque_code(value.hips[i] * float(config.hip_output_sign[i]));
+        const auto code = torque_code(value.hips[i] * float(config.hip_output_sign[i]), profile);
         // 沿用纯力矩 MIT 编码：p=4095、v=4095、kp=kd=0。
         frame.data = {0x0f, 0xff, 0xff, 0xf0, 0, 0, uint8_t(code >> 8), uint8_t(code)};
     }
@@ -54,7 +63,7 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
     OutputRecord record{};
     record.now_ns = tick.now_ns;
     record.requested = tick.candidate;
-    const auto submit = [&](const MotorFrame& frame, SubmissionKind kind) {
+    const auto submit = [&](MotorFrame frame, SubmissionKind kind, unsigned slot = 4) {
         Submission item{};
         item.bus = frame.bus;
         item.id = frame.id;
@@ -62,7 +71,15 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
         item.begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now().time_since_epoch())
                             .count();
-        item.accepted = sender.submit_frame(frame, kind);
+        if (slot < 4 && record.applied.valid) {
+            item.accepted = sender.submit_active_hip(slot, frame, item.kind);
+            if (item.kind == SubmissionKind::HipPoll || item.kind == SubmissionKind::HipReenable) {
+                record.frames[slot] = frame;
+                record.applied.hips[slot] = 0.f;
+            }
+        } else {
+            item.accepted = sender.submit_frame(frame, kind);
+        }
         item.end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
@@ -157,14 +174,14 @@ OutputRecord MotorOutput::apply(const TickResult& tick, MotorSender& sender, con
         for (float& v : record.applied.wheels)
             v = clip(v, config_.wheel_torque_limit);
     }
-    record.frames = encode(record.applied, config_);
+    record.frames = encode(record.applied, config_, tick.policy_profile);
     for (unsigned i = 0; i < record.frames.size(); ++i) {
         if (stopped()) {
             record.interrupted = true;
             break;
         }
         record.attempted[i] = true;
-        record.accepted[i] = submit(record.frames[i], SubmissionKind::Torque);
+        record.accepted[i] = submit(record.frames[i], SubmissionKind::Torque, i);
         if (!record.accepted[i]) {
             failed();
             break;

@@ -3,12 +3,12 @@ import numpy as np
 import onnxruntime as ort
 
 class DualPolicy:
-    def __init__(self, down, walk):
+    def __init__(self, down, walk, *, profile='down'):
         so = ort.SessionOptions()
         so.intra_op_num_threads = 1
         so.inter_op_num_threads = 1
         self.models = {k:ort.InferenceSession(str(path), so, providers=['CPUExecutionProvider'])
-                       for k,path in [('down',down),('walk',walk)]}
+                       for k,path in [(profile,down),('walk',walk)]}
         for net in self.models.values():
             assert {v.name: v.shape for v in net.get_inputs()} == {'obs':[1,25],'obs_history':[1,125]}
             assert net.get_outputs()[0].shape == [1,6]

@@ -63,7 +63,7 @@ void check_index(const CanPort& port) {
         throw std::runtime_error("CAN interface changed: " + port.name);
 }
 
-// 不通过 shell，设备名是独立的 argv 元素。仅启动准备阶段使用 iproute2。
+// 仅启动或后台监测线程调用。设备名作为独立参数，不经过 shell。
 void run_ip(const CanPort& port, std::vector<std::string> args) {
     check_index(port);
     std::vector<char*> argv;
@@ -206,6 +206,8 @@ CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx) {
     const auto* can = child(link, IFLA_INFO_DATA);
     const auto mode = value<can_ctrlmode>(child(can, IFLA_CAN_CTRLMODE)).flags;
     const auto state = value<uint32_t>(child(can, IFLA_CAN_STATE));
+    result.bus_off = state == CAN_STATE_BUS_OFF &&
+                     !(mode & (CAN_CTRLMODE_LISTENONLY | CAN_CTRLMODE_LOOPBACK | CAN_CTRLMODE_FD_NON_ISO));
     result.fd = (mode & CAN_CTRLMODE_FD) != 0;
     result.unusable = state >= CAN_STATE_BUS_OFF ||
                       (mode & (CAN_CTRLMODE_LISTENONLY | CAN_CTRLMODE_LOOPBACK | CAN_CTRLMODE_FD_NON_ISO));
@@ -218,6 +220,17 @@ CanLink inspect_can_link(const CanPort& port, CanRxSnapshot* rx) {
         result.data_sample_point = data_timing.sample_point;
     }
     return result;
+}
+
+bool restart_bus_off(const CanPort& port, bool hips) {
+    auto link = inspect_can_link(port);
+    if (!link.bus_off)
+        return false;
+    link.unusable = false;
+    if (!link.matches(hips))
+        return false;
+    run_ip(port, {"ip", "link", "set", "dev", port.name, "type", "can", "restart"});
+    return true;
 }
 
 std::array<CanRxSnapshot, 2> prepare_can_links(const CanPair& pair, unsigned hip_id, bool configure) {

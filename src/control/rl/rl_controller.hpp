@@ -17,7 +17,7 @@ public:
     bool sample(const FeedbackFrame&, const EstimatedFeedback&);
     // 由操作目标构建策略输入并推进观测历史；输入未就绪时返回 false。
     bool build(const ControlRequest&, PolicyInput&);
-    // 按实际采用的动作模型计算四髋和双轮力矩；Jump 在原有力矩限幅后缩放。
+    // 四髋和双轮先按原 RL 限幅，仅实际采用 Jump 动作时再缩放。
     TorqueCommand torque(const std::array<float, action_size>& action, PolicyProfile profile);
     // 仅在动作被控制侧采用后更新上一动作观测。
     void action_adopted(const std::array<float, action_size>& action);

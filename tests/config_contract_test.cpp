@@ -318,7 +318,8 @@ int main() {
         same(a.wheel.dji_bus, b.wheel.dji_bus, "machine.wheel.dji_bus");
         same(a.hip.dm_pos_max, b.hip.dm_pos_max, "machine.hip.dm_pos_max");
         same(a.hip.dm_vel_max, b.hip.dm_vel_max, "machine.hip.dm_vel_max");
-        same(a.hip.dm_trq_max, b.hip.dm_trq_max, "machine.hip.dm_trq_max");
+        same(a.hip.dm_trq_max, 54.f, "Jetson MIT T_MAX");
+        same(b.hip.dm_trq_max, 40.f, "original board MIT T_MAX");
         same(a.hip.dm_trq_clamp, b.hip.dm_trq_clamp, "machine.hip.dm_trq_clamp");
         for (unsigned i20 = 0; i20 < MACHINE_LEG_NUM; ++i20) {
             same(a.hip.dm_sign[i20].fb, b.hip.dm_sign[i20].fb, "machine.hip.dm_sign.fb");
@@ -545,7 +546,7 @@ int main() {
         same((Board_Default_control_condition_param()).confirm_time,
              Reference_control_condition_param.confirm_time,
              "control_condition_param_t.confirm_time");
-        std::cout << "PASS " << compared << " effective configuration values match current-board reference\n";
+        std::cout << "PASS " << compared << " configuration checks including independent MIT T_MAX\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
