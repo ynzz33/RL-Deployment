@@ -7,13 +7,17 @@ import hashlib
 import tarfile
 import subprocess
 import tempfile
+import argparse
 
 root=Path(__file__).resolve().parents[2]
-data=root/'build-step3300-v19'
-stage=Path(sys.argv[1]).resolve()
-out=Path(sys.argv[2]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('stage', type=Path, help='已测试的源代码快照，含 step-all.log')
+parser.add_argument('output', type=Path, help='压缩包输出目录')
+parser.add_argument('data', type=Path, help='含 models/{walk,step,jump} 及两份 ONNX 验证记录')
+args = parser.parse_args()
+stage, out, data = args.stage.resolve(), args.output.resolve(), args.data.resolve()
 out.mkdir(parents=True,exist_ok=True)
-prefix='step3300-v19-mit54'
+prefix='walk5400-step4300-jump6500-independent-limits'
 archive=out/(prefix+'.tar.gz')
 files={}
 
@@ -37,17 +41,23 @@ for name in ['src','include','tests','tools','deployment/systemd/socketcan','dep
 if (stage/'CMakeLists.txt').read_bytes()!=(root/'CMakeLists.txt').read_bytes():
     raise RuntimeError('untested CMake inputs')
 put(root/'CMakeLists.txt','CMakeLists.txt')
-put(root/'docs/Step3300部署与交接.md','README.md')
-for p in (data/'models').rglob('*'):
-    if p.is_file():
-        put(p,p.relative_to(data).as_posix())
-for p in (data/'sim').glob('*'):
-    if p.suffix in ('.csv','.npz','.json'):
-        put(p,'evidence/sim/'+p.name)
-put(data/'controller-check.json','evidence/controller-check.json')
+put(root/'docs/Walk5400_Step4300_v38部署与交接.md','README.md')
+for role in ('walk','step','jump'):
+    model = data/'models'/role
+    for filename in ('SHA256SUMS','vectors.bin'):
+        put(model/filename, 'models/'+role+'/'+filename)
+    for line in (model/'SHA256SUMS').read_text().splitlines():
+        digest, filename = line.split()
+        path = model/filename
+        if Path(filename).name != filename or path.resolve().parent != model.resolve():
+            raise ValueError('invalid model path '+filename)
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise ValueError('invalid model member '+filename)
+        files['models/'+role+'/'+filename] = content
+put(data/'models/onnx-check.json','evidence/walk-step-onnx.json')
+put(data/'onnx-check.json','evidence/jump-onnx.json')
 put(stage/'step-all.log','evidence/host-tests.log')
-put(data/'arm-check.log','evidence/arm-check.log')
-put(data/'training.md','evidence/training.md')
 files['files.json']=json.dumps({k:hashlib.sha256(v).hexdigest() for k,v in files.items()},indent=1).encode()
 with tarfile.open(archive,'w:gz',compresslevel=6) as tar:
     for name,content in files.items():

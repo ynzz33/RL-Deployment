@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import platform
 import shutil
@@ -10,10 +9,16 @@ import subprocess as sp
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = Path('/opt/jetson-direct/20261216-socketcan-d16-jump-mit54-v18')
-WALK = 'bf5ff634476b8b9c3876b9cba188f889795e4a636f502ad66dc3ffce02f38ddc'
-JUMP = 'e62bfb23136609f334de7f0fd0dad75bc2c1358133f6546d96e460c477259711'
-CONVERTER = Path('/home/imca/rl-ynzz_33/walk-sysid-antishake4000-5dd191a-stage/build/jetson_rl')
+BASE = Path('/opt/jetson-direct/20261219-socketcan-d16-walk5400-step4300-jump080-stepwalkzero-v41')
+# 复用同一 Jetson 上 v41 已验收的 FP32 引擎，逐一核对交付 ONNX 和引擎。
+MODELS = {
+    'walk': ('walk5400', '6bb648418b11d3464e59872aa337f09706be339f29488fd692066586ffb8c821',
+             'a1df94864623cea486c43ba0370cd341be2cff1a40efbe4a22b8953b8501d647'),
+    'step': ('step4300', 'd2b5910a222ef3cee90379ae4a4dedbd67b53b7185e2512a916713fdfb078d22',
+             '9c63716b8fe133c5f143a814140cdaa920e65857f9de2a3f411f6764fdda6b02'),
+    'jump': ('jump6500', 'e8238486635a4ca61f51fe1c9902c241a957108977ff653f3c484209335b096e',
+             '1a96445004aec19eb5ce5ce6a1285c85891ec571161ce062d5b66718344ae0a5'),
+}
 TESTS = ['step_handoff_test', 'motor_feedback_test', 'live_input_test', 'chassis_control_test',
          'chassis_safety_test', 'board_process_test', 'config_contract_test', 'jump_policy_switch_test',
          'board_parity_test', 'rl_capture_test', 'leg_geometry_test', 'receive_epoch_test', 'socketcan_live_test']
@@ -21,7 +26,7 @@ PATTERN = ('step_handoff_regression|motor_feedback_test|live_input_integration|c
            'chassis_safety_regression|board_process_integration|effective_configuration_contract|'
            'jump_policy_selector_regression|board_source_differential|rl_capture_correlation|'
            'leg_geometry_regression|receive_epoch_regression|socketcan_live_regression|socketcan_cli_help|'
-           'socketcan_reject_retry|socketcan_clock_transition|remote_silence_recovery|imu_counter_reset_connected|'
+           'socketcan_reject_retry|socketcan_runtime_rebind|socketcan_clock_transition|remote_silence_recovery|imu_counter_reset_connected|'
            'serial_rx_diagnostics|step_cli_')
 
 
@@ -39,16 +44,12 @@ def verify_bundle():
     for key, expected in manifest.items():
         file = ROOT/key
         require(ROOT in file.resolve().parents and sha(file)==expected, 'bad file '+key)
-    for role, iteration in [('step',3300), ('walk',4400)]:
+    for role, (name, onnx, _) in MODELS.items():
         d = ROOT/'models'/role
-        meta=json.loads((d/'interface.json').read_text())
-        require(meta['checkpoint_iterations']==iteration and meta['onnx_sha256']==sha(d/'policy.onnx'), role)
-        require((d/'vectors.bin').stat().st_size==256*156*4, role+' native vectors')
-        require(len((d/'SHA256SUMS').read_text().splitlines())==4, role+' delivery list')
-        for line in (d/'SHA256SUMS').read_text().splitlines():
-            digest, name = line.split()
-            require(sha(d/name)==digest, role+' '+name)
-    print('Walk 4400 and Step 3300 delivery checks passed.')
+        meta = json.loads((d/'interface.json').read_text(encoding='utf-8'))
+        require(meta['onnx_sha256'] == sha(d/'policy.onnx') == onnx, name)
+        require((d/'vectors.bin').stat().st_size == 256*156*4, name+' native vectors')
+    print('Walk 5400, Step 4300 and Jump 6500 delivery checks passed.')
 
 
 def run(out, name, *cmd):
@@ -57,17 +58,34 @@ def run(out, name, *cmd):
         sp.run(list(map(str,cmd)), stdout=log, stderr=sp.STDOUT, check=True)
 
 
-def build_engine(out, engine):
-    model = ROOT/'models/step/policy.onnx'
-    tool = Path('/usr/src/tensorrt/bin/trtexec')
-    if tool.is_file() or shutil.which('trtexec'):
-        run(out,'convert.log',tool if tool.is_file() else 'trtexec','--onnx='+str(model),
-            '--saveEngine='+str(engine),'--noTF32','--skipInference')
-    else:
-        require(CONVERTER.is_file(), 'missing trtexec and local FP32 converter')
-        run(out,'convert.log',CONVERTER,'convert','--onnx',model,'--engine',engine,'--sha',sha(model))
-        require('precision=FP32_no_TF32' in Path(str(engine)+'.meta').read_text(), 'converter precision')
-    require(engine.stat().st_size>0, 'empty Step engine')
+def prepare_release(build, release):
+    app = release/'jetson_control_socketcan'
+    shutil.copy2(build/app.name, app)
+    start = release/'start_socketcan.sh'
+    shutil.copyfile(ROOT/'deployment/systemd/socketcan'/start.name, start)
+    start.chmod(0o755)
+    shutil.copy2(BASE/'gs_usb.ko', release/'gs_usb.ko')
+    base_env = dict(line.split('=', 1) for line in (BASE/'socketcan.env').read_text().splitlines()
+                    if line.startswith(('CAN_SERIAL=', 'HIP_DEV_ID=')))
+    env = {key: base_env[key] for key in ('CAN_SERIAL', 'HIP_DEV_ID')}
+    env['SOCKETCAN_BINARY_SHA256'] = sha(app)
+    for name, _, digest in MODELS.values():
+        engine = release/(name+'.engine')
+        shutil.copy2(BASE/engine.name, engine)
+        require(sha(engine) == digest, 'unexpected v41 engine '+name)
+        identity = name+'.identity.json'
+        meta = json.loads((BASE/identity).read_text())
+        meta['activation'] = False
+        (release/identity).write_text(json.dumps(meta, indent=2))
+        env[name.upper()+'_SHA256'] = digest
+    down = release/'down800.engine'
+    shutil.copy2(BASE/down.name, down)
+    env['DOWN800_SHA256'] = sha(down)
+    for mode in ('jump', 'down', 'down-observe', 'step', 'step-jump'):
+        values = dict(env, RL_UP_MODE=mode)
+        filename = 'socketcan.env' if mode == 'step-jump' else mode+'.env'
+        (release/filename).write_bytes(''.join(k+'='+v+'\n' for k,v in values.items()).encode())
+    return env
 
 
 def main():
@@ -78,11 +96,10 @@ def main():
     if args.verify_only:
         return
     require(platform.machine()=='aarch64' and platform.system()=='Linux', 'build on the target Jetson')
-    require(sha(BASE/'policy4400.engine')==WALK and sha(BASE/'policy5500.engine')==JUMP,'unexpected v18 baseline')
     # 不在当前控制服务运转时与其实时推理争用 GPU。
     require(sp.check_output(['systemctl','show','jetson-direct','-p','MainPID','--value'],text=True).strip()=='0',
             'control service still running; only prepare during an offline maintenance window')
-    out=Path(tempfile.mkdtemp(prefix='step3300-v19-',dir=ROOT))
+    out=Path(tempfile.mkdtemp(prefix='step4300-hip-recovery-',dir=ROOT))
     print('Isolated output',out,flush=True)
     build=out/'build'
     release=out/'candidate'
@@ -93,33 +110,19 @@ def main():
     run(out,'build.log','cmake','--build',build,'-j','3','--target','jetson_control_socketcan',
         'step_engine_check',*TESTS)
     run(out,'tests.log','ctest','--test-dir',build,'-R',PATTERN,'--output-on-failure','--no-tests=error')
-    for name in ['policy4400.engine','policy5500.engine','down800.engine','gs_usb.ko']:
-        shutil.copy2(BASE/name, release/name)
-    app=release/'jetson_control_socketcan'
-    shutil.copy2(build/app.name,app)
-    start=release/'start_socketcan.sh'
-    shutil.copyfile(ROOT/'deployment/systemd/socketcan/start_socketcan.sh',start)
-    start.chmod(0o755)
-    run(out,'syntax.log','/bin/sh','-n',start)
-    engine=release/'step3300.engine'
-    build_engine(out,engine)
-    run(out,'engine-check.log',build/'step_engine_check',release/'policy4400.engine',WALK,engine,sha(engine),
-        ROOT/'models/walk/vectors.bin',ROOT/'models/step/vectors.bin')
-    info={'status':'offline_only','base':str(BASE),'build':'step3300-v19-mit54',
-          'step':'20261216_sysid4400_1p5mps_v19_model3300_v3','walk':'20261211_walk_lowh_wheeldr_model4400_v3',
-          'step_engine_sha256':sha(engine),'walk_engine_sha256':WALK,'hip_mit_range_nm':54,
-          'hip_output_limit_nm':40,'profile':{'walk':0,'jump':1,'down':2,'step':3},
-          'ground_truth_available':False,'handoff':'manual','activation':False}
-    env={'CAN_SERIAL':'CCAF510254B034A6ABE2514654730054','HIP_DEV_ID':'0',
-         'SOCKETCAN_BINARY_SHA256':sha(app),'STEP3300_SHA256':sha(engine),
-         'DOWN800_SHA256':sha(release/'down800.engine')}
-    for mode in ['jump','down','step']:
-        values=dict(env,RL_UP_MODE=mode)
-        (release/(mode+'.env')).write_text(''.join(k+'='+v+'\n' for k,v in values.items()))
-    (release/'candidate.json').write_text(json.dumps(info,indent=2))
+    env = prepare_release(build, release)
+    run(out,'syntax.log','/bin/sh','-n',release/'start_socketcan.sh')
+    vectors = ROOT/'models'
+    run(out, 'engine-check.log', build/'step_engine_check',
+        release/'walk5400.engine', env['WALK5400_SHA256'], release/'step4300.engine', env['STEP4300_SHA256'],
+        vectors/'walk/vectors.bin', vectors/'step/vectors.bin',
+        release/'jump6500.engine', env['JUMP6500_SHA256'], vectors/'jump/vectors.bin')
+    info = dict(status='offline_only', base=str(BASE), activation=False, mode='step-jump',
+                models={role: spec[0] for role, spec in MODELS.items()}, binary_sha256=env['SOCKETCAN_BINARY_SHA256'])
+    (release/'candidate.json').write_text(json.dumps(info, indent=2))
     print((out/'engine-check.log').read_text())
     print('Candidate prepared. No service, device or active configuration changed.')
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     main()

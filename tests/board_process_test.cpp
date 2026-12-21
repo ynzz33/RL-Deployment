@@ -320,7 +320,7 @@ void rl_jump_profile() {
                 if (out.policy.profile == PolicyProfile::Jump) {
                     check(tick >= 100, "jump started before crouch");
                     requested = true;
-                    check(std::abs(out.policy.observation[8] - 1.3f) < 1e-6f, "5500 jump model height conversion");
+                    check(std::abs(out.policy.observation[8] - 1.3f) < 1e-6f, "Jump model height conversion");
                 }
                 auto wrong = PolicyResult{out.policy, {}, true};
                 wrong.input.profile =

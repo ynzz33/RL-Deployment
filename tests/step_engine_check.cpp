@@ -35,16 +35,19 @@ static void vectors(PolicyRouter& route, PolicyProfile profile, const char* file
 }
 
 int main(int argc,char** argv) try {
-    check(argc==7 || argc==9,"Walk path/digest, Step path/digest, Walk vectors, Step vectors, optional Jump path/digest");
+    check(argc==7 || argc==9 || argc==10,
+          "Walk path/digest, Step path/digest, Walk vectors, Step vectors, optional Jump path/digest/vectors");
     TensorRtPolicy walk(argv[1],argv[2]),step(argv[3],argv[4]);
     PolicyRouter route{walk,nullptr,nullptr,&step};
     vectors(route, PolicyProfile::Walk, argv[5]);
     vectors(route, PolicyProfile::Step, argv[6]);
     exercise(route);
     std::cout<<"PASS Walk -> Step -> Walk step_pd=80 walk_pd=512 device_io=none\n";
-    if (argc == 9) {
+    if (argc >= 9) {
         TensorRtPolicy jump(argv[7], argv[8]);
         route.jump = &jump;
+        if (argc == 10)
+            vectors(route, PolicyProfile::Jump, argv[9]);
         exercise_combined(route);
         std::cout << "PASS Walk -> Step -> Walk -> Jump -> Walk -> Step jump_pd=12 device_io=none\n";
     }

@@ -17,6 +17,7 @@ inline constexpr auto role_discovery = 4s;
 inline constexpr auto readiness = 4s;
 inline constexpr auto healthy = 1s;
 inline constexpr auto withdrawal_retry = 100ms;
+inline constexpr auto can_stall_rebind = 500ms;
 
 constexpr int64_t ns(std::chrono::nanoseconds value) noexcept { return value.count(); }
 

@@ -59,6 +59,7 @@ private:
     DownRamp down_ramp_{};
     StepHandoff step_{};
     bool step_pd_active_ = false;
+    int64_t step_prepare_ns_ = 0;
     bool down_selected_ = false, walk_wait_center_ = false;
     JumpPolicySwitch jump_switch_;
     SafetySupervisor safety_;

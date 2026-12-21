@@ -49,6 +49,8 @@ bool RlController::build(const ControlRequest& command, PolicyInput& input) {
         return false;
     const auto& cfg = config_.rl;
     auto& obs = input.observation;
+    input.mask_step_depth = cfg.aa_v20_direct && command.step_selected &&
+                            std::abs(command.velocity) < 1e-4f && std::abs(command.yaw_rate) < 1e-4f;
     obs = {};
     for (unsigned i = 0; i < 3; ++i)
         obs[i] = gyro_[i] * cfg.gyro_scale;

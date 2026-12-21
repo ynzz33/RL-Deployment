@@ -1,0 +1,20 @@
+[Unit]
+Description=D430 depth publisher and Step recorder only
+After=jetson-direct.service
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=imca
+Group=imca
+UMask=0027
+Nice=5
+NoNewPrivileges=yes
+MemoryMax=384M
+ExecStart=/usr/bin/python3 -u /home/imca/Desktop/rl-ynzz_33/step-exp02/ctrl/tools/step_exp02/start_depth.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

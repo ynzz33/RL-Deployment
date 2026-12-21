@@ -205,6 +205,8 @@ void step_capture() {
     for (int i=0;i<=70;++i) {
         auto f=feedback(i);
         command.step_selected=i>=30 && i<60;
+        command.velocity=i==30 ? 0.f : 2.f;
+        command.step_full_forward=i==40;
         const auto tick=core.tick(f,command);
         log.write(ControlRecord{f,tick,output.apply(tick,sender)});
         if (tick.policy_requested)
@@ -220,7 +222,13 @@ void step_capture() {
         const auto row=split(line);
         check(row.size()==columns.size(),"Step CSV count");
         const auto field=[&](const char* name){return row[column(columns,name)];};
+        check(field("step_standby")=="0" && field("step_visual_trigger")=="0" &&
+              field("step_confirmed_frames")=="0", "visual fields set for legacy Step");
         const int tick=std::stoi(field("tick"));
+        if (tick==30 || tick==40 || tick==60)
+            check(field("step_ready")==(tick==30?"1":"0") &&
+                  field("step_auto")==(tick==40?"1":"0") && field("step_aborted")=="0",
+                  "Step automatic state missing from capture");
         if (tick==30 || tick==60) {
             const bool up=tick==30;
             check(field("step_requested_profile")== (up?"3":"0") &&

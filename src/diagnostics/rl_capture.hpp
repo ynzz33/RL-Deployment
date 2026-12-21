@@ -100,7 +100,9 @@ public:
             pd_);
         std::fputs(",step_selected,step_cmd_height_m,step_handback,step_wait_center,step_requested_profile", pd_);
         std::fputs(",step_switch_up,step_phase,step_completed,step_rearmed,step_support_ticks,step_rise_est_m,step_travel_est_m", pd_);
-        std::fputs(",jump_crouching", pd_);
+        std::fputs(",jump_crouching,step_ready,step_auto,step_aborted,step_zero_hold", pd_);
+        std::fputs(",step_standby,step_visual_trigger,step_depth_frame,step_depth_capture_ns,step_valid_pixels,"
+                   "step_depth_hits,step_depth_match,step_confirmed_frames", pd_);
         std::fputc('\n', pd_);
         std::fputs(
             "control_ns,log_sequence,log_dropped_before,batch_overflow,rx_ns,source_timestamp_raw,device_index,channel,can_id,length,fd,brs,extended,remote,esi,direction_raw,ack_raw,payload_hex\n",
@@ -416,7 +418,13 @@ private:
         std::fprintf(pd_, ",%u,%u,%u,%u,%u,%.9g,%.9g", unsigned(t.step_switch_up), t.step_phase,
                      unsigned(t.step_completed), unsigned(t.step_rearmed), t.step_support_ticks,
                      t.step_rise_m, t.step_travel_m);
-        std::fprintf(pd_, ",%u", unsigned(t.command.jump_crouching));
+        std::fprintf(pd_, ",%u,%u,%u,%u,%u", unsigned(t.command.jump_crouching),
+                     unsigned(t.step_ready), unsigned(t.step_auto), unsigned(t.step_aborted),
+                     unsigned(t.step_zero_hold));
+        std::fprintf(pd_, ",%u,%u,%llu,%lld,%u,%u,%u,%u", unsigned(t.command.step_standby),
+                     unsigned(t.step_visual_trigger), (unsigned long long)t.step_depth.frame,
+                     (long long)t.step_depth.capture_ns, t.step_depth.valid_pixels, t.step_depth.hits,
+                     unsigned(t.step_depth.match), t.step_confirmed_frames);
         std::fputc('\n', pd_);
     }
 

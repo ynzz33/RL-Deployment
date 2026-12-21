@@ -490,6 +490,165 @@ void can_reject_retry() {
     std::filesystem::remove(path);
 }
 
+// 使用真实接收线程与 LiveDevices，模拟拔出、换址、回显丢失和反复重建。
+void can_runtime_rebind() {
+    using namespace mock;
+    Fixture f(false, true);
+    f.fresh();
+    f.devices->monitor_runtime_can();
+    f.devices->monitor_runtime_serial();
+    const auto initial = f.devices->diagnostics();
+    ControlInput input{};
+    MotorOutput output;
+    TickResult off{};
+    off.disable_requested = true;
+    const auto read = [&] {
+        check(f.devices->read(now(), input), "CAN reconnect terminated process");
+    };
+    const auto until = [&](auto predicate, const char* why) {
+        const auto end = now() + 2000000000LL;
+        do {
+            read();
+            if (predicate())
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (now() < end);
+        throw std::runtime_error(why);
+    };
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        if (!pass) {
+            address = 0;
+            pending_event = LinkEvent::Removed;
+            until([&] { return f.devices->usb_session_lost(); }, "no unplug event");
+            const auto count = sent.size();
+            for (int i = 0; i < 20; ++i) {
+                imu();
+                remote(true);
+                read();
+                check(input.feedback.transport_fault && !f.devices->send(enable()) &&
+                      !output.apply(off, *f.devices).disable_accepted && sent.size() == count,
+                      "old socket used after unplug");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const auto diag = f.devices->diagnostics();
+            check(diag.imu_rx.accepted > initial.imu_rx.accepted &&
+                  diag.remote_rx.accepted > initial.remote_rx.accepted &&
+                  !diag.imu_reopen_attempts && !diag.remote_reopen_attempts, "CAN stopped serial workers");
+            address = 2;
+        } else {
+            // 仅丢一条发送回显，不模拟拔出。100 ms 先锁存，持续堵塞后才允许重建。
+            all(true);
+            until([&] { return input.feedback.motors_valid && input.request.operator_enabled; },
+                  "new feedback missing before TX timeout");
+            check(f.devices->send(enable()), "cannot seed TX timeout");
+            own[0].clear();
+            const auto t = now();
+            check(f.devices->read(t+101000000LL, input) && input.feedback.transport_fault, "no echo timeout");
+            check(f.devices->read(t+600000000LL, input) && !f.devices->send(enable()), "early rebind");
+            check(f.devices->read(t+601000000LL, input), "TX timeout terminated process");
+        }
+        until([&] {
+            if (!input.retry_withdrawal) return false;
+            const auto r = output.apply(off, *f.devices);
+            return r.zero_accepted==5 && r.disable_accepted==4;
+        }, "no full withdrawal on new CAN session");
+        check(opens == pass+2 && !input.feedback.hips_enabled && !f.devices->usb_session_lost(),
+              "old CAN feedback or wrong session survived");
+        read();
+        check(input.feedback.transport_fault && !f.devices->send(enable()), "echo alone unlocked CAN");
+        for (unsigned i = 0; i < 3; ++i)
+            motor(i, 0);
+        motor(3, 1);
+        until([&] { return input.feedback.hip_status[3] == 1; }, "missing enabled hip sample");
+        check(input.feedback.transport_fault && !f.devices->send(enable()), "partial disabled feedback accepted");
+        motor(3, 0);
+        until([&] { return !input.feedback.transport_fault; }, "four disabled hips did not confirm");
+        imu();
+        remote(true);
+        motor(4);
+        motor(5);
+        until([&] { return input.feedback.motor_received_ns[5] > 0; }, "wheel missing after CAN rebind");
+        check(!input.request.operator_enabled && !f.devices->send(enable()), "held switch resumed output");
+        const auto down = now();
+        remote(false);
+        until([&] { return input.feedback.remote_received_ns >= down; }, "no DOWN frame");
+        remote(true);
+        until([&] { return input.request.operator_enabled; }, "fresh DOWN did not rearm");
+        check(!input.feedback.hips_enabled && !f.devices->serial_restart_requested(),
+              "reused enabled state or escalated to process restart");
+    }
+    address = 0;
+    pending_event = LinkEvent::Removed;
+    until([&] { return f.devices->usb_session_lost(); }, "second disconnect missing");
+    read();
+    f.stopping = true;
+    f.devices->stop_receiver();
+    check(!f.devices->send(enable()), "enable after cancellation");
+}
+
+// 整个控制循环不退出。保持投入档不能跨断线自动恢复，左下确认后才可重新拨档。
+void can_control_loop_rebind() {
+    using namespace mock;
+    Fixture f(false, true, nullptr, nullptr, ChassisConfig{}.rc_switch_hold_ns);
+    f.devices->monitor_runtime_can();
+    reply_disabled = true;
+    ControlLoop loop;
+    const auto start = now();
+    int64_t lost = -1, verified = -1, down = -1, engage = -1;
+    bool enabled = false, resumed = false;
+    unsigned enables = 0;
+    loop.run(*f.devices, *f.devices, f.stopping, nullptr, [&](const ControlRecord& r) {
+        if (!r.timing.valid)
+            return;
+        const auto t = now();
+        check(t-start < 4000000000LL, "CAN loop rebind timed out");
+        if (r.output.enable_attempts) {
+            check(r.output.enable_accepted == 4 && !r.control.permit, "enable batch failed");
+            if (lost >= 0)
+                check(engage >= 0 && t-engage >= 99000000, "enabled without a fresh switch confirmation");
+            enabled = true;
+            ++enables;
+        }
+        if (r.control.permit && r.output.applied.valid) {
+            if (lost < 0) {
+                lost = t;
+                address = 0;
+                pending_event = LinkEvent::Removed;
+                enabled = false;
+            } else if (engage >= 0) {
+                check(enables == 2 && r.feedback.hips_enabled, "old enabled state restored");
+                resumed = true;
+                f.stopping = true;
+                return;
+            }
+        }
+        if (lost >= 0 && t-lost > 80000000)
+            address = 2;
+        if (lost >= 0 && r.feedback.transport_fault)
+            check(!r.control.permit && !r.output.applied.valid, "command during outage");
+        if (lost >= 0 && !r.feedback.transport_fault && !f.devices->usb_session_lost() &&
+            t-lost > 85000000 && verified < 0)
+            verified = t;
+        if (verified >= 0 && t-verified > 180000000 && down < 0)
+            down = t;
+        if (down >= 0 && t-down > 150000000 && engage < 0)
+            engage = t;
+        if (verified >= 0 && engage < 0)
+            check(!r.control.permit && !r.output.enable_attempts, "held drive switch resumed before DOWN");
+        imu();
+        remote(down < 0 || engage >= 0);
+        if (!f.devices->usb_session_lost() && address.load()) {
+            motor(4);
+            motor(5);
+            if (enabled)
+                for (unsigned i=0; i<4; ++i)
+                    motor(i);
+        }
+    });
+    reply_disabled = false;
+    check(resumed && opens == 2, "USB disconnect ended the control loop");
+}
+
 void bus_off_recovery() {
     using namespace mock;
     for (bool success : {true, false}) {

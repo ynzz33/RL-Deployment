@@ -178,6 +178,11 @@ void SocketCanBus::close() {
         socket.close();
     for (auto& socket : tx_)
         socket.close();
+    // 只有停止监测、收发双方都交还旧会话后才能清空待确认帧。
+    windows_ = {};
+    drops_ = {};
+    frames_.clear();
+    restarted_mask_ = 0;
 }
 
 bool SocketCanBus::same_session(const std::string& serial) const {

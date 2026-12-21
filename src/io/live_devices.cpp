@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <sys/file.h>
@@ -68,9 +69,17 @@ struct LiveDevices::Impl {
     LiveDeviceConfig options;
     DeviceLock can_lock;
     std::string can_address;
+    std::mutex address_mutex;
     const std::atomic<bool>* stop;
 #ifdef DIRECT_NATIVE_SOCKETCAN
     SocketCanBus can;
+    // 控制线程只在 Active 使用 Socket。Reopen 交给 CAN 接收线程独占，
+    // Bound 表示新接口已绑定，等待控制线程丢弃旧队列后再开始接收。
+    enum class CanOwner { Active, Reopen, Bound };
+    std::atomic<CanOwner> can_owner{CanOwner::Active};
+    bool monitor_can = false, verify_can_off = false, wait_can_down = false;
+    int64_t tx_stalled_since = -1, can_bound_ns = -1, can_off_ns = -1;
+    std::array<int64_t, 4> can_disable_ns{};
     std::atomic<bool> closed_healthy_link{false};
     int64_t batch_start = 0;
     unsigned slot = 0;
@@ -159,6 +168,11 @@ struct LiveDevices::Impl {
         }
     }
 
+    std::string current_can_address() {
+        std::lock_guard<std::mutex> lock(address_mutex);
+        return can_address;
+    }
+
     // 每次重开都重新取设备身份；打开期间发生换口或重新枚举时作废该次绑定。
     template <class Receiver>
     bool open_serial(Receiver& receiver, std::string& error, bool initial = false) {
@@ -179,9 +193,9 @@ struct LiveDevices::Impl {
         try {
             const auto resolve = [&]() -> UsbRole {
                 if (!initial)
-                    return discover_serial_role(options.can_serial, can_address, endpoint.role);
+                    return discover_serial_role(options.can_serial, current_can_address(), endpoint.role);
                 const auto roles = discover_usb_roles(options.can_serial);
-                if (roles.can.address != can_address)
+                if (roles.can.address != current_can_address())
                     throw std::runtime_error("CAN address changed during serial discovery");
                 return roles.*endpoint.role;
             };
@@ -284,12 +298,12 @@ struct LiveDevices::Impl {
 #ifdef DIRECT_NATIVE_SOCKETCAN
         // 仅在控制循环退出后有界等待最后的归零与失能回显，不在控制拍里阻塞。
         const auto deadline = now_ns() + std::max(hip_tx_timeout_ns, wheel_tx_timeout_ns);
-        while (can.has_pending() && !usb_lost.load() && now_ns() < deadline) {
+        while (can_owner.load() == CanOwner::Active && !usb_lost.load() && can.has_pending() && now_ns() < deadline) {
             collect_tx(now_ns());
             if (can.has_pending())
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
-        if (can.has_pending())
+        if (can_owner.load() == CanOwner::Active && can.has_pending())
             tx_failure();
 #endif
         join_workers();
@@ -324,12 +338,15 @@ struct LiveDevices::Impl {
     void mark_usb_lost() noexcept {
         if (!usb_lost.exchange(true))
             fail(DeviceFaultSource::UsbIdentity);
+#ifndef DIRECT_NATIVE_SOCKETCAN
         receiver_stopped = true;
+#endif
     }
 
     bool io_fault() const noexcept {
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        if (usb_lost.load() || (!can.healthy() && !closed_healthy_link.load()))
+        if (can_owner.load() != CanOwner::Active || verify_can_off || usb_lost.load() ||
+            (!can.healthy() && !closed_healthy_link.load()))
             return true;
 #endif
         return receiver_stopped.load() || transport_fault_epoch.load() != withdrawn_epoch.load();
@@ -342,7 +359,8 @@ struct LiveDevices::Impl {
             [this, &receiver](std::string& error) { return open_serial(receiver, error); },
             [this, &receiver] {
                 return options.serial_timeout_probe &&
-                       options.serial_timeout_probe(options.can_serial, can_address, receiver.config.role == &UsbRoles::imu);
+                       options.serial_timeout_probe(options.can_serial, current_can_address(),
+                                                    receiver.config.role == &UsbRoles::imu);
             },
             [this](DeviceFaultSource source) {
                 fail(source);
@@ -385,6 +403,114 @@ struct LiveDevices::Impl {
         }
     }
 
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    // 仅 CAN 接收线程执行。旧 Socket 不再交给控制线程，缺设备期间按退避持续查找。
+    void reopen_can() {
+        can.close();
+        recovery_timing::RetryBackoff retry;
+        unsigned attempts = 0;
+        const auto cancelled = [&] {
+            return stopping.load() || receiver_stopped.load() || (stop && stop->load());
+        };
+        while (!cancelled()) {
+            ++attempts;
+            try {
+                const auto address = dual_can_usb_address(options.can_serial);
+                can.open(options.can_serial, address, options.hip_dev_id, options.configure_can);
+                if (cancelled()) {
+                    can.close();
+                    return;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(address_mutex);
+                    can_address = address;
+                }
+                std::cerr << "D16 CAN rebind complete attempts=" << attempts
+                          << " epoch=" << transport_fault_epoch.load() << " awaiting disabled feedback\n";
+                can_owner.store(CanOwner::Bound);
+                return;
+            } catch (const std::exception& error) {
+                can.close();
+                if (attempts == 1 || attempts % 100 == 0)
+                    std::cerr << "D16 CAN rebind attempt=" << attempts << " error=" << error.what() << '\n';
+            }
+            const auto deadline = std::chrono::steady_clock::now() + retry.delay();
+            retry.advance();
+            while (!cancelled() && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+
+    // 仅控制线程调用，不在实时拍内关闭接口、等待线程或查询 sysfs。
+    void service_can(int64_t now) {
+        if (can_owner.load() == CanOwner::Bound) {
+            DmCanFrame stale{};
+            while (events.pop(stale)) {
+                // Bound 阶段接收线程暂停发布，队列中只有旧会话数据。
+            }
+            input.reset_can_feedback();
+            can_disable_ns.fill(-1);
+            can_bound_ns = now_ns();
+            tx_stalled = awaiting_withdrawal = false;
+            tx_stalled_since = -1;
+            withdrawal_attempt = 0;
+            retry_withdrawal_ns = 0;
+            usb_lost = false;
+            can_owner.store(CanOwner::Active);
+        }
+        if (can_owner.load() != CanOwner::Active)
+            return;
+        if (can.removed())
+            mark_usb_lost();
+        if (!usb_lost.load())
+            collect_tx(now);
+        if (!monitor_can || receiver_stopped.load() || (stop && stop->load()))
+            return;
+        // 先保留普通回显和 Bus-Off 的原有恢复路径。接口仍健康但旧窗口
+        // 连续堵塞 500 ms 时，重建两个 Socket 通道，禁止原地清除确认记录。
+        if (!tx_stalled || !can.healthy())
+            tx_stalled_since = -1;
+        else if (tx_stalled_since < 0)
+            tx_stalled_since = now;
+        const bool stuck = tx_stalled_since >= 0 &&
+                           now - tx_stalled_since >= recovery_timing::ns(recovery_timing::can_stall_rebind);
+        if (!usb_lost.load() && !stuck)
+            return;
+        ++transport_fault_epoch;
+        verify_can_off = wait_can_down = true;
+        can_bound_ns = -1;
+        awaiting_withdrawal = false;
+        input.reset_can_feedback();
+        can_owner.store(CanOwner::Reopen);
+    }
+
+    // 必须在同一次完整撤出回显之后，看到各轴晚于本轴失能提交的新反馈。
+    void check_can_recovery(const FeedbackFrame& f) {
+        if (can_owner.load() != CanOwner::Active || usb_lost.load() || !can.healthy())
+            return;
+        if (verify_can_off) {
+            if (awaiting_withdrawal || can.has_pending() || tx_stalled || f.hip_fault_confirmed ||
+                transport_fault_epoch.load() != withdrawn_epoch.load())
+                return;
+            for (unsigned i = 0; i < 4; ++i)
+                if (can_disable_ns[i] < can_bound_ns || f.motor_received_ns[i] < can_disable_ns[i] ||
+                    !source_fresh(f.now_ns, f.motor_received_ns[i], hip_tx_timeout_ns) ||
+                    !f.feedback_valid[i] || f.hip_status[i] != 0)
+                    return;
+            verify_can_off = false;
+            can_off_ns = f.now_ns;
+            input.require_new_switch_confirmation();
+            std::cerr << "D16 CAN disabled=4/4; waiting for fresh RC DOWN\n";
+        }
+        if (wait_can_down && f.remote_received_ns > can_off_ns && !remote.pending() &&
+            !imu.pending() && input.stop_confirmed() &&
+            !io_fault() && input.output_status(f.now_ns, true) == Status::Running) {
+            wait_can_down = false;
+            std::cerr << "D16 CAN recovery complete; standby\n";
+        }
+    }
+#endif
+
     void receive() {
 #ifndef DIRECT_NATIVE_SOCKETCAN
         auto identity_check = std::chrono::steady_clock::now();
@@ -392,13 +518,28 @@ struct LiveDevices::Impl {
         try {
             while (!stopping.load() && !(stop && stop->load(std::memory_order_acquire))) {
 #ifdef DIRECT_NATIVE_SOCKETCAN
+                const auto owner = can_owner.load();
+                if (owner == CanOwner::Reopen) {
+                    reopen_can();
+                    continue;
+                }
+                if (owner == CanOwner::Bound || usb_lost.load()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
                 if (can.interface_removed()) {
                     mark_usb_lost();
-                    return;
+                    continue;
                 }
-#endif
+                try {
+                    collect();
+                } catch (const std::exception&) {
+                    fail(DeviceFaultSource::ReceiverException);
+                    mark_usb_lost();
+                    continue;
+                }
+#else
                 collect();
-#ifndef DIRECT_NATIVE_SOCKETCAN
                 if (std::chrono::steady_clock::now() >= identity_check) {
                     if (!same_can_session()) {
                         mark_usb_lost();
@@ -425,6 +566,10 @@ LiveDevices::LiveDevices(const LiveDeviceConfig& config,
 LiveDevices::~LiveDevices() = default;
 
 #ifdef DIRECT_NATIVE_SOCKETCAN
+void LiveDevices::monitor_runtime_can() noexcept {
+    impl_->monitor_can = true;
+}
+
 void LiveDevices::report_ready_rx() const noexcept {
     impl_->can.report_ready_rx();
 }
@@ -580,7 +725,7 @@ bool LiveDevices::failed() const {
 
 bool LiveDevices::trial_tx_clear() const noexcept {
 #ifdef DIRECT_NATIVE_SOCKETCAN
-    return !impl_->can.has_pending() && !impl_->awaiting_withdrawal && !impl_->io_fault();
+    return !impl_->io_fault() && !impl_->can.has_pending() && !impl_->awaiting_withdrawal;
 #else
     return false;
 #endif
@@ -693,7 +838,7 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     if (x.terminal_reported || x.serial_restart || x.stopping.load())
         return false;
 #ifdef DIRECT_NATIVE_SOCKETCAN
-    x.collect_tx(now);
+    x.service_can(now);
     x.slot = 0;
 #endif
     std::array<DmCanFrame, 64> captured_can{};
@@ -721,17 +866,21 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     result.feedback.captured_can_count = captured_count;
     result.feedback.captured_can_overflow = captured_overflow;
     x.observed_fault_epoch = x.transport_fault_epoch.load();
-    // 最后一拍保留故障快照和撤出结果，下一拍结束控制循环。
+    // 只有接收线程终止等不可继续的场景才在下一拍结束控制循环。
     x.terminal_reported = x.receiver_stopped.load();
     result.feedback.transport_fault |=
         x.terminal_reported || x.observed_fault_epoch != x.withdrawn_epoch.load();
 #ifdef DIRECT_NATIVE_SOCKETCAN
-    if (!x.can.healthy()) {
+    if (x.wait_can_down)
+        x.check_can_recovery(result.feedback);
+    if (x.can_owner.load() != Impl::CanOwner::Active) {
         result.feedback.transport_fault = true;
-        if (x.can.removed()) {
+    } else if (x.verify_can_off || x.usb_lost.load() || !x.can.healthy()) {
+        result.feedback.transport_fault = true;
+        if (x.can.removed())
             x.mark_usb_lost();
+        if (!x.monitor_can && x.usb_lost.load())
             x.terminal_reported = true;
-        }
     }
 #endif
     // 通信故障期间只重试归零和失能，不重放动作。
@@ -750,7 +899,12 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     result.feedback.imu_recovery_ready_ns = x.imu.ready_ns();
     result.feedback.imu_valid &= !result.feedback.imu_recovery_pending;
     result.feedback.remote_valid &= !x.remote.pending();
-    if (x.monitor_serial && !x.terminal_reported && !(x.stop && x.stop->load())) {
+    bool monitor_serial = x.monitor_serial && !x.terminal_reported && !(x.stop && x.stop->load());
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    // CAN 重建期间保留串口各自的重试，禁止并发升级到整个服务重启。
+    monitor_serial &= !x.wait_can_down;
+#endif
+    if (monitor_serial) {
         const auto& f = result.feedback;
         const bool both_stale = !source_fresh(now, f.remote_received_ns, x.remote.config.timeout_ns) &&
                                 !source_fresh(now, f.imu_received_ns, x.imu.config.timeout_ns);
@@ -792,7 +946,7 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
     result.request = x.input.request(now, x.options.rc_verified && !x.remote.pending(),
                                      x.options.normal_pose_confirmed);
 #ifdef DIRECT_NATIVE_SOCKETCAN
-    if (x.awaiting_withdrawal)
+    if (x.awaiting_withdrawal || x.wait_can_down)
         result.request = {};
 #endif
     return true;
@@ -801,7 +955,7 @@ bool LiveDevices::read(int64_t now, ControlInput& result) {
 bool LiveDevices::confirm_withdrawal() noexcept {
     auto& x = *impl_;
 #ifdef DIRECT_NATIVE_SOCKETCAN
-    if (!x.can.healthy())
+    if (x.can_owner.load() != Impl::CanOwner::Active || x.usb_lost.load() || !x.can.healthy())
         return false;
 #endif
     if (x.stopping.load() || x.receiver_stopped.load() || (x.stop && x.stop->load()) ||
@@ -845,6 +999,8 @@ bool LiveDevices::transmit(MotorFrame& frame, SubmissionKind& kind, unsigned act
     const bool enable = dm_state_frame(frame, 0xfc);
     const bool withdrawing = active_hip >= 4 && withdrawal_frame(frame);
 #ifdef DIRECT_NATIVE_SOCKETCAN
+    if (x.can_owner.load() != Impl::CanOwner::Active || (!withdrawing && x.wait_can_down))
+        return reject(Status::TransportFault, SendReason::LatchedFault);
     if (x.can.removed())
         x.mark_usb_lost();
 #endif
@@ -912,11 +1068,15 @@ bool LiveDevices::transmit(MotorFrame& frame, SubmissionKind& kind, unsigned act
         if (enable)
             x.input.hip_enable_requested(frame.id, now_ns());
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        if (x.serial_restart && dm_state_frame(frame, 0xfd)) {
+        if ((x.serial_restart || x.verify_can_off) && dm_state_frame(frame, 0xfd)) {
             const auto& ids = ChassisCalibration::hip_control_id;
             for (unsigned i = 0; i < 4; ++i)
-                if (ids[i] == frame.id)
-                    x.restart_disable_ns[i] = now_ns();
+                if (ids[i] == frame.id) {
+                    if (x.serial_restart)
+                        x.restart_disable_ns[i] = now_ns();
+                    if (x.verify_can_off)
+                        x.can_disable_ns[i] = now_ns();
+                }
         }
 #endif
         x.last_send.driver_attempted = true;

@@ -17,10 +17,11 @@ inline constexpr unsigned observation_size = 25;
 inline constexpr unsigned history_frames = 5;
 inline constexpr unsigned history_size = observation_size * history_frames;
 
-// 与旧车 5500 跳跃部署一致。高度单位 m，支持力单位 N，计时单位 us。
+// 老车跳跃配置。高度单位 m，支持力单位 N，计时单位 us。
 struct JumpPolicyConfig {
     float force_threshold = 35.0f, velocity_scale_ratio = 1.5f, height_target = 0.26f, height_scale = 5.0f;
-    static constexpr float output_scale = 0.8f; // Jump 限幅后统一缩放，单髋 32 N·m、单轮 3.12 N·m。
+    // Jump 保留限幅后的原始输出，单髋上限 40 N·m。
+    static constexpr float output_scale = 1.0f;
     static constexpr float crouch_tolerance_m = 0.02f; // 左右腿分别与最低目标比较
     static_assert(output_scale > 0 && output_scale <= 1.f);
     uint64_t feedback_gap_us = 100000, takeoff_confirm_us = 30000, landing_confirm_us = 50000,
@@ -32,7 +33,10 @@ struct RlConfig {
     JumpPolicyConfig jump_policy{};
     bool jump_model_available = false;
     bool down_model_available = false;
-    bool step_model_available = false; // 独立 Step 3300 配置，默认不占用跳跃档。
+    bool step_model_available = false; // 未加载 Step 时保留原遥控档位。
+    bool aa_v20_direct = false;
+    int64_t step_vision_max_age_ns = 0; // exp02 设置正值时双上档先用高位 Walk。
+    unsigned step_confirm_frames = 0; // 未标定时不自动切模。
     std::array<int, 6> signs{};
     std::array<float, 4> zero{};
     std::array<float, 4> nominal{}, reference{}, kp{}, kd{};
@@ -41,6 +45,8 @@ struct RlConfig {
           wheel_torque_limit = 0;
     float pitch_target = 0, gyro_scale = 0, joint_velocity_scale = 0, velocity_scale = 0, height_scale = 0;
     float velocity_limit = 0, yaw_limit = 0, min_height = 0, max_height = 0;
+    // 按遥控档位限制前进目标（m/s），Jump 包含待定、蓄力和起跳。
+    float walk_forward_limit = 3.0f, step_forward_limit = 1.4f, jump_forward_limit = 2.0f;
     float action_clip = RL_ACTION_CLIP, observation_clip = 0;
     float terminal_gravity_z = 0;
     int64_t action_timeout_ns = 0, ready_timeout_ns = 0, terminal_timeout_ns = 0;

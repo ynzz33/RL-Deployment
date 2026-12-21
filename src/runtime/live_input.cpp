@@ -238,14 +238,17 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     } else if (rc.s1 == 1) {
         command.mode = Mode::Rl;
         command.operator_enabled = true;
-        // Step 和 Jump 同时加载时，右上选 Step，右中 Walk，右下跳跃待定。
+        // 双上档只选择视觉待定；非视觉旧引擎仍直接选择 Step。
         const bool step_jump = config_.rl.step_model_available && config_.rl.jump_model_available;
         command.spin = rc.s2 == 2 && !step_jump;
         command.down_observe = rc.s2 == 1 && config_.down_observe;
-        command.step_selected = rc.s2 == 1 && config_.rl.step_model_available;
+        const bool step_up = rc.s2 == 1 && config_.rl.step_model_available;
+        command.step_standby = step_up && config_.rl.step_vision_max_age_ns > 0;
+        command.step_selected = step_up && !command.step_standby;
+        command.step_full_forward = step_up && rc.channels[1] >= 600;
         command.step_walk_switch = rc.s2 == 3 && config_.rl.step_model_available;
         command.jump_policy_standby = step_jump ? rc.s2 == 2 :
-                                      rc.s2 == 1 && !command.down_observe && !command.step_selected;
+                                      rc.s2 == 1 && !command.down_observe && !step_up;
     }
     // RL 跳跃待定只看左杆前推，右杆独立控制速度。传统 LQR 保留原手势。
     const bool left_forward = rc.channels[3] >= 330;

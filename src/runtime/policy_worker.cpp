@@ -6,7 +6,8 @@
 #include <chrono>
 
 namespace direct::control {
-PolicyWorker::PolicyWorker(Inference inference) : inference_(std::move(inference)) {
+PolicyWorker::PolicyWorker(Inference inference, DepthReader depth_reader)
+    : inference_(std::move(inference)), depth_reader_(std::move(depth_reader)) {
     if (!inference_)
         throw std::invalid_argument("A configured policy is required");
     thread_ = std::thread(&PolicyWorker::run, this);
@@ -70,6 +71,14 @@ void PolicyWorker::run() {
             result.valid = finite(result.action);
         } catch (...) {
             result.valid = false;
+        }
+        // 仅待定 Walk 获取视觉证据。未出图、坏帧或读失败时保留 Walk 的有效动作。
+        if (result.valid && input.step_standby && input.profile == PolicyProfile::Walk && depth_reader_) {
+            try {
+                result.step_depth = depth_reader_();
+            } catch (...) {
+                result.step_depth = {};
+            }
         }
         result.inference_end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch())

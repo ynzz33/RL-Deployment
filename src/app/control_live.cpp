@@ -7,6 +7,10 @@
 #include "io/file_identity.hpp"
 #include "control/rl/tensorrt_policy.hpp"
 #include "control/rl/policy_router.hpp"
+#ifdef DIRECT_EXP02_CANDIDATE
+#include "control/rl/exp02_trt.hpp"
+#include "control/rl/exp02_live.hpp"
+#endif
 #include "diagnostics/async_recorder.hpp"
 #include "diagnostics/log_session.hpp"
 #include "diagnostics/record_audit.hpp"
@@ -31,6 +35,7 @@
 #include <cstring>
 #include <iostream>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -38,6 +43,7 @@
 #include <algorithm>
 #include <limits>
 #include <thread>
+#include <vector>
 
 using namespace direct::control;
 
@@ -64,6 +70,11 @@ void usage() {
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
         << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
         << "  [--step-engine Step.engine --step-engine-sha256 SHA256] Step up, Walk middle, optional Jump down\n"
+#ifdef DIRECT_EXP02_CANDIDATE
+        << "  [--exp02-depth /dev/shm/... --exp02-age-ms MS] use exp02 for the Step engine\n"
+        << "  [--aa-v20-depth /dev/shm/... --exp02-age-ms MS] direct A-A v20 Step with stop masking\n"
+        << "  [--exp02-step-rule FILE] visual Step standby, high Walk only until calibrated\n"
+#endif
         << "  [--down-observe] legacy Walk-only descent mode, mutually exclusive with --down-engine\n"
         << entry_name << " --check-communications --can-serial DUAL_SERIAL --imu PATH --rc PATH\n"
         << "  [--duration-ms N] observes feedback only; no model, motor enable, or motor commands.\n"
@@ -106,7 +117,7 @@ struct LogFile {
         }
         if (std::fprintf(
                 file,
-                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns%s,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid\n",
+                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns%s,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid,step_standby\n",
                 record_audit_columns, serial_audit_columns) < 0 ||
             std::fflush(file) != 0) {
             std::fclose(file);
@@ -253,7 +264,7 @@ struct LogFile {
             throw std::runtime_error("Log IMU recovery write failed");
         write_serial_audit(file, receiver);
         if (std::fprintf(file,
-                         ",%u,%llu,%llu,%llu,%llu,%d,%llu,%llu,%llu,%llu,%llu\n",
+                         ",%u,%llu,%llu,%llu,%llu,%d,%llu,%llu,%llu,%llu,%llu,%u\n",
                          unsigned(receiver.last_fault),
                          static_cast<unsigned long long>(receiver.transport_fault_epoch),
                          static_cast<unsigned long long>(receiver.can_invalid_format),
@@ -264,7 +275,7 @@ struct LogFile {
                          static_cast<unsigned long long>(receiver.can_clock_discards),
                          static_cast<unsigned long long>(receiver.can_errors),
                          static_cast<unsigned long long>(receiver.can_drops),
-                         static_cast<unsigned long long>(receiver.can_invalid)) < 0)
+                         static_cast<unsigned long long>(receiver.can_invalid), unsigned(t.command.step_standby)) < 0)
             throw std::runtime_error("Log CAN diagnostics write failed");
         // 仅后台线程批量刷新。故障首拍和撤出立即刷新，磁盘同步仍由 session 负责。
         const bool fault = t.fault_latched || f.transport_fault || o.fault_latched;
@@ -415,7 +426,11 @@ static int run_entry(int argc, char** argv) {
             } else if (option == "--normal-pose-confirmed") {
                 normal = true;
             } else {
-                const std::array<std::string, 15> names{"--can-serial",
+                const std::vector<std::string> names{"--can-serial",
+#ifdef DIRECT_EXP02_CANDIDATE
+                                                        "--aa-v20-depth",
+                                                        "--exp02-depth", "--exp02-age-ms", "--exp02-step-rule",
+#endif
                                                         "--imu",
                                                         "--rc",
                                                         "--engine",
@@ -444,6 +459,27 @@ static int run_entry(int argc, char** argv) {
         if (args.count("--step-engine") != args.count("--step-engine-sha256") ||
             (args.count("--step-engine") && (!run || static_capture || down_observe)))
             throw std::invalid_argument("Step requires a dedicated paired engine without Down or height capture");
+#ifdef DIRECT_EXP02_CANDIDATE
+        const bool aa_v20 = args.count("--aa-v20-depth");
+        if (aa_v20) {
+            if (args.count("--exp02-depth") || args.count("--exp02-step-rule"))
+                throw std::invalid_argument("A-A v20 direct Step conflicts with exp02 standby");
+            args.emplace("--exp02-depth", args.at("--aa-v20-depth"));
+        }
+        const bool visual = args.count("--exp02-depth");
+        if (visual != bool(args.count("--exp02-age-ms")) ||
+            (visual && (!args.count("--step-engine") || !args.count("--jump-engine") ||
+                        args.at("--exp02-depth").rfind("/dev/shm/", 0) != 0)))
+            throw std::invalid_argument("exp02 requires Step, Jump, tmpfs frame and age limit");
+        const int64_t age_ns = visual ? int64_t(integer(args.at("--exp02-age-ms"), 1, 100)) * 1000000 : 0;
+        StepDepthRule step_rule;
+        if (args.count("--exp02-step-rule")) {
+            if (!visual)
+                throw std::invalid_argument("Step depth rule requires exp02");
+            std::ifstream file(args.at("--exp02-step-rule"));
+            step_rule = StepDepthRule::read(file);
+        }
+#endif
         if (run == check || (run && !rc_verified))
             throw std::invalid_argument("Select --check-communications or --run with verified RC hardware");
         const auto required = [&](const std::string& key) -> std::string {
@@ -551,8 +587,22 @@ static int run_entry(int argc, char** argv) {
         std::cout << "engine=" << engine << " sha256=" << sha << '\n';
         // 2. 校验并预热模型，建立推理线程和日志会话。
         TensorRtPolicy network(engine, sha);
+#ifdef DIRECT_EXP02_CANDIDATE
+        std::unique_ptr<exp02::Engine> vision;
+        if (visual) {
+            vision = std::make_unique<exp02::Engine>(required("--step-engine"), required("--step-engine-sha256"));
+            for (int i = 0; i < 5; ++i)
+                vision->run({}, {}, {});
+            std::cout << (aa_v20 ? "Step profile=3 A-A v20 direct: " : "Step profile=3 exp02 candidate: ")
+                      << required("--step-engine") << std::endl;
+        }
+#endif
         std::unique_ptr<TensorRtPolicy> step_network;
-        if (args.count("--step-engine")) {
+        if (args.count("--step-engine")
+#ifdef DIRECT_EXP02_CANDIDATE
+            && !visual
+#endif
+        ) {
             if (required("--step-engine-sha256") == sha)
                 throw std::invalid_argument("Step engine must differ from Walk");
             step_network = std::make_unique<TensorRtPolicy>(required("--step-engine"),
@@ -581,7 +631,34 @@ static int run_entry(int argc, char** argv) {
         chassis_config.rl.step_model_available = bool(step_network);
         if (stop_requested.load())
             return 0;
-        PolicyWorker inference(PolicyRouter{network, jump_network.get(), down_network.get(), step_network.get()});
+        PolicyRouter legacy{network, jump_network.get(), down_network.get(), step_network.get()};
+#ifdef DIRECT_EXP02_CANDIDATE
+        std::optional<exp02::Live<PolicyRouter, exp02::Engine>> route;
+        if (vision) {
+            route.emplace(legacy, *vision, age_ns);
+            chassis_config.rl.step_model_available = true;
+            chassis_config.rl.aa_v20_direct = aa_v20;
+            chassis_config.rl.step_vision_max_age_ns = aa_v20 ? 0 : age_ns;
+            chassis_config.rl.step_confirm_frames = step_rule.frames;
+            if (!aa_v20)
+                std::cout << "Step standby: high Walk, "
+                      << (step_rule.frames ? "visual trigger configured" : "record only, visual trigger disabled")
+                      << std::endl;
+        }
+        PolicyWorker inference([&](const PolicyInput& in) {
+            if (!route)
+                return legacy(in);
+            return route->infer(in, [&] { return exp02::latest(args.at("--exp02-depth")); }, exp02::clock_ns);
+        }, [&]() -> StepDepthSample {
+            const auto packet = exp02::latest(args.at("--exp02-depth"));
+            if (packet.capture_ns <= 0 || packet.capture_ns > packet.arrival_ns ||
+                packet.arrival_ns > exp02::clock_ns())
+                return {};
+            return inspect_step_depth(packet.depth, packet.number, packet.capture_ns, step_rule);
+        });
+#else
+        PolicyWorker inference(legacy);
+#endif
         // systemd 为每次调用分配唯一 ID。设备识别、USB 预检和模型准备通过后才建目录。
         if (managed_startup_recovery) {
             const char* id = std::getenv("INVOCATION_ID");
@@ -617,6 +694,7 @@ static int run_entry(int argc, char** argv) {
 #ifdef DIRECT_NATIVE_SOCKETCAN
         verify_socketcan_startup(devices, chassis_config, stop_requested, devices_config.recovering_usb,
                                  managed_startup_recovery);
+        devices.monitor_runtime_can();
         if (managed_startup_recovery && ::unlink(devices_config.idle_usb_reset_marker.c_str()) < 0 && errno != ENOENT)
             throw std::system_error(errno, std::generic_category(), "Clear startup USB recovery attempt");
         if (managed_startup_recovery)
@@ -678,9 +756,11 @@ static int run_entry(int argc, char** argv) {
         }
         if (lost) {
             std::cerr << "can_usb_session_lost: transport retired; withdrawal delivery not confirmed\n";
+#ifndef DIRECT_NATIVE_SOCKETCAN
             if (auto_usb && !duration && !stop_requested.load() && !recorder.write_errors() &&
                 !stats.record_errors)
                 return 75;
+#endif
         }
         return control_ok && complete ? 0 : 1;
 #ifdef DIRECT_NATIVE_SOCKETCAN

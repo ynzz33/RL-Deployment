@@ -1,0 +1,227 @@
+"""只读跟随 Step 待定和 Step 请求，保留切模前后的同一段深度记录。"""
+import argparse
+from collections import deque
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import struct
+import time
+
+import numpy as np
+
+ROWS = (np.arange(27) * 2 + 1) * 480 // 54
+COLS = (np.arange(48) * 2 + 1) * 848 // 96
+
+
+def preprocess(raw, scale):
+    z = np.frombuffer(raw, "<u2").reshape(480, 848)[np.ix_(ROWS, COLS)] * np.float32(scale)
+    z[:, COLS < 59] = 0
+    return np.where((z >= .25) & (z <= 2.5), (z - .25) / 2.25, 0).astype("<f4")
+
+
+class Recorder:
+    def __init__(self, root, standby_column=False):
+        self.root = root
+        self.standby_column = standby_column
+        self.frames = deque()
+        self.active = None
+        self.last = None
+        self.seq = None
+        self.watermark = 0
+        self.files = []
+
+    def push(self, arrival, number, stamp, domain, scale, raw):
+        if len(self.frames) >= 60 or arrival <= self.watermark:
+            raise RuntimeError("depth backlog or invalid clock")
+        self.frames.append((arrival, number, stamp, domain, scale, raw))
+
+    def begin(self, ns):
+        folder = self.root / ("step-" + str(ns))
+        folder.mkdir()
+        self.active = ns
+        self.last = None
+        self.first = None
+        self.count = 0
+        self.missing = 0
+        self.first_step_request = None
+        self.scale = None
+        for name, mode in (("depth.bin", "xb"), ("input.f32", "xb"), ("frames.csv", "x"), ("requests.csv", "x")):
+            self.files.append((folder / name).open(mode))
+        self.raw, self.inputs, self.index, self.requests = self.files
+        self.index.write("index,frame,device_ms,domain,arrival_ns,missing,positive_pixels\n")
+        self.requests.write("request_ns,log_sequence,latest_frame,arrival_age_ms,requested_profile,step_standby\n")
+        print("STEP_BEGIN", ns, flush=True)
+
+    def stop(self, ns, reason):
+        if self.active is None:
+            return
+        for f in self.files:
+            f.close()
+        self.files.clear()
+        summary = dict(start_ns=self.active, end_ns=ns, reason=reason,
+                       frames=self.count, missing=self.missing, scale=self.scale,
+                       serial="116622071784", first_step_request_ns=self.first_step_request,
+                       source="control.csv request timeline; latest_frame by arrival, not verified model input")
+        (self.root / ("step-" + str(self.active)) / "summary.json").write_text(json.dumps(summary))
+        print("STEP_END", summary, flush=True)
+        self.active = None
+
+    def save(self, frame):
+        ns, number, stamp, domain, scale, raw = frame
+        if self.count % 30 == 0 and shutil.disk_usage(self.root).free < 5 * 1024**3:
+            raise RuntimeError("less than 5 GiB free")
+        if self.first is None:
+            self.first, self.scale = ns, scale
+            self.raw.write(struct.pack("<f", scale))
+        if scale != self.scale or (self.last and number <= self.last[0]):
+            raise RuntimeError("D430 reset during Step")
+        missing = number - self.last[0] - 1 if self.last else 0
+        self.missing += missing
+        data = preprocess(raw, scale)
+        self.raw.write(struct.pack("<q", ns - self.first))
+        self.raw.write(raw)
+        self.inputs.write(data.tobytes())
+        self.index.write(f"{self.count},{number},{stamp},{domain},{ns},{missing},{np.count_nonzero(data)}\n")
+        self.count += 1
+        self.last = number, ns
+
+    def row(self, line):
+        parts = line.split(b",", 102)
+        ns, mode, req, seq, dropped = (int(parts[i]) for i in (0, 1, 31, 100, 101))
+        standby = self.standby_column and line.rsplit(b",", 1)[-1].strip() == b"1"
+        if ns <= self.watermark or dropped or (self.seq is not None and seq != self.seq + 1):
+            raise RuntimeError("control log gap")
+        self.watermark, self.seq = ns, seq
+        # 等到日志时间越过到帧时间才落盘，避免批量刷新造成退出后多录。
+        while self.frames and self.frames[0][0] < ns:
+            frame = self.frames.popleft()
+            if self.active is not None:
+                self.save(frame)
+        record = mode == 2 and (req == 3 or (standby and req == 0))
+        if self.active is not None and (mode != 2 or (req != -1 and not record)):
+            self.stop(ns, "exit")
+        if record:
+            if self.active is None:
+                self.begin(ns)
+            if req == 3 and self.first_step_request is None:
+                self.first_step_request = ns
+            number, age = (self.last[0], (ns - self.last[1]) / 1e6) if self.last else ("", "")
+            self.requests.write(f"{ns},{seq},{number},{age},{req},{int(standby)}\n")
+
+
+def publish(path, ns, number, stamp, domain, scale, raw):
+    # 只接受 RealSense GLOBAL_TIME，以同一时刻的墙钟偏移换算到 Jetson 单调时钟。
+    if domain != 2:
+        raise RuntimeError("expected RS2_TIMESTAMP_DOMAIN_GLOBAL_TIME")
+    capture = round(stamp * 1000000) + time.monotonic_ns() - time.time_ns()
+    if capture <= 0 or capture > ns:
+        raise RuntimeError("invalid D430 clock mapping")
+    tmp = path.with_suffix(f".{os.getpid()}.partial")
+    with tmp.open("xb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(struct.pack("<QqQq", 0x4443343330455832, ns, number, capture))
+        f.write(preprocess(raw, scale).tobytes())
+    os.replace(tmp, path)
+
+
+def follow(pipe, control, recorder, output=None):
+    from capture_c import bind, close, ptr, integer, c
+    wait = bind("pipeline_wait_for_frames", ptr, ptr, c.c_uint)
+    extract = bind("extract_frame", ptr, ptr, integer)
+    stamp = bind("get_frame_timestamp", c.c_double, ptr)
+    domain = bind("get_frame_timestamp_domain", integer, ptr)
+    number = bind("get_frame_number", c.c_ulonglong, ptr)
+    units = bind("depth_frame_get_units", c.c_float, ptr)
+    size = bind("get_frame_data_size", integer, ptr)
+    data = bind("get_frame_data", ptr, ptr)
+    partial = b""
+    last_log = time.monotonic()
+    count = 0
+    while True:
+        group = wait(pipe, 2000)
+        ns = time.monotonic_ns()
+        try:
+            frame = extract(group, 0)
+        finally:
+            close("release_frame", group)
+        try:
+            scale = units(frame)
+            if size(frame) != 848 * 480 * 2 or not 0 < scale < 1:
+                raise RuntimeError("unexpected D430 frame")
+            packet = ns, number(frame), stamp(frame), domain(frame), scale, c.string_at(data(frame), size(frame))
+            if output and count >= 15:
+                publish(output, *packet)
+            recorder.push(*packet)
+        finally:
+            close("release_frame", frame)
+        chunk = control.read(4 * 1024 * 1024)
+        if chunk:
+            lines = (partial + chunk).split(b"\n")
+            partial = lines.pop()
+            for line in lines:
+                recorder.row(line)
+            last_log = time.monotonic()
+        if time.monotonic() - last_log > 1.5:
+            raise RuntimeError("stale control log")
+        count += 1
+        if count == 15 or count % 900 == 0:
+            print("D430 frames", count, "log_ns", recorder.watermark, "step", recorder.active, flush=True)
+
+
+def wait_idle(control, pid):
+    # 启动等待遥控时日志只有表头。原进程退出后禁止跟随旧日志。
+    offset = control.tell()
+    while True:
+        if not Path(f"/proc/{pid}").is_dir():
+            raise RuntimeError("control process exited")
+        end = control.seek(0, 2)
+        if end - offset >= 8192:
+            control.seek(end - 8192)
+            tail = control.read(8192).split(b"\n")
+            if len(tail) >= 3:
+                row = tail[-2].split(b",")
+                if (int(row[1]) == 0 and not any(int(row[i]) for i in (3, 4, 8, 81, 84, 85))
+                        and 0 <= time.monotonic_ns() - int(row[0]) < 250000000):
+                    control.seek(end - len(tail[-1]))
+                    return
+        time.sleep(.1)
+
+
+def main():
+    from capture_c import with_camera
+    p = argparse.ArgumentParser()
+    p.add_argument("session", type=Path)
+    p.add_argument("--publish", type=Path)
+    args = p.parse_args()
+    if args.publish:
+        parent = args.publish.parent.resolve(strict=True)
+        if (parent.parent != Path("/dev/shm") or parent.stat().st_uid != os.getuid()
+                or parent.stat().st_mode & 0o022 or args.publish.suffix == ".partial"):
+            raise ValueError("use a private owned directory under /dev/shm")
+        os.umask(0o027)
+    meta = json.loads((args.session / "control.csv.session.partial.json").read_text())
+    if meta["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        raise RuntimeError("wrong boot")
+    with (args.session / "control.csv").open("rb") as control:
+        names = control.readline().strip().split(b",")
+        if [names[i] for i in (0, 1, 31, 100, 101)] != [
+                b"now_ns", b"mode", b"policy_requested_profile", b"log_sequence", b"log_dropped_before"]:
+            raise RuntimeError("unknown control layout")
+        wait_idle(control, meta["pid"])
+        root = args.session / "d430"
+        if not root.is_dir() or not os.access(root, os.W_OK):
+            root = Path.home() / "Desktop/rl-ynzz_33/step-exp02/records" / args.session.name / "d430"
+            root.mkdir(mode=0o750, parents=True, exist_ok=True)
+        print("D430 recording directory", root, flush=True)
+        recorder = Recorder(root, names[-1] == b"step_standby")
+        signal.signal(signal.SIGTERM, lambda *_: exit(0))
+        try:
+            with_camera(lambda pipe: follow(pipe, control, recorder, args.publish))
+        finally:
+            recorder.stop(recorder.watermark, "interrupted")
+
+
+if __name__ == "__main__":
+    main()

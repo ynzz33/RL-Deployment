@@ -43,13 +43,15 @@ public:
     SendDetail last_send_detail() const noexcept override;
     bool failed() const;
     bool trial_tx_clear() const noexcept;
-    // CAN 消失或换址后，本进程的 SDK 会话永久失效。
+    // 原 USB 会话不可用。正式 SocketCAN 运行中重建后清除，旧 SDK 仍须退出。
     bool usb_session_lost() const noexcept;
     // 启动验收通过后，常驻服务才允许将双串口持续失效升级到进程重建。
     void monitor_runtime_serial() noexcept;
     bool serial_restart_requested() const noexcept;
 #ifdef DIRECT_NATIVE_SOCKETCAN
     void report_ready_rx() const noexcept;
+    // 正式启动验收后启用，运行期丢失 CAN 会话只重建 CAN，不重启控制进程。
+    void monitor_runtime_can() noexcept;
     // 等待退出撤出帧的驱动回显和四髋新的失能反馈，超时禁止本次组复位。
     bool verify_serial_withdrawal(const LoopStats& stats, const ChassisConfig& config);
 #endif

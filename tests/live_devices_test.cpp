@@ -247,7 +247,7 @@ struct Fixture {
 
     explicit Fixture(bool recovering = false, bool paced = false,
                      decltype(LiveDeviceConfig::serial_timeout_probe) probe = nullptr,
-                     CanRejectQueue* rejects = nullptr) {
+                     CanRejectQueue* rejects = nullptr, int64_t switch_hold_ns = 0) {
         config.can_rejects = rejects;
         config.serial_timeout_probe = probe;
         config.paced_trial = paced;
@@ -289,9 +289,9 @@ struct Fixture {
         config.rc_verified = true;
         config.recovering_usb = recovering;
         config.normal_pose_confirmed = true;
-        // 传输夹具按单帧注入，开关时间窗口在 live_input 和三引擎回归中单独验证。
+        // 默认按单帧注入。整环重建测试显式使用正式的开关防抖时间。
         ChassisConfig chassis;
-        chassis.rc_switch_hold_ns = 0;
+        chassis.rc_switch_hold_ns = switch_hold_ns;
         devices = std::make_unique<LiveDevices>(config, chassis, &stopping);
     }
 
@@ -1450,6 +1450,11 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--can-reject-retry") {
             can_reject_retry();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--can-runtime-rebind") {
+            can_runtime_rebind();
+            can_control_loop_rebind();
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--remote-silence") {

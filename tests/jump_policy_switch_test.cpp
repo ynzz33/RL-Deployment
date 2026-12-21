@@ -1,4 +1,4 @@
-// 验证 5500 跳跃策略选择及切换时序。
+// 验证跳跃策略选择及切换时序。
 #include "control/rl/jump_policy_switch.hpp"
 #include <iostream>
 #include <limits>
@@ -19,7 +19,7 @@ int main() {
     const auto tick = [&](unsigned flags, float force, bool ready=true) {
         const bool active = state.update(flags, 1, time, force, ready);
         const auto x = state.input(walk);
-        require(x[6] == 3.0f && x[8] == 0.26f * 5.0f, "5500 command scale and height");
+        require(x[6] == 3.0f && x[8] == 0.26f * 5.0f, "Jump command scale and height");
         require(x[25 + 100 + 8] == x[8], "newest Jump history matches command height");
         time += 10000;
         return active;
@@ -40,7 +40,7 @@ int main() {
             require(tick(7, 80) && state.phase == JumpPolicySwitch::Flight,
                     "five samples span only 40ms; touchdown not yet confirmed");
         }
-        require(tick(7, 80) && state.phase == JumpPolicySwitch::Landing, "5500 touchdown requires 50ms");
+        require(tick(7, 80) && state.phase == JumpPolicySwitch::Landing, "Jump touchdown requires 50ms");
     };
     try {
         require(JumpPolicyConfig{}.total_timeout_us == 5000000, "Jump total deadline is 5 seconds");
@@ -115,7 +115,7 @@ int main() {
                     "landing buffer shares the original jump deadline");
         require(!tick(7, 80) && state.phase == JumpPolicySwitch::Fault,
                 "entering landing does not restart the total deadline");
-        std::cout << "5500 jump transitions passed\n";
+        std::cout << "Jump transitions passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

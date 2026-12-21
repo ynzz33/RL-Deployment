@@ -104,7 +104,9 @@ void encoding() {
             "40 Nm limit inside 54 Nm MIT range with physical signs");
     const ChassisConfig config{};
     for (const auto profile : {PolicyProfile::Walk, PolicyProfile::Jump}) {
-        const float limit = profile == PolicyProfile::Jump ? 32.f : 40.f;
+        const float limit = profile == PolicyProfile::Jump
+                                ? 40.f * JumpPolicyConfig::output_scale
+                                : 40.f;
         for (int i = -540; i <= 540; ++i) {
             const float requested = i / 10.f;
             torque.hips.fill(requested);
@@ -197,8 +199,10 @@ void walk_and_jump_deployment() {
     require(std::abs(walk.hips[0]) == ChassisConfig::hip_torque_limit &&
                 std::abs(walk.wheels[0]) == config.rl.wheel_torque_limit,
             "exercise the original hip and wheel limits");
+    constexpr float jump_scale = JumpPolicyConfig::output_scale;
     for (unsigned i = 0; i < jump.wheels.size(); ++i)
-        require(jump.wheels[i] == .8f * walk.wheels[i] && std::abs(std::abs(jump.wheels[i]) - 3.12f) < 1e-5f,
+        require(jump.wheels[i] == jump_scale * walk.wheels[i] &&
+                    std::abs(std::abs(jump.wheels[i]) - jump_scale * config.rl.wheel_torque_limit) < 1e-5f,
                 "Jump scales the clipped wheel torque once");
     for (int sign : {-1, 1}) {
         in.hip_velocity.fill(float(-sign * 200));
@@ -206,10 +210,12 @@ void walk_and_jump_deployment() {
         const auto limited = rl.torque(action, PolicyProfile::Jump);
         const auto frames = MotorOutput::encode(limited, config, PolicyProfile::Jump);
         for (unsigned i = 0; i < 4; ++i) {
-            require(limited.hips[i] == sign * 32.f && std::abs(rl.pd_state().model_torque[i]) == 40.f,
+            require(limited.hips[i] == sign * 40.f * jump_scale &&
+                        std::abs(rl.pd_state().model_torque[i]) == 40.f,
                     "Jump scales the clipped hip torque once");
             const float decoded = float(dm_code(frames[i])) * 108.f / 4095.f - 54.f;
-            require(decoded * sign * config.hip_output_sign[i] > 31.97f && std::abs(decoded) <= 32.f,
+            require(decoded * sign * config.hip_output_sign[i] > 40.f * jump_scale - .03f &&
+                        std::abs(decoded) <= 40.f * jump_scale,
                     "Jump MIT code within signed limit");
         }
     }
@@ -222,9 +228,11 @@ void walk_and_jump_deployment() {
     const auto walk_partial = rl.torque(action, PolicyProfile::Walk);
     const auto jump_partial = rl.torque(action, PolicyProfile::Jump);
     for (unsigned i = 0; i < jump_partial.hips.size(); ++i)
-        require(jump_partial.hips[i] == .8f * walk_partial.hips[i], "Jump unsaturated hips scaled once");
+        require(jump_partial.hips[i] == jump_scale * walk_partial.hips[i],
+                "Jump unsaturated hips scaled once");
     for (unsigned i = 0; i < jump_partial.wheels.size(); ++i)
-        require(jump_partial.wheels[i] == .8f * walk_partial.wheels[i], "Jump unsaturated wheels scaled once");
+        require(jump_partial.wheels[i] == jump_scale * walk_partial.wheels[i],
+                "Jump unsaturated wheels scaled once");
     const auto step = rl.torque(action, PolicyProfile::Step);
     require(step.hips == walk_partial.hips && step.wheels == walk_partial.wheels,
             "Step must not inherit Jump scaling");

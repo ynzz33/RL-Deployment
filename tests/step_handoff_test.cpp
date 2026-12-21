@@ -37,6 +37,21 @@ static void faults() {
     ChassisConfig cfg;
     cfg.rl.step_model_available=true;
     {
+        ChassisControl limits(cfg);
+        auto walk=request();
+        walk.velocity=3.f;
+        auto w=limits.tick(sample(0),walk);
+        check(w.command.velocity==3.f,"Walk forward limit is not 3 m/s");
+        walk.velocity=-3.f;
+        w=limits.tick(sample(1),walk);
+        check(w.command.velocity==-3.f,"Walk reverse limit changed");
+        auto step=r;
+        step.velocity=2.f;
+        ChassisControl step_limits(cfg);
+        auto s=step_limits.tick(sample(0),step);
+        check(s.command.velocity==0 && !s.step_auto,"Step started on entry");
+    }
+    {
         auto conflict = r;
         conflict.jump_policy_standby = true;
         ChassisControl core(cfg);
@@ -106,68 +121,181 @@ static void faults() {
 }
 
 static void auto_step() {
-    // i=100 碰沿，120 开始卸载，200 首次承重。持续至 300 才能交接。
-    for (int test=0;test<12;++test) {
+    // 接近超过 1500 ms 后仍可碰沿；碰沿后松杆、重复冲击、切档及 299/300 ms 边界。
+    for (int test=0; test<7; ++test) {
+        const int impact = test==5 ? 2000 : 100;
+        const int exit_ms = test==6 ? 125 : 3000;
         StepHandoff handoff;
-        bool observed=false;
-        for (int i=0;i<1000;++i) {
-            const auto fwd = i<100 ? 1.f : i<125 ? .1f : (test==2 ? -.6f : test==3 ? 0.f : .6f);
+        for (int i=0;i<=3100;++i) {
             auto f=sample(i);
-            f.wheel_velocity.fill(fwd/ChassisCalibration::wheel_radius);
-            f.remote_valid=true;
-            if (test==6 && i==180) f.motor_received_ns[2]-=30000000;
+            const bool shock=i==impact || (test==0 && i==impact+25);
+            f.wheel_velocity.fill((shock && test!=3 ? .1f : 1.f)/ChassisCalibration::wheel_radius);
+            if (shock && test==4) f.motor_received_ns[0]-=21000000;
             TickResult t{};
-            t.tick=i; t.now_ns=f.now_ns; t.mode=Mode::Rl;
-            t.command=request(); t.command.step_selected=true; t.command.velocity=1.5f;
-            t.permit=t.candidate.valid=true; t.status=Status::Running;
-            t.policy_requested=(i%10==0);
-            auto& p=t.process;
-            p.geometry_height_valid=p.air_valid=true;
-            p.geometry_height=.30f;
-            p.vertical_accel=i<100 || i>=500 || test==1 ? 0.f : i<300 ? 5.f : -5.f;
-            p.support_force.fill(i>=120 && i<200 && test!=5 ? 0.f : 75.f);
-            if (test==4 && i>=200) p.support_force[1]=35.f;
-            if (test==7 && i==200) p.support_force[1]=0.f;
-            if (test==10 && i==299) p.support_force[0]=35.f;
-            if (test==11 && i==299) p.support_force[1]=0.f;
-            if (test==8 && i>=150) {
-                p.body_roll=.7f;
-                p.body_pitch=.9f;
-                f.wheel_velocity.fill(2.8f/ChassisCalibration::wheel_radius);
-            }
-            handoff.observe(t,f,(i>=100 && i<120)?1.2f:0.f,test!=9);
+            t.tick=i;
+            t.now_ns=f.now_ns;
+            t.command=request();
+            t.command.step_selected=i<exit_ms;
+            t.command.step_walk_switch=i>=exit_ms;
+            t.command.step_full_forward=i>=1 && i<exit_ms && (test!=0 || i<=impact || i>=1700);
+            t.command.velocity=t.command.step_full_forward ? 3.f : 0.f;
+            t.process.air_valid=true;
+            t.process.vertical_accel=shock && test==1 ? 5.f : 0.f;
+            t.process.support_force.fill(75.f);
+            handoff.observe(t,f,shock && test!=1 && test!=2 ? .8f : 0.f,true);
             handoff.apply(t);
-            const int first = test>=10 ? 400 : test==7 ? 301 : 300;
-            if (i<first) check(!t.step_completed,"handoff before 100 ms of dual load");
-            if (test==0 && i==299)
-                check(t.step_support_ticks==9 && t.step_phase==3,"99 ms boundary");
-            if (test>=10 && i==299)
-                check(!t.step_support_ticks && t.step_phase==2,"load interruption retained elapsed time");
-            if (t.step_completed && !observed)
-                check(i==first && t.step_handback && !t.command.step_selected && t.command.velocity==0 &&
-                      t.command.yaw_rate==0 && t.step_phase==4 && t.step_support_ticks==10,
-                      "Walk not selected at 100 ms of continuous dual load");
-            if (t.step_completed) observed=true;
-            if (test==0 && i>=800)
-                check(!t.command.step_selected && t.step_completed && !t.step_rearmed &&
-                      t.command.velocity==0 && t.step_switch_up,"held upper reentered Step");
+            const bool hit=(test<2 || test>=5) && i>=impact;
+            const bool hold=hit && i>=impact+300 && i<exit_ms;
+            const bool drive=i>=1 && !hold && i<exit_ms;
+            check(t.command.step_selected==(i<exit_ms) && t.step_handback==(i>=exit_ms && i<=exit_ms+500) &&
+                  !t.step_completed && t.step_auto==drive && t.step_zero_hold==hold &&
+                  !t.step_aborted && t.step_phase==unsigned(hit && i<exit_ms),
+                  "Step impact, held approach or manual exit state");
+            check(t.command.velocity==(drive ? 1.4f : 0.f) && t.command.yaw_rate==0 &&
+                  (i>=exit_ms || t.command.step_model_height==.35f),
+                  "Step 300 ms hold or sustained approach mismatch");
         }
-        check(observed==(test!=4 && test!=5 && test!=6 && test!=9),"automatic handoff classification");
-        if (test!=0) continue;
-        handoff.interrupt();
-        auto select=[&](bool up,bool middle) {
-            TickResult t{};t.command=request();t.command.step_selected=up;
-            t.command.step_walk_switch=middle;
-            handoff.apply(t);return t;
-        };
-        check(!select(true,false).command.step_selected,"session reset bypassed rearm");
-        check(!select(false,false).step_rearmed,"wrong switch rearmed Step");
-        check(!select(true,false).command.step_selected,"non-middle reentry");
-        const auto mid=select(false,true);
-        check(mid.step_rearmed && !mid.step_completed && !mid.command.step_selected,"middle did not rearm");
-        check(select(true,false).command.step_selected,"next upper failed to select Step");
-        check(select(false,true).step_handback,"manual handback lost");
     }
+}
+
+static void interrupted_step() {
+    for (bool timeout : {false, true}) {
+        ChassisConfig cfg;
+        cfg.rl.step_model_available = cfg.rl.jump_model_available = true;
+        ChassisControl core(cfg);
+        bool resumed = false, released = false;
+        for (int i = 0; i < 800; ++i) {
+            auto f = sample(i);
+            auto r = request();
+            r.step_selected = i < 700;
+            r.step_walk_switch = i >= 700;
+            r.velocity = 3.f;
+            r.yaw_rate = 1.f;
+            if (timeout && i == 50)
+                f.motor_received_ns[2] -= 101000000;
+            if (!timeout && i >= 50 && i < 200)
+                r = {};
+            const auto t = core.tick(f, r);
+            if (i == 40)
+                check(t.permit && t.policy_profile == PolicyProfile::Step, "missing initial Step");
+            if (i == 50)
+                check(!t.permit && (!timeout || t.status == Status::DmTimeout), "missing interruption");
+            if (t.policy_requested)
+                check(core.accept_policy({t.policy, {}, true}, f.now_ns + 1), "policy acceptance");
+            if (i <= 50 || !t.permit || !t.capture.applied_valid)
+                continue;
+            const auto& p = t.capture.applied.input;
+            if (i < 700) {
+                check(!t.step_rearmed && p.profile == PolicyProfile::Walk &&
+                      p.observation[6] == 0 && p.observation[7] == 0, "interruption restored motion");
+                resumed = true;
+            } else if (p.observation[6] == 6.f && p.observation[7] == .25f && t.step_rearmed)
+                released = true;
+        }
+        check(resumed && released, "missing recovery or Walk release");
+    }
+}
+
+static void independent_limits() {
+    for (bool step : {false, true}) {
+        ChassisConfig cfg;
+        cfg.rl.step_model_available = step;
+        cfg.rl.jump_model_available = true;
+        cfg.rl.walk_forward_limit = 1.25f;
+        cfg.rl.step_forward_limit = .75f;
+        cfg.rl.jump_forward_limit = 2.5f;
+        ChassisControl core(cfg);
+        bool standby = false, crouched = false, jumped = false, walked = false, climbed = false;
+        for (int i = 0; i <= 250; ++i) {
+            auto f = sample(i);
+            auto r = request();
+            r.velocity = 3.f;
+            r.jump_policy_standby = i < 180;
+            r.jump = i >= 100 && i < 180;
+            r.step_selected = step && i >= 220;
+            if (r.step_selected && i==220) r.velocity=0;
+            r.step_full_forward = step && i>=221;
+            f.hip_position = {-.04f, .04f, -.04f, .04f};
+            for (unsigned h : {0u, 2u}) {
+                const auto leg = solve_leg(f.hip_position[h] + pi, f.hip_position[h+1], 0, 0,
+                                           cfg.upper_length, cfg.lower_length);
+                const auto tau = leg.torques(45.f, 0.f);
+                f.hip_torque[h] = tau[0];
+                f.hip_torque[h+1] = tau[1];
+            }
+            const auto t = core.tick(f, r);
+            check(t.permit, "unexpected withdrawal");
+            if (!t.policy_requested)
+                continue;
+            const auto& p = t.policy;
+            const bool jump = p.profile == PolicyProfile::Jump;
+            const float vx = r.step_selected ? (i==220 ? 0.f : .75f) : r.jump_policy_standby ? 2.5f : 1.25f;
+            check(t.command.velocity == vx && p.observation[6] == vx * (jump ? 3.f : 2.f) &&
+                  p.history[106] == p.observation[6], "wrong forward limit in policy input");
+            standby |= i < 100 && p.profile == PolicyProfile::Walk;
+            crouched |= t.command.jump_crouching && p.profile == PolicyProfile::Walk;
+            jumped |= jump;
+            walked |= i >= 180 && i < 220 && p.profile == PolicyProfile::Walk;
+            climbed |= p.profile == PolicyProfile::Step;
+            check(core.accept_policy({p, {}, true}, f.now_ns + 1), "policy acceptance");
+        }
+        check(standby && crouched && jumped && walked && climbed == step, "missing policy coverage");
+    }
+}
+
+static void held_approach() {
+    StepHandoff stage;
+    for (int i=0; i<=2100; ++i) {
+        auto f=sample(i);
+        TickResult t{};
+        t.tick=i;
+        t.now_ns=f.now_ns;
+        t.command=request();
+        t.command.step_selected=true;
+        const bool push = (i>=20 && i<1800) || (i>=1805 && i<1900) || i>=2000;
+        t.command.step_full_forward=i<10 || push;
+        t.command.velocity=t.command.step_full_forward ? 3.f : (i==1900 ? -3.f : 0.f);
+        t.command.yaw_rate=1.f;
+        t.process.air_valid=true;
+        t.process.support_force.fill(75.f);
+        // 松杆同拍冲击和再次前推后早期冲击都不能借用上一段接近历史。
+        const bool shock = i==1800 || i==1810;
+        f.wheel_velocity.fill((shock ? .1f : 1.f)/ChassisCalibration::wheel_radius);
+        stage.observe(t,f,shock ? 1.f : 0.f,true);
+        stage.apply(t);
+        check(t.step_auto==push && t.step_ready==(i>=10 && !push && i!=1900) &&
+              t.command.velocity==(push ? 1.4f : 0.f) && t.command.yaw_rate==0,
+              "Step entry, release, reverse or re-push changed");
+        check(!t.step_completed && !t.step_aborted && t.command.step_selected && !t.step_zero_hold &&
+              t.step_phase==StepAscent::Approach, "unexpected Step lock or stale impact");
+    }
+}
+
+static void walk_switch_gate() {
+    StepHandoff handoff;
+    auto tick = [&](int64_t now, bool selected, bool walk_switch, float velocity) {
+        TickResult t{};
+        t.now_ns = now;
+        t.command = request();
+        t.command.step_selected = selected;
+        t.command.step_walk_switch = walk_switch;
+        t.command.velocity = velocity;
+        handoff.apply(t);
+        return t;
+    };
+    auto initial = tick(1000000000, true, false, 1.2f);
+    check(initial.command.step_selected && initial.command.velocity == 0, "Step standby failed");
+    auto exiting = tick(2000000000, false, false, 1.2f);
+    check(exiting.step_handback && exiting.command.velocity == 0, "Step exit omitted zero handback");
+    auto waiting = tick(2600000000, false, false, 1.2f);
+    check(waiting.step_handback && waiting.command.velocity == 0, "holding stick released handback");
+    auto centered = tick(2700000000, false, false, 0);
+    check(centered.step_handback && centered.command.velocity == 0, "centered handback not held");
+    auto before_walk = tick(2800000000, true, false, 1.2f);
+    check(before_walk.command.velocity == 0, "Walk target allowed before left-up/right-middle");
+    auto after_walk = tick(2900000000, false, true, 1.2f);
+    check(after_walk.command.velocity == 1.2f && after_walk.step_rearmed,
+          "Walk switch did not release the target-speed gate");
 }
 
 int main(int argc,char** argv) try {
@@ -187,9 +315,8 @@ int main(int argc,char** argv) try {
                 continue;
             }
             if (prev!=estimator.phase || tick%100==99)
-                std::cout<<s.ns<<' '<<unsigned(estimator.phase)<<' '<<estimator.support_ticks<<' '
-                         <<estimator.rise<<' '<<estimator.travel<<" 0\n";
-            if (estimator.phase==StepAscent::Complete || estimator.phase==StepAscent::Rejected)
+                std::cout<<s.ns<<' '<<unsigned(estimator.phase)<<' '<<"0 0 0 0\n";
+            if (estimator.phase==StepAscent::Impact)
                 break;
         }
         return 0;
@@ -214,6 +341,10 @@ int main(int argc,char** argv) try {
     if (argc>1 && !external) throw std::invalid_argument("unknown option");
     contacts();
     auto_step();
+    held_approach();
+    walk_switch_gate();
+    interrupted_step();
+    independent_limits();
     faults();
     exercise_combined([](const PolicyInput&) { return std::array<float, action_size>{}; });
     std::cout<<std::setprecision(9);

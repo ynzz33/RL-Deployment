@@ -10,7 +10,8 @@ namespace direct::control {
 class PolicyWorker {
 public:
     using Inference = std::function<std::array<float, action_size>(const PolicyInput&)>;
-    explicit PolicyWorker(Inference inference);
+    using DepthReader = std::function<StepDepthSample()>;
+    explicit PolicyWorker(Inference inference, DepthReader depth_reader = {});
     ~PolicyWorker();
     PolicyWorker(const PolicyWorker&) = delete;
     PolicyWorker& operator=(const PolicyWorker&) = delete;
@@ -24,6 +25,7 @@ public:
 private:
     void run();
     Inference inference_;
+    DepthReader depth_reader_;
     std::mutex mutex_;
     std::condition_variable ready_;
     std::optional<PolicyInput> pending_;

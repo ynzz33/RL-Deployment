@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include "control/process/process_status.hpp"
+#include "control/rl/step_vision.hpp"
 #include "runtime/static_height_capture.hpp"
 
 namespace direct::control {
@@ -65,6 +66,8 @@ struct ControlRequest {
     float down_height_command = 0; // 按当前模型限幅后的目标机高，m。
     bool down_target_ready = false; // 仅表示指令达标，不代表已到沿或已落稳。
     bool step_selected = false;
+    bool step_standby = false; // 双上档视觉待定，当前仍用 Walk。
+    bool step_full_forward = false;
     bool step_walk_switch = false; // 仅有效的左上右中可重新准备 Step。
     float step_model_height = 0.f; // 仅 Step 与交接期间覆盖模型高度，单位 m。
 };
@@ -88,6 +91,9 @@ struct PolicyInput {
     int64_t requested_ns = 0;
     PolicyProfile profile = PolicyProfile::Walk;
     int64_t queued_ns = 0; // 策略线程实际入队时间，仅记录，不用于动作期限。
+    int64_t step_prepare_ns = 0; // 本代次原始双上档沿，视觉首帧必须晚于此时间。
+    bool mask_step_depth = false;
+    bool step_standby = false;
 };
 
 struct PolicyResult {
@@ -95,6 +101,7 @@ struct PolicyResult {
     std::array<float, action_size> action{};
     bool valid = false;
     int64_t inference_begin_ns = 0, inference_end_ns = 0;
+    StepDepthSample step_depth{};
 };
 
 // 仅供异步日志：真实返回、采用动作和PD快照，不参与许可或控制计算。
@@ -154,6 +161,10 @@ struct TickResult {
     bool step_handback = false;
     bool step_wait_center = false;
     bool step_switch_up = false, step_completed = false, step_rearmed = false;
+    bool step_ready = false, step_auto = false, step_aborted = false, step_zero_hold = false;
+    bool step_visual_trigger = false;
+    unsigned step_confirmed_frames = 0;
+    StepDepthSample step_depth{};
     unsigned step_phase = 0, step_support_ticks = 0; // 连续双侧承重的完整 10 ms 周期数。
     float step_rise_m = 0, step_travel_m = 0;
     uint32_t scenario_phase = 0;

@@ -77,6 +77,8 @@ template<class Infer> void exercise_combined(Infer infer) {
             }
         }
         check(input.remote(rc, f.now_ns), "combined RC input");
+        f.remote_s1 = rc.s1;
+        f.remote_s2 = rc.s2;
         const auto req = input.request(f.now_ns, true, true);
         check(!req.spin && req.yaw_rate == 0 && req.step_selected == (confirmed == 1) &&
               req.step_walk_switch == (confirmed == 3) && req.jump_policy_standby == (confirmed == 2) &&
@@ -152,12 +154,15 @@ template<class Infer> void exercise(Infer infer) {
         Dr16Sample rc{};
         rc.s1 = 1;
         rc.s2 = i<340 ? 1 : 3;
-        rc.channels[1] = i>=40 && i<550 ? 660 : 0;
+        rc.channels[1] = i==50 || i==150 ? 599 : i>=60 && i<150 ? 600 :
+                         i==160 ? -660 : i>=200 && i<550 ? 660 : 0;
         rc.channels[3] = i>=40 && i<440 ? 660 : 0;
         rc.channels[2] = i>=440 && i<550 ? 220 : 0;
         // 回切完成后按低、高、中三档检查实际送入 Walk 的高度。
         rc.wheel = i >= 1000 && i < 1640 ? -1 : i >= 1640 && i < 2280 ? 1 : 0;
         check(input.remote(rc,f.now_ns),"RC fixture");
+        f.remote_s1 = rc.s1;
+        f.remote_s2 = rc.s2;
         const auto req = input.request(f.now_ns,true,true);
         check(!req.jump && !req.jump_policy_standby && req.step_selected==(i>=40 && i<440),"RC mode collision");
         if (response.valid) {
@@ -175,7 +180,8 @@ template<class Infer> void exercise(Infer infer) {
             const auto& p=tick.policy;
             const bool climbing=i>=40 && i<440;
             check(p.profile==(climbing ? PolicyProfile::Step : PolicyProfile::Walk),"wrong requested model");
-            check(p.observation[6]==(climbing ? 3.f : 0.f) && p.observation[7]==0.f,"command scale");
+            const bool pushing = climbing && ((i>=60 && i<150) || i>=200);
+            check(p.observation[6]==(pushing ? 2.8f : 0.f) && p.observation[7]==0.f,"Step hold command scale");
             const float walk_height = i > 1500 && i <= 2140 ? .17648f :
                                       i > 2140 && i <= 2780 ? .30f : .23824f;
             const float h = (i<40 || i>940) ? walk_height : i<440 ? .35f : .35f-.05f*(i-440)/500.f;

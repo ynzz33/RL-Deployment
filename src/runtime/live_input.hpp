@@ -30,6 +30,22 @@ public:
 
     void invalidate_remote();
 
+    // 新 CAN 会话不能沿用此前的电机样本、圈数和轮询时间。
+    void reset_can_feedback() {
+        reset_motor_session();
+        motors_.reset();
+        motor_fault_event_ = false;
+    }
+
+    void require_new_switch_confirmation() {
+        left_switch_ = {};
+        right_switch_ = {};
+    }
+
+    bool stop_confirmed() const {
+        return remote_valid_ && remote_.s1 == 2 && left_switch_.confirmed == 2;
+    }
+
     // 撤出后丢弃跨故障的圈数和使能反馈，等待各电机的新样本。
     void reset_motor_session() {
         motors_.reset_hips();

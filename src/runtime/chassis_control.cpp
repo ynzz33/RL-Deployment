@@ -29,6 +29,7 @@ void ChassisControl::clear_session() {
     rl_.reset();
     down_ramp_ = {};
     step_.interrupt();
+    step_prepare_ns_ = 0;
     step_pd_active_ = false;
     down_selected_ = walk_wait_center_ = false;
     held_ = {};
@@ -191,6 +192,8 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
             pending_input_.generation = generation_;
             pending_input_.sequence = ++sequence_;
             pending_input_.requested_ns = in.now_ns;
+            pending_input_.step_prepare_ns = step_prepare_ns_;
+            pending_input_.step_standby = request.step_standby;
             pending_ = out.policy_requested = true;
             out.policy = pending_input_;
         }
@@ -301,7 +304,10 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     Status failure = Status::Running;
     if (!time_ok)
         failure = Status::TimeDiscontinuity;
-    else if (!request_ok || (request.step_selected &&
+    else if (!request_ok || (config_.rl.step_vision_max_age_ns > 0 && request.step_selected) ||
+             (request.step_standby &&
+             (!config_.rl.step_model_available || config_.rl.step_vision_max_age_ns <= 0 || request.step_selected)) ||
+             ((request.step_selected || request.step_standby) &&
              (request.mode != Mode::Rl || request.down_observe || request.jump_policy_standby ||
               request.jump || request.spin || request.height_capture.active || request.step_walk_switch)))
         failure = Status::InvalidRequest;
@@ -370,13 +376,30 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         }
         down_ramp_.apply(out);
         if (config_.rl.step_model_available) {
+            // 在原有拨杆防抖期间开始区分新旧图像，不改变遥控确认时序。
+            if (in.remote_valid && in.remote_s1 == 1 && in.remote_s2 == 1) {
+                if (!step_prepare_ns_)
+                    step_prepare_ns_ = in.now_ns;
+            } else if (!request.step_selected && !request.step_standby) {
+                step_prepare_ns_ = 0;
+            }
+            const bool due = tick_ % ChassisConfig::policy_divisor == 0 && !pending_ && rl_.warmed();
+            const auto* latest = action_ready_ && accepted_policy_.input.sequence == sequence_
+                                     ? &accepted_policy_ : nullptr;
+            step_.select_visual(out, config_, latest, due);
             // 先用上一 PD 拍实际采用的策略解释本拍反馈，再决定本次请求哪套模型。
             step_.observe(out, in, state.imu.gyro[1], step_pd_active_ && held_.valid);
-            step_.apply(out);
+            step_.apply(out, config_.rl.step_forward_limit);
         }
         // Step 回切期间保持 Walk 和原高度斜坡，不把切档时已前推的左杆当作跳跃沿。
         if (out.step_handback)
             out.command.jump = out.command.jump_policy_standby = false;
+        // Jump 档从待定开始独立限速，蓄力时仍由 Walk 推理。Step 和 Down 保留各自处理。
+        if (!out.command.step_selected && !out.command.down_observe) {
+            const auto& cfg = config_.rl;
+            const float limit = out.command.jump_policy_standby ? cfg.jump_forward_limit : cfg.walk_forward_limit;
+            out.command.velocity = std::min(out.command.velocity, limit);
+        }
         run_rl(in, state, out.command, out);
         if (out.capture.pd_tick)
             step_pd_active_ = out.capture.applied_valid && out.policy_profile == PolicyProfile::Step;

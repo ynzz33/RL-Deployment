@@ -22,20 +22,30 @@ if [ "${actual%% *}" != "$SOCKETCAN_BINARY_SHA256" ]; then
     echo 'SocketCAN executable does not match the selected release.' >&2
     exit 1
 fi
-if [ "${RL_UP_MODE:-jump}" = step ] || [ "${RL_UP_MODE:-jump}" = step-jump ]; then
-    : "${STEP3300_SHA256:?missing verified Step engine identity}"
-    actual=$(sha256sum -- "$release/step3300.engine")
-    if [ "${actual%% *}" != "$STEP3300_SHA256" ]; then
-        echo 'Step engine does not match this release.' >&2
+check_engine() {
+    actual=$(sha256sum -- "$1")
+    if [ "${actual%% *}" != "$2" ]; then
+        echo "Engine does not match this release: $1" >&2
         exit 1
     fi
-fi
-if [ "${RL_UP_MODE:-jump}" = step-jump ]; then
-    actual=$(sha256sum -- "$release/policy5500.engine")
-    if [ "${actual%% *}" != e62bfb23136609f334de7f0fd0dad75bc2c1358133f6546d96e460c477259711 ]; then
-        echo 'Jump engine does not match this release.' >&2
-        exit 1
-    fi
+}
+: "${WALK5400_SHA256:?missing verified Walk engine identity}"
+check_engine "$release/walk5400.engine" "$WALK5400_SHA256"
+case "${RL_UP_MODE:-jump}" in
+    down)
+        check_engine "$release/down800.engine" "${DOWN800_SHA256:?missing verified Down engine identity}"
+        set -- --down-engine "$release/down800.engine" --down-engine-sha256 "$DOWN800_SHA256" ;;
+    down-observe) set -- --down-observe ;;
+    step|step-jump)
+        check_engine "$release/step4300.engine" "${STEP4300_SHA256:?missing verified Step engine identity}"
+        set -- --step-engine "$release/step4300.engine" --step-engine-sha256 "$STEP4300_SHA256" ;;
+    jump) set -- ;;
+    *) echo 'Invalid RL_UP_MODE' >&2; exit 2 ;;
+esac
+if [ "${RL_UP_MODE:-jump}" != step ]; then
+    check_engine "$release/jump6500.engine" "${JUMP6500_SHA256:?missing verified Jump engine identity}"
+    set -- "$@" --jump-engine "$release/jump6500.engine" \
+        --jump-engine-sha256 "$JUMP6500_SHA256"
 fi
 # D16 的 USB 传输长度必须与实测模块一致。仅检查时不加载模块、不打开设备。
 if [ "$verify_only" = 0 ]; then
@@ -71,19 +81,8 @@ else
     printf 'LOG=%s/control.csv\n' "$logdir"
 fi
 # step-jump 在 Step 参数之后追加 Jump。保留原有单策略发布的档位。
-case "${RL_UP_MODE:-jump}" in
-    down) set -- --down-engine "$release/down800.engine" --down-engine-sha256 "${DOWN800_SHA256:?missing verified Down engine identity}" ;;
-    down-observe) set -- --down-observe ;;
-    step|step-jump) set -- --step-engine "$release/step3300.engine" --step-engine-sha256 "${STEP3300_SHA256:?missing verified Step engine identity}" ;;
-    jump) set -- ;;
-    *) echo 'Invalid RL_UP_MODE' >&2; exit 2 ;;
-esac
-if [ "${RL_UP_MODE:-jump}" != step ]; then
-    set -- "$@" --jump-engine "$release/policy5500.engine" \
-        --jump-engine-sha256 e62bfb23136609f334de7f0fd0dad75bc2c1358133f6546d96e460c477259711
-fi
 exec "$program" --run "$@" --rc-verified --auto-usb --recover-idle-usb \
     --can-serial "$CAN_SERIAL" --hip-dev-id "$HIP_DEV_ID" --configure-can --cpu 4 --fifo-priority 10 \
-    --engine "$release/policy4400.engine" \
-    --engine-sha256 bf5ff634476b8b9c3876b9cba188f889795e4a636f502ad66dc3ffce02f38ddc \
+    --engine "$release/walk5400.engine" \
+    --engine-sha256 "$WALK5400_SHA256" \
     --log "$logdir/control.csv"
