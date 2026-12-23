@@ -1,0 +1,32 @@
+SPDX-License-Identifier: GPL-2.0-only
+Linux v7.0 drivers/net/can/usb/gs_usb.c, apply with git apply --unidiff-zero.
+
+--- a/gs_usb.c
++++ b/gs_usb.c
+@@ -294,0 +295,4 @@
++/* v69 D16: fixed 12-byte USB header plus eight bytes, never a CAN DLC override. */
++static unsigned int d16_len = 20;
++module_param_cb(d16_len, &(const struct kernel_param_ops){ .get = param_get_uint }, &d16_len, 0444);
++MODULE_PARM_DESC(d16_len, "Read-only USB OUT length for the dedicated DM Dual");
+@@ -317,0 +322 @@
++	bool d16_dual;
+@@ -864 +869 @@
+-	hf = kmalloc(dev->hf_size_tx, GFP_ATOMIC);
++	hf = kzalloc(dev->hf_size_tx, GFP_ATOMIC);
+@@ -900,0 +906,2 @@
++	/* Only the verified Dual. Classic channel already uses a 20 byte host frame. */
++	static_assert(sizeof(*hf) + sizeof(*hf->classic_can) == 20);
+@@ -903 +910,3 @@
+-			  hf, dev->hf_size_tx,
++			  hf, (dev->d16_dual && dev->channel == 0 &&
++			       (hf->flags & GS_CAN_FLAG_FD) && hf->can_dlc == 8) ?
++			      d16_len : dev->hf_size_tx,
+@@ -1371,0 +1381,8 @@
++	dev->d16_dual =
++		dev->udev->descriptor.idVendor == cpu_to_le16(USB_GS_USB_1_VENDOR_ID) &&
++		dev->udev->descriptor.idProduct == cpu_to_le16(USB_GS_USB_1_PRODUCT_ID) &&
++		dev->udev->manufacturer && !strcmp(dev->udev->manufacturer, "DM-Tech") &&
++		dev->udev->product && !strcmp(dev->udev->product, "DM-USB2FDCAN") &&
++		dev->udev->serial && !strcmp(dev->udev->serial, "CCAF510254B034A6ABE2514654730054");
++	if (dev->d16_dual)
++		dev_info(&intf->dev, "D16 DM Dual channel %u: USB OUT DLC8 length 20\n", channel);

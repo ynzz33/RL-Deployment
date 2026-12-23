@@ -81,7 +81,8 @@ struct LiveDevices::Impl {
     int64_t tx_stalled_since = -1, can_bound_ns = -1, can_off_ns = -1;
     std::array<int64_t, 4> can_disable_ns{};
     std::atomic<bool> closed_healthy_link{false};
-    int64_t batch_start = 0;
+    // 5800H：双路共用一个 USB OUT 端点，跨控制拍、跨撤力批次保持提交间距。
+    int64_t next_tx_ns = 0;
     unsigned slot = 0;
     int64_t hip_tx_timeout_ns = 0, wheel_tx_timeout_ns = 0;
     bool tx_stalled = false, awaiting_withdrawal = false;
@@ -1009,24 +1010,30 @@ bool LiveDevices::transmit(MotorFrame& frame, SubmissionKind& kind, unsigned act
 #ifdef DIRECT_NATIVE_SOCKETCAN
     if (!withdrawing && (x.awaiting_withdrawal || x.serial_restart))
         return reject(Status::TransportFault, SendReason::LatchedFault);
-    // 正常帧按拍内的绝对时刻分发，撤出分支不等待。
-    if (x.options.paced_trial && (kind == SubmissionKind::Torque || kind == SubmissionKind::Enable)) {
-        if (!x.slot)
-            x.batch_start = now_ns();
-        if (x.slot >= 5)
-            return reject(Status::TransportFault, SendReason::InputRejected);
-        const auto deadline = x.batch_start + 180000LL * x.slot++;
-        while (now_ns() < deadline) {
+    if (x.options.paced_trial) {
+        // 五帧上限仅约束原来的常规批次，撤力仍有独立的保留名额。
+        const bool normal_slot = kind == SubmissionKind::Torque || kind == SubmissionKind::Enable;
+        if (normal_slot) {
+            if (x.slot >= 5)
+                return reject(Status::TransportFault, SendReason::InputRejected);
+            ++x.slot;
+        }
+        // 等待在最后许可复核之前。停止或故障时仍须允许专用归零、失能。
+        while (now_ns() < x.next_tx_ns) {
+            if (normal_slot) {
+                if (x.stop && x.stop->load(std::memory_order_acquire))
+                    return reject(Status::Stopped, SendReason::Stopped);
+                if (x.io_fault())
+                    return reject(Status::TransportFault, SendReason::LatchedFault);
+            }
+        }
+        if (normal_slot) {
+            x.collect_tx(now_ns());
             if (x.stop && x.stop->load(std::memory_order_acquire))
                 return reject(Status::Stopped, SendReason::Stopped);
-            if (x.io_fault())
+            if (x.io_fault() || x.usb_lost.load() || x.stopping.load() || x.awaiting_withdrawal)
                 return reject(Status::TransportFault, SendReason::LatchedFault);
         }
-        x.collect_tx(now_ns());
-        if (x.stop && x.stop->load(std::memory_order_acquire))
-            return reject(Status::Stopped, SendReason::Stopped);
-        if (x.io_fault() || x.usb_lost.load() || x.stopping.load() || x.awaiting_withdrawal)
-            return reject(Status::TransportFault, SendReason::LatchedFault);
     }
     // 髋端四个名额只给失能，轮端最后一个只给撤出归零。常规零力矩轮询不得占用。
     const bool hips = frame.bus == BusRole::Hips;
@@ -1064,6 +1071,18 @@ bool LiveDevices::transmit(MotorFrame& frame, SubmissionKind& kind, unsigned act
     // 2. 逐帧复查异步停止条件，再按总线角色提交。
     if (!withdrawing && !check_final_permission())
         return false;
+    auto submit_bus = [&](bool fd, uint8_t channel) {
+        x.last_send.driver_attempted = true;
+        const bool accepted = x.can.send_frame(x.can_index, frame.id, frame.data, fd, fd, channel);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        if (x.options.paced_trial)
+            x.next_tx_ns = now_ns() + 180000LL;
+#endif
+        x.last_send.reason = accepted ? SendReason::Accepted : SendReason::DriverRejected;
+        if (!accepted)
+            x.fail(DeviceFaultSource::Send);
+        return accepted;
+    };
     if (frame.bus == BusRole::Hips) {
         if (enable)
             x.input.hip_enable_requested(frame.id, now_ns());
@@ -1079,21 +1098,11 @@ bool LiveDevices::transmit(MotorFrame& frame, SubmissionKind& kind, unsigned act
                 }
         }
 #endif
-        x.last_send.driver_attempted = true;
-        const bool accepted = x.can.send_frame(x.can_index, frame.id, frame.data, true, true, hip_channel);
-        x.last_send.reason = accepted ? SendReason::Accepted : SendReason::DriverRejected;
-        if (!accepted)
-            x.fail(DeviceFaultSource::Send);
-        return accepted;
+        return submit_bus(true, hip_channel);
     }
     // 3. 轮通道使用经典帧，拒绝未知总线角色并记录提交结果。
     if (frame.bus != BusRole::Wheels)
         return reject(Status::TransportFault, SendReason::InvalidBus);
-    x.last_send.driver_attempted = true;
-    const bool accepted = x.can.send_frame(x.can_index, frame.id, frame.data, false, false, wheel_channel);
-    x.last_send.reason = accepted ? SendReason::Accepted : SendReason::DriverRejected;
-    if (!accepted)
-        x.fail(DeviceFaultSource::Send);
-    return accepted;
+    return submit_bus(false, wheel_channel);
 }
 }

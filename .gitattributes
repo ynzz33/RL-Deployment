@@ -12,3 +12,5 @@ deployment/systemd/*.service text eol=lf
 deployment/systemd/socketcan/*.conf text eol=lf
 deployment/gs_usb/*.conf text eol=lf
 deployment/gs_usb/*.patch text eol=lf
+deployment/5800h/**/*.sh text eol=lf
+deployment/5800h/**/*.py text eol=lf

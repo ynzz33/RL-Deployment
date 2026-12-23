@@ -1,4 +1,8 @@
-# Jetson 直连部署
+# 小电脑直连部署
+
+## 5800H CPU 版
+
+分支 `mini-pc-direct` 保留 Jetson 与 x86_64 构建入口。[5800H 构建与验证](docs/5800H直连部署.md) 记录模型、驱动和实测范围。当前 SocketCAN 发送间隔跨通道、跨控制拍生效，包含撤力。需要复现原 Jetson v69 发送时序时使用提交 `e4c35e8`。
 
 ## 当前自启动 v69-dir50（Step 零速等待回切）
 
@@ -248,7 +252,7 @@ Walk 从 rev10+push 7000 切回训练仓 `24e5ad9` 的 `20261222_walk_fric_hipho
 
 真实 CAN、HI229、DR16 与 TensorRT 已增加统一入口 `jetson_control_live`，构建、身份参数、遥控映射、当前本地验证范围及连板步骤见 [真实设备接入与测试](docs/真实设备接入与测试.md)。程序按显式启动参数直接控制，现场设备和模型契约需对应。
 
-本工程属于 `RL-Deployment` 仓库的 `codex/jetson-direct` 独立历史分支，只维护 Jetson 直连所需的代码、工具和测试。
+本工程属于 `RL-Deployment` 仓库的 `mini-pc-direct` 独立历史分支，维护小电脑直连所需的代码、工具和测试。
 
 `CMakeLists.txt`、`include/`、`src/`、`tools/` 和 `tests/` 均位于工程根目录。不依赖 H7 固件源码；电机配置由 `src/motor_profile.cpp` 提供独立快照，达妙 SDK 仍为外部依赖。旧的 H7 固件、影子对照工程、模型日志和构建产物不纳入本分支。
 
