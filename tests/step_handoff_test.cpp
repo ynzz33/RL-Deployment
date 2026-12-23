@@ -1,4 +1,5 @@
 #include "step_scenario.hpp"
+#include "step_offline.hpp"
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -49,7 +50,7 @@ static void faults() {
         step.velocity=2.f;
         ChassisControl step_limits(cfg);
         auto s=step_limits.tick(sample(0),step);
-        check(s.command.velocity==0 && !s.step_auto,"Step started on entry");
+        check(s.command.velocity==1.f && s.step_auto,"Step entry command not capped");
     }
     {
         auto conflict = r;
@@ -120,41 +121,19 @@ static void faults() {
     throw std::runtime_error("missing timeout");
 }
 
-static void auto_step() {
-    // 接近超过 1500 ms 后仍可碰沿；碰沿后松杆、重复冲击、切档及 299/300 ms 边界。
-    for (int test=0; test<7; ++test) {
-        const int impact = test==5 ? 2000 : 100;
-        const int exit_ms = test==6 ? 125 : 3000;
-        StepHandoff handoff;
-        for (int i=0;i<=3100;++i) {
-            auto f=sample(i);
-            const bool shock=i==impact || (test==0 && i==impact+25);
-            f.wheel_velocity.fill((shock && test!=3 ? .1f : 1.f)/ChassisCalibration::wheel_radius);
-            if (shock && test==4) f.motor_received_ns[0]-=21000000;
-            TickResult t{};
-            t.tick=i;
-            t.now_ns=f.now_ns;
-            t.command=request();
-            t.command.step_selected=i<exit_ms;
-            t.command.step_walk_switch=i>=exit_ms;
-            t.command.step_full_forward=i>=1 && i<exit_ms && (test!=0 || i<=impact || i>=1700);
-            t.command.velocity=t.command.step_full_forward ? 3.f : 0.f;
-            t.process.air_valid=true;
-            t.process.vertical_accel=shock && test==1 ? 5.f : 0.f;
-            t.process.support_force.fill(75.f);
-            handoff.observe(t,f,shock && test!=1 && test!=2 ? .8f : 0.f,true);
-            handoff.apply(t);
-            const bool hit=(test<2 || test>=5) && i>=impact;
-            const bool hold=hit && i>=impact+300 && i<exit_ms;
-            const bool drive=i>=1 && !hold && i<exit_ms;
-            check(t.command.step_selected==(i<exit_ms) && t.step_handback==(i>=exit_ms && i<=exit_ms+500) &&
-                  !t.step_completed && t.step_auto==drive && t.step_zero_hold==hold &&
-                  !t.step_aborted && t.step_phase==unsigned(hit && i<exit_ms),
-                  "Step impact, held approach or manual exit state");
-            check(t.command.velocity==(drive ? 1.4f : 0.f) && t.command.yaw_rate==0 &&
-                  (i>=exit_ms || t.command.step_model_height==.35f),
-                  "Step 300 ms hold or sustained approach mismatch");
-        }
+static void manual_step() {
+    StepHandoff handoff;
+    for (int i=0; i<=3000; ++i) {
+        TickResult t{};
+        t.now_ns=sample(i).now_ns;
+        t.command=request();
+        t.command.step_selected=true;
+        const float speed = i<1000 ? 1.f : i<2000 ? .5f : i<2100 ? 0.f : .25f;
+        t.command.velocity=speed;
+        handoff.apply(t);
+        check(t.command.velocity==speed && t.command.yaw_rate==0 && t.command.step_model_height==.35f &&
+              t.command.step_selected && t.step_auto==(speed>0.f) && !t.step_zero_hold && !t.step_phase,
+              "Step must follow the stick throughout");
     }
 }
 
@@ -214,7 +193,6 @@ static void independent_limits() {
             r.jump = i >= 100 && i < 180;
             r.step_selected = step && i >= 220;
             if (r.step_selected && i==220) r.velocity=0;
-            r.step_full_forward = step && i>=221;
             f.hip_position = {-.04f, .04f, -.04f, .04f};
             for (unsigned h : {0u, 2u}) {
                 const auto leg = solve_leg(f.hip_position[h] + pi, f.hip_position[h+1], 0, 0,
@@ -253,21 +231,16 @@ static void held_approach() {
         t.command=request();
         t.command.step_selected=true;
         const bool push = (i>=20 && i<1800) || (i>=1805 && i<1900) || i>=2000;
-        t.command.step_full_forward=i<10 || push;
-        t.command.velocity=t.command.step_full_forward ? 3.f : (i==1900 ? -3.f : 0.f);
+        t.command.velocity=push ? 3.f : (i==1900 ? -3.f : 0.f);
         t.command.yaw_rate=1.f;
         t.process.air_valid=true;
         t.process.support_force.fill(75.f);
-        // 松杆同拍冲击和再次前推后早期冲击都不能借用上一段接近历史。
-        const bool shock = i==1800 || i==1810;
-        f.wheel_velocity.fill((shock ? .1f : 1.f)/ChassisCalibration::wheel_radius);
-        stage.observe(t,f,shock ? 1.f : 0.f,true);
         stage.apply(t);
-        check(t.step_auto==push && t.step_ready==(i>=10 && !push && i!=1900) &&
-              t.command.velocity==(push ? 1.4f : 0.f) && t.command.yaw_rate==0,
+        check(t.step_auto==push && t.step_ready==!push &&
+              t.command.velocity==(push ? 1.0f : 0.f) && t.command.yaw_rate==0,
               "Step entry, release, reverse or re-push changed");
         check(!t.step_completed && !t.step_aborted && t.command.step_selected && !t.step_zero_hold &&
-              t.step_phase==StepAscent::Approach, "unexpected Step lock or stale impact");
+              t.step_phase==0, "unexpected Step lock or stale impact");
     }
 }
 
@@ -284,7 +257,7 @@ static void walk_switch_gate() {
         return t;
     };
     auto initial = tick(1000000000, true, false, 1.2f);
-    check(initial.command.step_selected && initial.command.velocity == 0, "Step standby failed");
+    check(initial.command.step_selected && initial.command.velocity == 1.f, "Step entry limit failed");
     auto exiting = tick(2000000000, false, false, 1.2f);
     check(exiting.step_handback && exiting.command.velocity == 0, "Step exit omitted zero handback");
     auto waiting = tick(2600000000, false, false, 1.2f);
@@ -340,7 +313,7 @@ int main(int argc,char** argv) try {
     const bool external=argc==2 && std::string(argv[1])=="--host-onnx";
     if (argc>1 && !external) throw std::invalid_argument("unknown option");
     contacts();
-    auto_step();
+    manual_step();
     held_approach();
     walk_switch_gate();
     interrupted_step();

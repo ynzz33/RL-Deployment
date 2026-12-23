@@ -102,7 +102,8 @@ public:
         std::fputs(",step_switch_up,step_phase,step_completed,step_rearmed,step_support_ticks,step_rise_est_m,step_travel_est_m", pd_);
         std::fputs(",jump_crouching,step_ready,step_auto,step_aborted,step_zero_hold", pd_);
         std::fputs(",step_standby,step_visual_trigger,step_depth_frame,step_depth_capture_ns,step_valid_pixels,"
-                   "step_depth_hits,step_depth_match,step_confirmed_frames", pd_);
+                   "step_depth_hits,step_depth_match,step_confirmed_frames,step_second_score,step_levels,step_recoveries,"
+                   "step_wait_ms,step_calm_ms,step_return_reason", pd_);
         std::fputc('\n', pd_);
         std::fputs(
             "control_ns,log_sequence,log_dropped_before,batch_overflow,rx_ns,source_timestamp_raw,device_index,channel,can_id,length,fd,brs,extended,remote,esi,direction_raw,ack_raw,payload_hex\n",
@@ -162,6 +163,8 @@ public:
         if (std::ferror(pd_) || std::ferror(policy_) || std::ferror(raw_can_) || (down_ && std::ferror(down_)))
             throw std::runtime_error("RL capture write failure");
     }
+
+    void pause() { flush(true); }
 
     void finish() {
         flush(true);
@@ -425,6 +428,11 @@ private:
                      unsigned(t.step_visual_trigger), (unsigned long long)t.step_depth.frame,
                      (long long)t.step_depth.capture_ns, t.step_depth.valid_pixels, t.step_depth.hits,
                      unsigned(t.step_depth.match), t.step_confirmed_frames);
+        std::fprintf(pd_, ",%u,%u,%u", t.step_depth.second_score, t.step_levels, t.step_recoveries);
+        const char* reason = t.step_return == StepReturn::Ready ? "ready" :
+                             t.step_return == StepReturn::Fallback ? "fallback" :
+                             t.step_return == StepReturn::Manual ? "manual" : "none";
+        std::fprintf(pd_, ",%u,%u,%s", t.step_wait_ms, t.step_calm_ms, reason);
         std::fputc('\n', pd_);
     }
 

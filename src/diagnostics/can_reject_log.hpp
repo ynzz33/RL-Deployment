@@ -9,8 +9,10 @@ namespace direct::control {
 // 仅日志线程写文件。接收端入队前已有单调时间，不能用写盘时刻代替。
 class CanRejectLog {
 public:
-    explicit CanRejectLog(const std::string& log)
-        : file_(std::fopen((log + ".can_reject.csv").c_str(), "wx"), &std::fclose) {
+    CanRejectLog() = default;
+    explicit CanRejectLog(const std::string& log) { open(log); }
+    void open(const std::string& log) {
+        file_.reset(std::fopen((log + ".can_reject.csv").c_str(), "wx"));
         if (!file_ || std::fputs("seq,rx_ns,kernel_realtime_ns,timestamp_valid,role,can_id,reason,"
                                 "length,fd,brs,esi,extended,remote,error,payload_hex,queue_dropped\n",
                                 file_.get()) < 0 || std::fflush(file_.get()))
@@ -19,6 +21,8 @@ public:
     CanRejectQueue queue;
 
     void drain(unsigned limit = 64) {
+        if (!file_)
+            return;
         static constexpr const char* names[] = {"format", "timestamp_missing", "timestamp_invalid", "error_frame", "esi"};
         CanReject e;
         bool changed = false;
@@ -42,6 +46,6 @@ public:
     }
 
 private:
-    std::unique_ptr<FILE,decltype(&std::fclose)> file_;
+    std::unique_ptr<FILE,decltype(&std::fclose)> file_{nullptr, &std::fclose};
 };
 }

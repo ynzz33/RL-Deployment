@@ -245,7 +245,6 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         const bool step_up = rc.s2 == 1 && config_.rl.step_model_available;
         command.step_standby = step_up && config_.rl.step_vision_max_age_ns > 0;
         command.step_selected = step_up && !command.step_standby;
-        command.step_full_forward = step_up && rc.channels[1] >= 600;
         command.step_walk_switch = rc.s2 == 3 && config_.rl.step_model_available;
         command.jump_policy_standby = step_jump ? rc.s2 == 2 :
                                       rc.s2 == 1 && !command.down_observe && !step_up;
@@ -260,6 +259,7 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     command.yaw_rate = -axis(rc.channels[2], config_.rc.deadband_yaw) * config_.rc.yaw_max;
     command.operator_vx_unclipped = command.velocity;
     command.operator_yaw_unclipped = command.yaw_rate;
+    command.forward_stick = vx;
     if (config_.static_height_capture && rc.s1 == 1 && rc.s2 == 3) {
         command.height_capture = height_capture_.update(
             now,

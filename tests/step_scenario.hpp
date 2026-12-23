@@ -154,7 +154,8 @@ template<class Infer> void exercise(Infer infer) {
         Dr16Sample rc{};
         rc.s1 = 1;
         rc.s2 = i<340 ? 1 : 3;
-        rc.channels[1] = i==50 || i==150 ? 599 : i>=60 && i<150 ? 600 :
+        rc.channels[1] = i==40 ? 330 : i==50 ? 599 : i==60 ? 600 :
+                         i==70 ? 165 : i==80 ? 495 : i==90 ? 10 : i==100 ? 11 :
                          i==160 ? -660 : i>=200 && i<550 ? 660 : 0;
         rc.channels[3] = i>=40 && i<440 ? 660 : 0;
         rc.channels[2] = i>=440 && i<550 ? 220 : 0;
@@ -180,8 +181,9 @@ template<class Infer> void exercise(Infer infer) {
             const auto& p=tick.policy;
             const bool climbing=i>=40 && i<440;
             check(p.profile==(climbing ? PolicyProfile::Step : PolicyProfile::Walk),"wrong requested model");
-            const bool pushing = climbing && ((i>=60 && i<150) || i>=200);
-            check(p.observation[6]==(pushing ? 2.8f : 0.f) && p.observation[7]==0.f,"Step hold command scale");
+            const float speed = climbing && rc.channels[1]>10 ? rc.channels[1]/660.f : 0.f;
+            check(tick.command.velocity==speed && p.observation[6]==2.f*speed &&
+                  p.observation[7]==0.f,"Step proportional command scale");
             const float walk_height = i > 1500 && i <= 2140 ? .17648f :
                                       i > 2140 && i <= 2780 ? .30f : .23824f;
             const float h = (i<40 || i>940) ? walk_height : i<440 ? .35f : .35f-.05f*(i-440)/500.f;

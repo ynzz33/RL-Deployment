@@ -67,7 +67,8 @@ void AsyncRecorder::run() {
                                             .count();
             try {
                 writer_(record);
-                ++written_;
+                if (record.log_sequence != 0)
+                    ++written_;
             } catch (...) {
                 errors_.fetch_add(1, std::memory_order_relaxed);
             }
@@ -79,7 +80,8 @@ void AsyncRecorder::run() {
                                             .count();
             try {
                 writer_(record);
-                ++written_;
+                if (record.log_sequence != 0)
+                    ++written_;
             } catch (...) {
                 errors_.fetch_add(1, std::memory_order_relaxed);
             }

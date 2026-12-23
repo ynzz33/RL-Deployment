@@ -5,7 +5,7 @@
 #include <cmath>
 
 namespace direct::control {
-// 仅识别首次碰沿。Impact 不代表已登上台面。
+// 仅供离线回放旧日志，不进入实车主程序。
 class StepAscent {
 public:
     enum Phase : unsigned { Approach, Impact };

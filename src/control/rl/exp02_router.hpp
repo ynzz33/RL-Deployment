@@ -38,26 +38,9 @@ public:
         if (selected_) {
             session_.reset(input.requested_ns);
             selected_ = false;
-            // 隔离切回后的旧图输入，直至 v52 自身历史已完全刷新。
-            remaining_ = history_frames;
-            return_generation_ = input.generation;
         }
-        if (input.generation != return_generation_)
-            remaining_ = 0;
-        if (!remaining_)
-            return legacy_(input);
-        auto clean = input;
-        if (remaining_ == history_frames) {
-            std::fill(clean.observation.begin() + 19, clean.observation.end(), 0.f);
-            for (unsigned i = 0; i < history_frames; ++i)
-                std::copy(clean.observation.begin(), clean.observation.end(), history_.begin() + i * observation_size);
-        } else {
-            std::move(history_.begin() + observation_size, history_.end(), history_.begin());
-            std::copy(clean.observation.begin(), clean.observation.end(), history_.end() - observation_size);
-        }
-        clean.history = history_;
-        --remaining_;
-        return legacy_(clean);
+        // Walk 直接沿用主控逐拍维护的本体历史和上一动作。
+        return legacy_(input);
     }
 
 private:
@@ -67,8 +50,6 @@ private:
     int64_t max_age_;
     Session session_;
     bool selected_ = false;
-    uint64_t generation_ = 0, return_generation_ = 0;
-    unsigned remaining_ = 0;
-    std::array<float, history_size> history_{};
+    uint64_t generation_ = 0;
 };
 }

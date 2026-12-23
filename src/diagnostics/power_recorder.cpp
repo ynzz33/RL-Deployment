@@ -195,7 +195,8 @@ void sync_file(std::FILE* file) {
 #endif
 }
 
-void record(const std::atomic<bool>& stop, const Path& root, const std::string& log) {
+void record(const std::atomic<bool>& stop, const Path& root, const std::string& log,
+            const std::atomic<bool>* recording) {
 #ifdef __linux__
     pthread_setname_np(pthread_self(), "d16-power");
     // Linux 按线程设置 nice；只降低自身优先级。
@@ -218,6 +219,13 @@ void record(const std::atomic<bool>& stop, const Path& root, const std::string& 
     auto due = Clock::now(), next_cpu = due, next_sync = due;
     std::optional<long long> last_oc1;
     do {
+        if (recording && !recording->load()) {
+            previous = {};
+            last_oc1.reset();
+            due = next_cpu = Clock::now() + 20ms;
+            std::this_thread::sleep_until(due);
+            continue;
+        }
         const auto begin = stamp();
         const Reading module(sensors.module), compute(sensors.compute), soc(sensors.soc);
         const auto oc1 = number(sensors.events[0]);
@@ -238,6 +246,8 @@ void record(const std::atomic<bool>& stop, const Path& root, const std::string& 
         compute.write(row);
         soc.write(row);
         row << '\n';
+        if (recording && !recording->load())
+            continue;
         if (std::fputs(row.str().c_str(), file.get()) < 0 || std::fflush(file.get()) != 0)
             throw std::runtime_error("sample write failed");
         if (due >= next_sync || (oc1 && last_oc1 && *oc1 != *last_oc1)) {
@@ -255,11 +265,11 @@ void record(const std::atomic<bool>& stop, const Path& root, const std::string& 
 }
 } // namespace
 
-PowerRecorder::PowerRecorder(const std::string& log, const Path& root) noexcept {
+PowerRecorder::PowerRecorder(const std::string& log, const Path& root, const std::atomic<bool>* recording) noexcept {
     try {
-        worker_ = std::thread([this, root, log] {
+        worker_ = std::thread([this, root, log, recording] {
             try {
-                record(stop_, root, log);
+                record(stop_, root, log, recording);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "power: %s, monitoring stopped\n", e.what());
             } catch (...) {

@@ -73,7 +73,71 @@ static void controller_recovery(bool prolonged) {
     }
 }
 
+static void two_levels() {
+    ChassisConfig cfg;
+    cfg.rl.step_vision_max_age_ns = 100000000;
+    cfg.rl.step_confirm_frames = 1;
+    StepHandoff handoff;
+    auto walk = [](const PolicyInput& p) {
+        check(p.observation[19] == .75f && p.history.front() == .25f && p.history.back() == .5f);
+        return x::Action{};
+    };
+    Probe engine;
+    x::Live<decltype(walk), Probe> live(walk, engine, cfg.rl.step_vision_max_age_ns);
+    x::Packet frame{};
+    frame.depth.fill(.2f);
+    for (int y : {14,15})
+        for (int col = 14; col < 24; ++col)
+            frame.depth[y*48+col] = (1.45f-.25f)/2.25f;
+    PolicyResult last{};
+    // 始终保持双上档，先二级，再一级。
+    for (int i = 0; i <= 63; ++i) {
+        TickResult t{};
+        t.now_ns = step_test::sample(i*10).now_ns;
+        t.command = step_test::request();
+        t.command.step_standby = true;
+        t.process.air_valid = true;
+        const int phase = i >= 35 ? (i-25)%3 : i%3;
+        const float swing = phase == 2 ? 2.f : .5f;
+        last.action = {swing,swing,0,-swing,-swing,0};
+        const bool settling = (i >= 7 && i <= 32) || i >= 38;
+        t.process.support_force.fill(settling ? 70.f : phase == 2 ? 10.f : phase == 0 ? 40.f : 70.f);
+        handoff.select_visual(t,cfg,&last,true,step_test::sample(i*10));
+        handoff.apply(t);
+        const bool step = (i >= 1 && i < 32) || (i >= 35 && i < 63);
+        check(t.command.step_selected == step && t.step_completed == (i == 32 || i == 63));
+        if (i && i <= 32)
+            check(t.step_levels == 2 && t.step_recoveries == unsigned(i >= 4) + unsigned(i >= 7));
+        if (i == 33 || i == 34)
+            check(t.command.step_standby && t.step_levels == 0 && t.step_recoveries == 0);
+        if (i >= 35)
+            check(t.step_levels == 1 && t.step_recoveries == unsigned(i >= 38));
+        if (!step)
+            check(t.command.leg_length == cfg.walk_leg_max());
+        auto& in = last.input;
+        in.observation[19] = .75f;
+        in.history.front() = .25f;
+        in.history.back() = .5f;
+        in.mask_step_depth = t.step_zero_hold;
+        in.profile = walk_step_profile(t.command);
+        in.step_standby = t.command.step_standby;
+        in.step_prepare_ns = step_test::sample(0).now_ns;
+        in.requested_ns = t.now_ns;
+        ++in.sequence;
+        frame.number = i+1;
+        frame.arrival_ns = frame.capture_ns = t.now_ns-1000000;
+        const auto action = live.infer(in,[&]{ return frame; },[&]{ return t.now_ns; });
+        if (step)
+            check(action[0] == (i < 32 ? i : i-34) && action[1] == (settling ? 0.f : .2f));
+        last.valid = true;
+        if (i == 34)
+            frame.depth.fill(.2f);
+        last.step_depth = inspect_step_depth(frame.depth,i+1,i == 33 ? t.now_ns-1 : t.now_ns+1,aa_step_rule);
+    }
+}
+
 int main() {
+    two_levels();
     controller_recovery(false);
     controller_recovery(true);
     auto legacy = [](const PolicyInput&) { return x::Action{}; };

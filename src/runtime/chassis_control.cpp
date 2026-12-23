@@ -30,7 +30,6 @@ void ChassisControl::clear_session() {
     down_ramp_ = {};
     step_.interrupt();
     step_prepare_ns_ = 0;
-    step_pd_active_ = false;
     down_selected_ = walk_wait_center_ = false;
     held_ = {};
     action_ = {};
@@ -167,9 +166,13 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         if (config_.rl.down_model_available && request.down_observe && request.down_target_ready &&
             !jumping && !warmup)
             down_selected_ = true;
-        pending_input_.profile = request.step_selected ? PolicyProfile::Step :
-                                 down_selected_ ? PolicyProfile::Down :
-                                 jumping ? PolicyProfile::Jump : PolicyProfile::Walk;
+        pending_input_.profile = walk_step_profile(request);
+        if (pending_input_.profile == PolicyProfile::Walk) {
+            if (down_selected_)
+                pending_input_.profile = PolicyProfile::Down;
+            else if (jumping)
+                pending_input_.profile = PolicyProfile::Jump;
+        }
         if (jump_switch_.phase == JumpPolicySwitch::Fault ||
             ((jumping || out.command.jump_crouching) && !config_.rl.jump_model_available) ||
             (request.step_selected && !config_.rl.step_model_available)) {
@@ -370,6 +373,8 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         }
         if (walk_wait_center_) {
             out.command.velocity = out.command.yaw_rate = 0.f;
+            out.command.forward_stick = 0.f;
+            out.step_wait_center = request.step_standby;
             out.command.down_target_ready = false;
             if (request.velocity == 0.f && request.yaw_rate == 0.f)
                 walk_wait_center_ = false;
@@ -386,10 +391,12 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
             const bool due = tick_ % ChassisConfig::policy_divisor == 0 && !pending_ && rl_.warmed();
             const auto* latest = action_ready_ && accepted_policy_.input.sequence == sequence_
                                      ? &accepted_policy_ : nullptr;
-            step_.select_visual(out, config_, latest, due);
-            // 先用上一 PD 拍实际采用的策略解释本拍反馈，再决定本次请求哪套模型。
-            step_.observe(out, in, state.imu.gyro[1], step_pd_active_ && held_.valid);
+            step_.select_visual(out, config_, latest, due, in);
             step_.apply(out, config_.rl.step_forward_limit);
+            if (out.step_completed) {
+                walk_wait_center_ = request.velocity != 0.f || request.yaw_rate != 0.f;
+                out.step_wait_center = walk_wait_center_;
+            }
         }
         // Step 回切期间保持 Walk 和原高度斜坡，不把切档时已前推的左杆当作跳跃沿。
         if (out.step_handback)
@@ -401,8 +408,6 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
             out.command.velocity = std::min(out.command.velocity, limit);
         }
         run_rl(in, state, out.command, out);
-        if (out.capture.pd_tick)
-            step_pd_active_ = out.capture.applied_valid && out.policy_profile == PolicyProfile::Step;
         down_ramp_.observe(out, in);
     }
     // 4. 计算或策略失败时撤销本拍动作，下次从新代次开始。

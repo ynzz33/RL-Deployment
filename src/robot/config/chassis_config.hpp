@@ -34,8 +34,8 @@ struct RlConfig {
     bool jump_model_available = false;
     bool down_model_available = false;
     bool step_model_available = false; // 未加载 Step 时保留原遥控档位。
-    bool aa_v20_direct = false;
-    int64_t step_vision_max_age_ns = 0; // exp02 设置正值时双上档先用高位 Walk。
+    bool aa_v20_direct = false; // A-A v20 停车遮挡深度，不决定切入时机。
+    int64_t step_vision_max_age_ns = 0; // 设置正值时双上档先用高位 Walk。
     unsigned step_confirm_frames = 0; // 未标定时不自动切模。
     std::array<int, 6> signs{};
     std::array<float, 4> zero{};
@@ -46,7 +46,7 @@ struct RlConfig {
     float pitch_target = 0, gyro_scale = 0, joint_velocity_scale = 0, velocity_scale = 0, height_scale = 0;
     float velocity_limit = 0, yaw_limit = 0, min_height = 0, max_height = 0;
     // 按遥控档位限制前进目标（m/s），Jump 包含待定、蓄力和起跳。
-    float walk_forward_limit = 3.0f, step_forward_limit = 1.4f, jump_forward_limit = 2.0f;
+    float walk_forward_limit = 3.0f, step_forward_limit = 1.0f, jump_forward_limit = 2.0f;
     float action_clip = RL_ACTION_CLIP, observation_clip = 0;
     float terminal_gravity_z = 0;
     int64_t action_timeout_ns = 0, ready_timeout_ns = 0, terminal_timeout_ns = 0;

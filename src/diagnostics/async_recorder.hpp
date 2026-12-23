@@ -9,6 +9,13 @@
 #include "recording_stats.hpp"
 
 namespace direct::control {
+// 仅实际进入 RL 后记录。保留策略等待及故障发生拍，不重复记录锁定期间。
+inline bool rl_log_tick(const TickResult& tick, bool recording) noexcept {
+    return tick.mode == Mode::Rl &&
+           (tick.permit || tick.policy_requested || tick.status == Status::WaitingPolicy ||
+            (recording && tick.fault_latched));
+}
+
 class AsyncRecorder {
 public:
     using Writer = std::function<void(const ControlRecord&)>;
@@ -18,6 +25,8 @@ public:
     ~AsyncRecorder();
     // 控制线程提交 record；满队列时计入丢失，不阻塞控制线程。
     void enqueue(const ControlRecord& record) noexcept;
+    // 仅投递刷新边界；序号从 1 开始，0 保留给不落盘的边界。
+    bool pause() noexcept { return queue_->push(ControlRecord{}); }
     // 生产者停止后调用；排空已入队记录，再等待日志线程结束。
     void stop();
 

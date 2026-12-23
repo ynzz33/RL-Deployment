@@ -206,7 +206,6 @@ void step_capture() {
         auto f=feedback(i);
         command.step_selected=i>=30 && i<60;
         command.velocity=i==30 ? 0.f : 2.f;
-        command.step_full_forward=i==40;
         const auto tick=core.tick(f,command);
         log.write(ControlRecord{f,tick,output.apply(tick,sender)});
         if (tick.policy_requested)
@@ -225,6 +224,8 @@ void step_capture() {
         check(field("step_standby")=="0" && field("step_visual_trigger")=="0" &&
               field("step_confirmed_frames")=="0", "visual fields set for legacy Step");
         const int tick=std::stoi(field("tick"));
+        check(field("step_wait_ms")=="0" && field("step_calm_ms")=="0" &&
+              field("step_return_reason")== (tick==60 ? "manual" : "none"), "Step return log");
         if (tick==30 || tick==40 || tick==60)
             check(field("step_ready")==(tick==30?"1":"0") &&
                   field("step_auto")==(tick==40?"1":"0") && field("step_aborted")=="0",

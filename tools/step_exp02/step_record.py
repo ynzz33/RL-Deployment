@@ -33,13 +33,15 @@ class Recorder:
         self.files = []
 
     def push(self, arrival, number, stamp, domain, scale, raw):
+        if self.active is None and len(self.frames) >= 60:
+            self.frames.popleft()
         if len(self.frames) >= 60 or arrival <= self.watermark:
             raise RuntimeError("depth backlog or invalid clock")
         self.frames.append((arrival, number, stamp, domain, scale, raw))
 
     def begin(self, ns):
         folder = self.root / ("step-" + str(ns))
-        folder.mkdir()
+        folder.mkdir(mode=0o750, parents=True)
         self.active = ns
         self.last = None
         self.first = None
@@ -93,6 +95,8 @@ class Recorder:
         standby = self.standby_column and line.rsplit(b",", 1)[-1].strip() == b"1"
         if ns <= self.watermark or dropped or (self.seq is not None and seq != self.seq + 1):
             raise RuntimeError("control log gap")
+        if self.active is not None and ns - self.watermark > 50000000:
+            self.stop(self.watermark + 1000000, "rl_exit")
         self.watermark, self.seq = ns, seq
         # 等到日志时间越过到帧时间才落盘，避免批量刷新造成退出后多录。
         while self.frames and self.frames[0][0] < ns:
@@ -126,6 +130,58 @@ def publish(path, ns, number, stamp, domain, scale, raw):
     os.replace(tmp, path)
 
 
+class ControlTail:
+    """允许控制 CSV 尚未创建或停写；相机重启时跳过历史数据。"""
+    def __init__(self, session, pid):
+        self.path = session / "control.csv"
+        self.process = Path(f"/proc/{pid}")
+        self.file = None
+        self.skip_existing = self.path.exists()
+        self.partial = b""
+
+    def close(self):
+        if self.file is not None:
+            self.file.close()
+
+    def poll(self, recorder, now):
+        if not self.process.is_dir():
+            raise RuntimeError("control process exited")
+        if self.file is None:
+            try:
+                f = self.path.open("rb")
+            except FileNotFoundError:
+                return
+            header = f.readline()
+            if not header.endswith(b"\n"):
+                f.close()
+                return
+            names = header.strip().split(b",")
+            if len(names) < 102 or [names[i] for i in (0, 1, 31, 100, 101)] != [
+                    b"now_ns", b"mode", b"policy_requested_profile", b"log_sequence", b"log_dropped_before"]:
+                f.close()
+                raise RuntimeError("unknown control layout")
+            recorder.standby_column = names[-1] == b"step_standby"
+            if self.skip_existing:
+                end = f.seek(0, 2)
+                f.seek(end - 1)
+                if f.read(1) != b"\n":
+                    self.partial = None
+            self.file = f
+        chunk = self.file.read(4 * 1024 * 1024)
+        if self.partial is None:
+            _, sep, chunk = chunk.partition(b"\n")
+            if not sep:
+                return
+            self.partial = b""
+        if chunk:
+            lines = (self.partial + chunk).split(b"\n")
+            self.partial = lines.pop()
+            for line in lines:
+                recorder.row(line)
+        elif recorder.active is not None and now - recorder.watermark > 250000000:
+            recorder.stop(recorder.watermark + 1000000, "rl_exit")
+
+
 def follow(pipe, control, recorder, output=None):
     from capture_c import bind, close, ptr, integer, c
     wait = bind("pipeline_wait_for_frames", ptr, ptr, c.c_uint)
@@ -136,8 +192,6 @@ def follow(pipe, control, recorder, output=None):
     units = bind("depth_frame_get_units", c.c_float, ptr)
     size = bind("get_frame_data_size", integer, ptr)
     data = bind("get_frame_data", ptr, ptr)
-    partial = b""
-    last_log = time.monotonic()
     count = 0
     while True:
         group = wait(pipe, 2000)
@@ -156,17 +210,9 @@ def follow(pipe, control, recorder, output=None):
             recorder.push(*packet)
         finally:
             close("release_frame", frame)
-        chunk = control.read(4 * 1024 * 1024)
-        if chunk:
-            lines = (partial + chunk).split(b"\n")
-            partial = lines.pop()
-            for line in lines:
-                recorder.row(line)
-            last_log = time.monotonic()
-        if time.monotonic() - last_log > 1.5:
-            raise RuntimeError("stale control log")
+        control.poll(recorder, ns)
         count += 1
-        if count == 15 or count % 900 == 0:
+        if count == 15 or (recorder.active is not None and count % 900 == 0):
             print("D430 frames", count, "log_ns", recorder.watermark, "step", recorder.active, flush=True)
 
 
@@ -194,6 +240,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("session", type=Path)
     p.add_argument("--publish", type=Path)
+    p.add_argument("--controller-pid", type=int)
     args = p.parse_args()
     if args.publish:
         parent = args.publish.parent.resolve(strict=True)
@@ -201,26 +248,23 @@ def main():
                 or parent.stat().st_mode & 0o022 or args.publish.suffix == ".partial"):
             raise ValueError("use a private owned directory under /dev/shm")
         os.umask(0o027)
-    meta = json.loads((args.session / "control.csv.session.partial.json").read_text())
-    if meta["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
-        raise RuntimeError("wrong boot")
-    with (args.session / "control.csv").open("rb") as control:
-        names = control.readline().strip().split(b",")
-        if [names[i] for i in (0, 1, 31, 100, 101)] != [
-                b"now_ns", b"mode", b"policy_requested_profile", b"log_sequence", b"log_dropped_before"]:
-            raise RuntimeError("unknown control layout")
-        wait_idle(control, meta["pid"])
-        root = args.session / "d430"
-        if not root.is_dir() or not os.access(root, os.W_OK):
-            root = Path.home() / "Desktop/rl-ynzz_33/step-exp02/records" / args.session.name / "d430"
-            root.mkdir(mode=0o750, parents=True, exist_ok=True)
-        print("D430 recording directory", root, flush=True)
-        recorder = Recorder(root, names[-1] == b"step_standby")
-        signal.signal(signal.SIGTERM, lambda *_: exit(0))
-        try:
-            with_camera(lambda pipe: follow(pipe, control, recorder, args.publish))
-        finally:
-            recorder.stop(recorder.watermark, "interrupted")
+    pid = args.controller_pid
+    if pid is None:
+        meta = json.loads((args.session / "control.csv.session.partial.json").read_text())
+        if meta["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+            raise RuntimeError("wrong boot")
+        pid = meta["pid"]
+    control = ControlTail(args.session, pid)
+    root = args.session / "d430"
+    if not root.is_dir() or not os.access(root, os.W_OK):
+        root = Path.home() / "Desktop/rl-ynzz_33/step-exp02/records" / args.session.name / "d430"
+    recorder = Recorder(root)
+    signal.signal(signal.SIGTERM, lambda *_: exit(0))
+    try:
+        with_camera(lambda pipe: follow(pipe, control, recorder, args.publish))
+    finally:
+        control.close()
+        recorder.stop(recorder.watermark, "interrupted")
 
 
 if __name__ == "__main__":

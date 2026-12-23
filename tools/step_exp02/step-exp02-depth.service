@@ -12,7 +12,7 @@ UMask=0027
 Nice=5
 NoNewPrivileges=yes
 MemoryMax=384M
-ExecStart=/usr/bin/python3 -u /home/imca/Desktop/rl-ynzz_33/step-exp02/ctrl/tools/step_exp02/start_depth.py
+ExecStart=/usr/bin/python3 -u /home/imca/Desktop/rl-ynzz_33/rl-deployment/tools/step_exp02/start_depth.py
 Restart=on-failure
 RestartSec=5
 

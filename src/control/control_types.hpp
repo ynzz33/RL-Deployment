@@ -67,7 +67,7 @@ struct ControlRequest {
     bool down_target_ready = false; // 仅表示指令达标，不代表已到沿或已落稳。
     bool step_selected = false;
     bool step_standby = false; // 双上档视觉待定，当前仍用 Walk。
-    bool step_full_forward = false;
+    std::optional<float> forward_stick; // 实车归一化前后杆量，离线直接速度命令不填。
     bool step_walk_switch = false; // 仅有效的左上右中可重新准备 Step。
     float step_model_height = 0.f; // 仅 Step 与交接期间覆盖模型高度，单位 m。
 };
@@ -83,6 +83,11 @@ enum class PolicyProfile {
     Down = 2,
     Step = 3
 };
+
+// 遥控映射和本拍策略请求共用同一选择，不能用拨杆位置替代模型。
+inline PolicyProfile walk_step_profile(const ControlRequest& cmd) {
+    return cmd.step_selected ? PolicyProfile::Step : PolicyProfile::Walk;
+}
 
 struct PolicyInput {
     std::array<float, observation_size> observation{};
@@ -143,6 +148,8 @@ enum class Status {
     ArmedNoTorque
 };
 
+enum class StepReturn { None, Ready, Fallback, Manual };
+
 struct TickResult {
     int64_t now_ns = 0;
     uint64_t tick = 0, generation = 0;
@@ -164,6 +171,9 @@ struct TickResult {
     bool step_ready = false, step_auto = false, step_aborted = false, step_zero_hold = false;
     bool step_visual_trigger = false;
     unsigned step_confirmed_frames = 0;
+    unsigned step_levels = 0, step_recoveries = 0;
+    unsigned step_wait_ms = 0, step_calm_ms = 0;
+    StepReturn step_return = StepReturn::None;
     StepDepthSample step_depth{};
     unsigned step_phase = 0, step_support_ticks = 0; // 连续双侧承重的完整 10 ms 周期数。
     float step_rise_m = 0, step_travel_m = 0;

@@ -72,8 +72,8 @@ void usage() {
         << "  [--step-engine Step.engine --step-engine-sha256 SHA256] Step up, Walk middle, optional Jump down\n"
 #ifdef DIRECT_EXP02_CANDIDATE
         << "  [--exp02-depth /dev/shm/... --exp02-age-ms MS] use exp02 for the Step engine\n"
-        << "  [--aa-v20-depth /dev/shm/... --exp02-age-ms MS] direct A-A v20 Step with stop masking\n"
-        << "  [--exp02-step-rule FILE] visual Step standby, high Walk only until calibrated\n"
+        << "  [--aa-v20-depth /dev/shm/... --exp02-age-ms MS] high Walk, visual A-A v20 Step, Walk\n"
+        << "  [--exp02-step-rule FILE] override the visual Step trigger window\n"
 #endif
         << "  [--down-observe] legacy Walk-only descent mode, mutually exclusive with --down-engine\n"
         << entry_name << " --check-communications --can-serial DUAL_SERIAL --imu PATH --rc PATH\n"
@@ -462,8 +462,8 @@ static int run_entry(int argc, char** argv) {
 #ifdef DIRECT_EXP02_CANDIDATE
         const bool aa_v20 = args.count("--aa-v20-depth");
         if (aa_v20) {
-            if (args.count("--exp02-depth") || args.count("--exp02-step-rule"))
-                throw std::invalid_argument("A-A v20 direct Step conflicts with exp02 standby");
+            if (args.count("--exp02-depth"))
+                throw std::invalid_argument("Choose one depth source");
             args.emplace("--exp02-depth", args.at("--aa-v20-depth"));
         }
         const bool visual = args.count("--exp02-depth");
@@ -472,7 +472,7 @@ static int run_entry(int argc, char** argv) {
                         args.at("--exp02-depth").rfind("/dev/shm/", 0) != 0)))
             throw std::invalid_argument("exp02 requires Step, Jump, tmpfs frame and age limit");
         const int64_t age_ns = visual ? int64_t(integer(args.at("--exp02-age-ms"), 1, 100)) * 1000000 : 0;
-        StepDepthRule step_rule;
+        StepDepthRule step_rule = aa_v20 ? aa_step_rule : StepDepthRule{};
         if (args.count("--exp02-step-rule")) {
             if (!visual)
                 throw std::invalid_argument("Step depth rule requires exp02");
@@ -593,7 +593,7 @@ static int run_entry(int argc, char** argv) {
             vision = std::make_unique<exp02::Engine>(required("--step-engine"), required("--step-engine-sha256"));
             for (int i = 0; i < 5; ++i)
                 vision->run({}, {}, {});
-            std::cout << (aa_v20 ? "Step profile=3 A-A v20 direct: " : "Step profile=3 exp02 candidate: ")
+            std::cout << (aa_v20 ? "Step profile=3 A-A v20 visual: " : "Step profile=3 exp02 candidate: ")
                       << required("--step-engine") << std::endl;
         }
 #endif
@@ -638,10 +638,9 @@ static int run_entry(int argc, char** argv) {
             route.emplace(legacy, *vision, age_ns);
             chassis_config.rl.step_model_available = true;
             chassis_config.rl.aa_v20_direct = aa_v20;
-            chassis_config.rl.step_vision_max_age_ns = aa_v20 ? 0 : age_ns;
+            chassis_config.rl.step_vision_max_age_ns = age_ns;
             chassis_config.rl.step_confirm_frames = step_rule.frames;
-            if (!aa_v20)
-                std::cout << "Step standby: high Walk, "
+            std::cout << "Step standby: high Walk, "
                       << (step_rule.frames ? "visual trigger configured" : "record only, visual trigger disabled")
                       << std::endl;
         }
@@ -659,31 +658,49 @@ static int run_entry(int argc, char** argv) {
 #else
         PolicyWorker inference(legacy);
 #endif
-        // systemd 为每次调用分配唯一 ID。设备识别、USB 预检和模型准备通过后才建目录。
+        // 只保留待用路径。首次 RL 记录到达后，由后台写线程建目录和文件。
+        std::filesystem::path session_folder;
         if (managed_startup_recovery) {
             const char* id = std::getenv("INVOCATION_ID");
             if (id && std::strlen(id) == 32 && std::strspn(id, "0123456789abcdef") == 32) {
                 const auto folder = std::filesystem::path("/var/log/jetson-direct") / (std::string("session-") + id);
-                if (folder / "control.csv" == log) {
-                    if (!std::filesystem::create_directory(folder))
-                        throw std::runtime_error("Existing D16 session directory");
-                    std::cout << "LOG=" << log << std::endl;
-                }
+                if (folder / "control.csv" == log)
+                    session_folder = folder;
             }
         }
-        LogSession session(log, entry_name, std::vector<std::string>(argv, argv + argc));
-        LogFile file(log, session, down_observe);
+        std::atomic<bool> recording{false};
+        std::unique_ptr<LogSession> session;
+        std::unique_ptr<LogFile> file;
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        // 在控制线程绑核、提优先级之前启动，独立采样，不参与控制判定。
-        PowerRecorder power(log);
-        CanRejectLog rejected(log);
+        std::unique_ptr<PowerRecorder> power;
+        CanRejectLog rejected;
+        rejected.queue.set_recording(false);
         devices_config.can_rejects = &rejected.queue;
 #endif
         AsyncRecorder recorder([&](const ControlRecord& record) {
+            if (!file) {
+                if (!record.log_sequence)
+                    return;
+                if (!session_folder.empty() && !std::filesystem::create_directory(session_folder))
+                    throw std::runtime_error("Existing D16 session directory");
+                session = std::make_unique<LogSession>(log, entry_name, std::vector<std::string>(argv, argv + argc));
+                file = std::make_unique<LogFile>(log, *session, down_observe);
 #ifdef DIRECT_NATIVE_SOCKETCAN
-            rejected.drain();
+                rejected.open(log);
+                power = std::make_unique<PowerRecorder>(log, "/", &recording);
 #endif
-            file.write(record);
+                std::cout << "RL LOG=" << log << std::endl;
+            }
+#ifdef DIRECT_NATIVE_SOCKETCAN
+            rejected.drain(record.log_sequence ? 64 : 1024);
+#endif
+            if (record.log_sequence) {
+                file->write(record);
+            } else {
+                file->capture.pause();
+                session->sync(file->file, true);
+                file->pending_rows = 0;
+            }
         });
         std::cout << "CAN serial=" << devices_config.can_serial << " hips=FD 1M/4M wheels=classic 1M\n";
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
@@ -703,15 +720,29 @@ static int run_entry(int argc, char** argv) {
         RunSource source(devices, stop_requested, recorder);
         auto started = std::chrono::steady_clock::now();
         ControlLoop loop(chassis_config);
+        bool pause_pending = false;
         const auto stats = loop.run(
             source,
             devices,
             stop_requested,
             &inference,
             [&](const ControlRecord& record) {
-                auto observed = record;
-                observed.receiver = devices.diagnostics();
-                recorder.enqueue(observed);
+                const bool was_recording = recording.load(std::memory_order_relaxed);
+                const bool save = rl_log_tick(record.control, was_recording);
+                const bool active = save && !record.control.fault_latched && !record.output.fault_latched;
+                if (active != was_recording) {
+                    recording.store(active);
+#ifdef DIRECT_NATIVE_SOCKETCAN
+                    rejected.queue.set_recording(active);
+#endif
+                }
+                if (save) {
+                    auto observed = record;
+                    observed.receiver = devices.diagnostics();
+                    recorder.enqueue(observed);
+                }
+                if (!active && (was_recording || pause_pending))
+                    pause_pending = !recorder.pause();
                 if (duration &&
                     std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(duration))
                     stop_requested = true;
@@ -726,9 +757,12 @@ static int run_entry(int argc, char** argv) {
 #endif
         devices.stop_receiver();
         inference.stop();
+        recording.store(false);
         recorder.stop();
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        rejected.drain(1024);
+        power.reset();
+        if (file)
+            rejected.drain(1024);
 #endif
         std::cout << "iterations=" << stats.iterations << " motor_frames=" << devices.received_motor_frames()
                   << " late=" << stats.late_cycles << " maximum_lateness_ns=" << stats.maximum_lateness_ns
@@ -739,13 +773,14 @@ static int run_entry(int argc, char** argv) {
         const bool lost = devices.usb_session_lost();
         const bool control_ok =
             !lost && !devices.failed() && !loop.output_fault_latched() && !recorder.write_errors();
-        file.finish();
+        if (file)
+            file->finish();
         const char* reason = control_ok ? "control_run_finished" : "control_or_recording_fault";
         if (serial_restart)
             reason = "dual_serial_recovery";
         if (lost)
             reason = "can_usb_session_lost";
-        const bool complete = session.finish(recorder.stats(), control_ok && !serial_restart, reason);
+        const bool complete = !session || session->finish(recorder.stats(), control_ok && !serial_restart, reason);
         if (serial_restart && !lost) {
             const auto diag = devices.diagnostics();
             const bool retry = control_ok && verified_off && !stats.record_errors && !stop_requested.load();

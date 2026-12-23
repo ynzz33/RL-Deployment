@@ -101,6 +101,19 @@ int main() {
             PowerRecorder absent(log + "3", root / "missing");
         }
         check(rows(log + "3")[1][3].empty(), "missing channel");
+        {
+            std::atomic<bool> enabled{true};
+            PowerRecorder gated(log + "4", root, &enabled);
+            std::this_thread::sleep_for(180ms);
+            enabled = false;
+            std::this_thread::sleep_for(80ms);
+            const auto paused = rows(log + "4").size();
+            std::this_thread::sleep_for(150ms);
+            check(paused > 1 && rows(log + "4").size() == paused, "power rows while paused");
+            enabled = true;
+            std::this_thread::sleep_for(150ms);
+            check(rows(log + "4").size() > paused, "power recording did not resume");
+        }
         fs::remove_all(root);
         std::cout << "power recorder OK\n";
     } catch (const std::exception& e) {

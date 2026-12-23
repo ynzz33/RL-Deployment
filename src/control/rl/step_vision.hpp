@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -6,11 +7,12 @@
 #include <stdexcept>
 
 namespace direct::control {
-// 像素窗口 [x0,x1) × [y0,y1)，距离单位 m。未给出实测规则时只记录。
+// 像素窗口 [x0,x1) × [y0,y1)，距离单位 m。
 struct StepDepthRule {
     unsigned x0 = 0, y0 = 0, x1 = 48, y1 = 27;
     float near_m = .25f, far_m = 2.5f;
     unsigned min_pixels = 0, frames = 0;
+    bool classify_levels = false;
 
     static StepDepthRule read(std::istream& in) {
         StepDepthRule r;
@@ -23,12 +25,58 @@ struct StepDepthRule {
     }
 };
 
+// v64-dir50 实录复算：中央五行的行中位数再取中位数，距离单位为光轴米。
+inline constexpr StepDepthRule aa_step_rule{14, 6, 34, 11, .60f, .75f, 80, 1, true};
+
 struct StepDepthSample {
     int64_t capture_ns = 0;
     uint64_t frame = 0;
     unsigned valid_pixels = 0, hits = 0;
     bool match = false;
+    unsigned second_score = 0;
 };
+
+inline void classify_step(const std::array<float, 48*27>& depth, StepDepthSample& result) {
+    auto median = [](auto& values, unsigned n) {
+        std::sort(values.begin(), values.begin() + n);
+        return (values[(n-1)/2] + values[n/2]) * .5f;
+    };
+    auto mm = [&](unsigned y, unsigned x) {
+        const float v = depth[48*y+x];
+        return v > 0 ? std::round(250.f + 2250.f*v) : 0.f;
+    };
+    std::array<float,5> rows{};
+    unsigned count = 0;
+    for (unsigned y=6; y<11; ++y) {
+        std::array<float,20> row{};
+        unsigned n = 0;
+        for (unsigned x=14; x<34; ++x) {
+            const float z = mm(y,x);
+            if (z > 0)
+                row[n++] = z;
+        }
+        if (n)
+            rows[count++] = median(row,n);
+    }
+    if (!count)
+        return;
+    const float front = median(rows,count);
+    for (unsigned y=6; y<11; ++y)
+        for (unsigned x=14; x<34; ++x)
+            result.hits += std::abs(mm(y,x)-front) < 60.f;
+    result.match = front >= 600.f && front <= 750.f && result.hits >= aa_step_rule.min_pixels;
+    // 后方深度带：相邻两行取较小命中数，再取所有行对的最大值。
+    unsigned previous = 0;
+    for (unsigned y=12; y<20; ++y) {
+        unsigned hits = 0;
+        for (unsigned x=14; x<34; ++x) {
+            const float gap = mm(y,x)-front;
+            hits += gap >= 650.f && gap <= 850.f;
+        }
+        result.second_score = std::max(result.second_score, std::min(previous,hits));
+        previous = hits;
+    }
+}
 
 // 复用 exp02 已经归一化的 48×27 深度，零值不作为近距离证据。
 inline StepDepthSample inspect_step_depth(const std::array<float, 48*27>& depth,
@@ -44,11 +92,16 @@ inline StepDepthSample inspect_step_depth(const std::array<float, 48*27>& depth,
         if (!v || x < rule.x0 || x >= rule.x1 || y < rule.y0 || y >= rule.y1)
             continue;
         ++result.valid_pixels;
+        if (rule.classify_levels)
+            continue;
         const float z = .25f + v * 2.25f;
         if (z >= rule.near_m && z <= rule.far_m)
             ++result.hits;
     }
-    result.match = rule.min_pixels && rule.frames && result.hits >= rule.min_pixels;
+    if (rule.classify_levels)
+        classify_step(depth, result);
+    else
+        result.match = rule.min_pixels && rule.frames && result.hits >= rule.min_pixels;
     return result;
 }
 

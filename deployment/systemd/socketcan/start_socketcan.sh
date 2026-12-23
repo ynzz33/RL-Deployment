@@ -70,7 +70,7 @@ if [ -f "$RUNTIME_DIRECTORY/started" ]; then
 else
     : > "$RUNTIME_DIRECTORY/started"
 fi
-# 缺设备期间仅写 journal，程序完成角色检查后再创建本次会话目录。
+# systemd 只提供会话路径，首次进入 RL 才建目录。
 if [ -n "${INVOCATION_ID:-}" ]; then
     case "$INVOCATION_ID" in *[!0-9a-f]*) echo 'Invalid systemd invocation ID' >&2; exit 1 ;; esac
     test "${#INVOCATION_ID}" -eq 32 || exit 1

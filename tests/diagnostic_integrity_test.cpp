@@ -62,6 +62,36 @@ void sessions(const std::filesystem::path& root) {
           "run outcome and coverage conflated");
 }
 
+void rl_only() {
+    TickResult tick{};
+    for (const auto mode : {Mode::Idle, Mode::Lqr, Mode::Compensation}) {
+        tick.mode = mode;
+        tick.permit = true;
+        check(!rl_log_tick(tick, false) && !rl_log_tick(tick, true), "non-RL recording");
+    }
+    tick = {};
+    tick.mode = Mode::Rl;
+    tick.status = Status::WaitingEnable;
+    check(!rl_log_tick(tick, false), "premature log");
+    tick.status = Status::WaitingPolicy;
+    check(rl_log_tick(tick, true), "missing policy failure");
+    tick.status = Status::PolicyTimeout;
+    tick.fault_latched = true;
+    check(rl_log_tick(tick, true) && !rl_log_tick(tick, false), "terminal RL fault repeated or lost");
+    tick.fault_latched = false;
+    tick.permit = true;
+    tick.status = Status::Running;
+    check(rl_log_tick(tick, false), "first RL tick lost");
+    std::vector<uint64_t> seq;
+    AsyncRecorder writer([&](const ControlRecord& r) { seq.push_back(r.log_sequence); });
+    writer.enqueue({});
+    check(writer.pause(), "pause queue");
+    writer.enqueue({});
+    writer.stop();
+    check(seq == std::vector<uint64_t>{1, 0, 2} && writer.stats().complete() &&
+          writer.stats().written == 2, "pause must not count as a CSV row");
+}
+
 void recorder() {
     std::mutex mutex;
     std::condition_variable wake;
@@ -193,6 +223,7 @@ int main() {
                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directory(root);
         sessions(root);
+        rl_only();
         recorder();
         submission_trace();
         for (const auto& file : std::filesystem::directory_iterator(root))
