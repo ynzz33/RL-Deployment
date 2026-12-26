@@ -275,7 +275,7 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
 }
 
 TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& request) {
-    // 1. 记录本拍请求，更新反馈估计和过程观测。
+    // 1. 记录本拍请求，更新反馈估计。
     TickResult out{};
     out.now_ns = in.now_ns;
     out.mode = request.mode;
@@ -294,9 +294,6 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     const bool time_ok = in.now_ns >= 0 && (last_ns_ < 0 || in.now_ns > last_ns_);
     last_ns_ = in.now_ns;
     const auto& state = estimator_.update(in);
-    // 恢复阶段也更新观测，不沿用故障前动作。
-    lqr_.observe(in, state, request, time_ok && request.output_permitted);
-    out.process = lqr_.diagnostics();
     // 2. 检查时间、操作目标及安全许可。
     const bool request_ok = std::isfinite(request.velocity) && std::isfinite(request.yaw_rate) &&
                             std::isfinite(request.leg_length) &&
@@ -307,7 +304,12 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
     Status failure = Status::Running;
     if (!time_ok)
         failure = Status::TimeDiscontinuity;
-    else if (!request_ok || (config_.rl.step_vision_max_age_ns > 0 && request.step_selected) ||
+    else if (!request_ok ||
+             (request.alt_walk &&
+              (!config_.rl.alt_walk_model_available || request.mode != Mode::Rl || request.step_selected ||
+               request.step_standby || request.down_observe || request.jump_policy_standby || request.jump ||
+               request.spin || request.height_capture.active)) ||
+             (config_.rl.step_vision_max_age_ns > 0 && request.step_selected) ||
              (request.step_standby &&
              (!config_.rl.step_model_available || config_.rl.step_vision_max_age_ns <= 0 || request.step_selected)) ||
              ((request.step_selected || request.step_standby) &&
@@ -330,6 +332,11 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         safety_.trip(Status::InvalidFeedback);
         safety = safety_.decision();
     }
+    // 在 clear_session 前识别连续出力的 RL 回切。撤力、故障、等待策略时没有有效保持指令。
+    const bool rl_handover = active_ == Mode::Rl && had_output && request.mode == Mode::Lqr && safety.permit;
+    // 恢复阶段仍更新过程观测，只有本拍安全许可通过才允许直接交接。
+    lqr_.observe(in, state, request, time_ok && request.output_permitted, rl_handover);
+    out.process = lqr_.diagnostics();
     if (!safety.permit) {
         if (safety.fault_latched)
             need_recovery_action_ = true;

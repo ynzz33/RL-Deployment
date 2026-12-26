@@ -80,7 +80,8 @@ void Control_Condition_Select(control_condition_t* state,
                               const air_detection_t* air,
                               uint8_t request,
                               uint8_t drive,
-                              uint8_t recovery_done) {
+                              uint8_t recovery_done,
+                              bool rl_handover) {
     if (!request || !drive) {
         /* 短暂故障撤销本拍许可，保留恢复归属及原失败重试；退出投入才重新初判。 */
         if (!request) {
@@ -103,6 +104,14 @@ void Control_Condition_Select(control_condition_t* state,
             state->valid = 1u;
         }
         return;
+    }
+    /* RL 保持出力时积累的低高度不能单独证明机身触地。只在回切首拍撤销该候选及等待，
+     * 保留下面的姿态异常与倒置优先级。低位会抑制 AIR 新判离地，须确认双腿实际估力。 */
+    if (!state->started && rl_handover && air_param.enabled && air->valid && air->initialized &&
+        (air->flight || (air->leg[0].force > air_param.force_on && air->leg[1].force > air_param.force_on))) {
+        state->contact_elapsed = 0.0f;
+        state->body_contact_candidate = 0u;
+        state->body_contact_confirmed = 0u;
     }
     /* FALLEN选路必须先于高度候选等待和AIR有效性/初始化等待。
      * 保留原各状态触发条件，不把飞行中的普通腿姿偏差当作倒地。 */

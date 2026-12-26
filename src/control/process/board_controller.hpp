@@ -12,8 +12,9 @@ public:
     ~BoardController();
     // 清空实例内部的过程历史与控制状态。
     void reset();
-    // 由反馈、估计状态和请求更新检测器；drive_permitted 决定驱动观测条件。
-    void observe(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&, bool drive_permitted);
+    // 更新检测器。rl_handover 只影响本拍低高度初判，不替代驱动许可。
+    void observe(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&,
+                 bool drive_permitted, bool rl_handover = false);
     // 按当前过程推进一拍，返回关节力矩。
     TorqueCommand step(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&);
     // 独立的限时台架入口；正式控制仍要求真实遥控。

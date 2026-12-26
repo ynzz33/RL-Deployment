@@ -138,6 +138,39 @@ void switch_debounce() {
           rx(1308,2,1).mode==Mode::Idle, "right switch blocked a sustained stop");
 }
 
+void walk_comparison_switches() {
+    ChassisConfig cfg;
+    cfg.rl.step_model_available = cfg.rl.alt_walk_model_available = true;
+    cfg.rl.step_vision_max_age_ns = 100000000;
+    LiveInput input(cfg);
+    Dr16Sample rc{};
+    rc.s1 = 1;
+    rc.channels[1] = 660;
+    rc.channels[2] = -330;
+    rc.channels[3] = 660; // 原 Jump 手势在右下档不再生效。
+    const auto rx = [&](int ms, int right) {
+        rc.s2 = right;
+        const auto now = base + int64_t(ms) * 1000000;
+        check(input.remote(rc, now), "comparison RC sample");
+        return input.request(now, true, true);
+    };
+    rx(0, 3);
+    const auto mid = rx(100, 3);
+    check(mid.step_walk_switch && !mid.alt_walk && walk_step_profile(mid) == PolicyProfile::Walk,
+          "middle did not use primary Walk");
+    check(!rx(110, 2).alt_walk && !rx(209, 2).alt_walk, "alternate Walk before debounce");
+    const auto down = rx(210, 2);
+    check(down.alt_walk && down.step_walk_switch && walk_step_profile(down) == PolicyProfile::WalkAlt &&
+              !down.jump && !down.jump_policy_standby && !down.spin && !down.step_standby &&
+              down.velocity == mid.velocity && down.yaw_rate == mid.yaw_rate &&
+              down.leg_length == mid.leg_length && down.velocity == 3.f,
+          "right-down Walk commands differ from middle");
+    rx(220, 1);
+    const auto up = rx(320, 1);
+    check(up.step_standby && !up.alt_walk && !up.jump && walk_step_profile(up) == PolicyProfile::Walk,
+          "comparison changed visual standby Walk");
+}
+
 void mapping_and_cadence() {
     LiveInput input(single_frame_switches());
     ChassisControl core;
@@ -949,6 +982,7 @@ int main() {
         standalone_enable_and_stop();
         compensation_mode();
         switch_debounce();
+        walk_comparison_switches();
         ch5_debounce();
         ch5_height_levels();
         restored_normal_rl_commands();

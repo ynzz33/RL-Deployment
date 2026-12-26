@@ -68,8 +68,9 @@ void usage() {
         << "  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
+        << "  [--alt-walk-engine Walk2.engine --alt-walk-engine-sha256 SHA256] right-down Walk instead of Jump\n"
         << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
-        << "  [--step-engine Step.engine --step-engine-sha256 SHA256] Step up, Walk middle, optional Jump down\n"
+        << "  [--step-engine Step.engine --step-engine-sha256 SHA256] Step up, Walk middle, Jump or Walk2 down\n"
 #ifdef DIRECT_EXP02_CANDIDATE
         << "  [--exp02-depth /dev/shm/... --exp02-age-ms MS] use exp02 for the Step engine\n"
         << "  [--aa-v20-depth /dev/shm/... --exp02-age-ms MS] high Walk, visual A-A v20 Step, Walk\n"
@@ -435,6 +436,8 @@ static int run_entry(int argc, char** argv) {
                                                         "--rc",
                                                         "--engine",
                                                         "--engine-sha256",
+                                                        "--alt-walk-engine",
+                                                        "--alt-walk-engine-sha256",
                                                         "--jump-engine",
                                                         "--jump-engine-sha256",
                                                         "--down-engine",
@@ -459,6 +462,10 @@ static int run_entry(int argc, char** argv) {
         if (args.count("--step-engine") != args.count("--step-engine-sha256") ||
             (args.count("--step-engine") && (!run || static_capture || down_observe)))
             throw std::invalid_argument("Step requires a dedicated paired engine without Down or height capture");
+        const bool alt_walk = args.count("--alt-walk-engine");
+        if (alt_walk != bool(args.count("--alt-walk-engine-sha256")) ||
+            (alt_walk && (!args.count("--step-engine") || args.count("--jump-engine"))))
+            throw std::invalid_argument("Alternate Walk requires a paired engine and Step, without Jump");
 #ifdef DIRECT_EXP02_CANDIDATE
         const bool aa_v20 = args.count("--aa-v20-depth");
         if (aa_v20) {
@@ -468,9 +475,9 @@ static int run_entry(int argc, char** argv) {
         }
         const bool visual = args.count("--exp02-depth");
         if (visual != bool(args.count("--exp02-age-ms")) ||
-            (visual && (!args.count("--step-engine") || !args.count("--jump-engine") ||
+            (visual && (!args.count("--step-engine") || (!args.count("--jump-engine") && !alt_walk) ||
                         args.at("--exp02-depth").rfind("/dev/shm/", 0) != 0)))
-            throw std::invalid_argument("exp02 requires Step, Jump, tmpfs frame and age limit");
+            throw std::invalid_argument("exp02 requires Step, Jump or alternate Walk, tmpfs frame and age limit");
         const int64_t age_ns = visual ? int64_t(integer(args.at("--exp02-age-ms"), 1, 100)) * 1000000 : 0;
         StepDepthRule step_rule = aa_v20 ? aa_step_rule : StepDepthRule{};
         if (args.count("--exp02-step-rule")) {
@@ -528,6 +535,9 @@ static int run_entry(int argc, char** argv) {
         const auto log = run ? required("--log") : std::string{};
         if (args.count("--jump-engine") != args.count("--jump-engine-sha256"))
             throw std::invalid_argument("Jump engine path and SHA-256 must be provided together");
+        if (alt_walk && (required("--alt-walk-engine-sha256") == sha ||
+                         required("--alt-walk-engine-sha256") == required("--step-engine-sha256")))
+            throw std::invalid_argument("Alternate Walk must differ from Walk and Step");
         if (args.count("--step-engine") && args.count("--jump-engine") &&
             (required("--jump-engine-sha256") == sha ||
              required("--jump-engine-sha256") == required("--step-engine-sha256")))
@@ -587,6 +597,12 @@ static int run_entry(int argc, char** argv) {
         std::cout << "engine=" << engine << " sha256=" << sha << '\n';
         // 2. 校验并预热模型，建立推理线程和日志会话。
         TensorRtPolicy network(engine, sha);
+        std::unique_ptr<TensorRtPolicy> alt_walk_network;
+        if (alt_walk) {
+            alt_walk_network = std::make_unique<TensorRtPolicy>(required("--alt-walk-engine"),
+                                                               required("--alt-walk-engine-sha256"));
+            std::cout << "WalkAlt profile=4 ready: " << required("--alt-walk-engine") << std::endl;
+        }
 #ifdef DIRECT_EXP02_CANDIDATE
         std::unique_ptr<exp02::Engine> vision;
         if (visual) {
@@ -627,11 +643,13 @@ static int run_entry(int argc, char** argv) {
         chassis_config.static_height_capture = static_capture;
         chassis_config.down_observe = down_observe;
         chassis_config.rl.jump_model_available = bool(jump_network);
+        chassis_config.rl.alt_walk_model_available = bool(alt_walk_network);
         chassis_config.rl.down_model_available = bool(down_network);
         chassis_config.rl.step_model_available = bool(step_network);
         if (stop_requested.load())
             return 0;
-        PolicyRouter legacy{network, jump_network.get(), down_network.get(), step_network.get()};
+        PolicyRouter legacy{network, jump_network.get(), down_network.get(), step_network.get(),
+                            alt_walk_network.get()};
 #ifdef DIRECT_EXP02_CANDIDATE
         std::optional<exp02::Live<PolicyRouter, exp02::Engine>> route;
         if (vision) {

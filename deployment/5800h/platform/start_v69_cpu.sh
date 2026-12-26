@@ -6,6 +6,14 @@ export PYTHONPATH="$PWD/runtime" OPENBLAS_NUM_THREADS=1 LC_ALL=C
 export LD_LIBRARY_PATH="$PWD/platform/rs/usr/lib/x86_64-linux-gnu"
 test "$(id -un)" = imca
 test "$(ulimit -r)" -ge 10
+rc=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+# 冷启动可能早于 USB 枚举。这里只等设备节点，后续仍核对驱动、身份和接口状态。
+echo 'Waiting for D16, DR16, IMU and D430'
+until [[ -e /sys/class/net/can0/device/../serial && -e /sys/class/net/can1/device/../serial && -c "$rc" ]] &&
+      compgen -G '/dev/serial/by-id/usb-Silicon_Labs_CP2102N*' >/dev/null &&
+      compgen -G '/dev/v4l/by-id/*Depth_Camera_430*video-index0' >/dev/null; do
+    sleep 1
+done
 test "$(cat /sys/module/gs_usb/srcversion)" = 48C59232DCB9E3FC04FD67C
 test "$(cat /sys/module/gs_usb/parameters/d16_len)" = 20
 test ! -e /sys/module/gevfilter
@@ -22,8 +30,10 @@ models="$PWD/rl-deployment/models"
 walk=1b102ae3130dec6d07d9f71545416b748158f922f42559d221b541eaff19151f
 step=4fa0e229934d951b1fe920cb73ad1a810a28f82463979c2836f392effcc20ba9
 jump=e8238486635a4ca61f51fe1c9902c241a957108977ff653f3c484209335b096e
+program_sha256=$(<platform/controller.sha256)
+[[ $program_sha256 =~ ^[0-9a-f]{64}$ ]]
 sha256sum -c <<EOF
-9c678bd17691cccf3282ab28a1592d32cb73c6e0c3f189da49f97a97c70e38bd  $program
+$program_sha256  $program
 $walk  $models/walk/policy.onnx
 $step  $models/step/policy.onnx
 $jump  $models/jump/policy.onnx
@@ -40,11 +50,16 @@ for ((i=0;i<120;i++));do
     sleep .1
 done
 test -s "$tmp/latest"
-rc=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
-status=0
-timeout -k 1 2 build/dr16_monitor "$rc" >"$session/preflight-rc.txt" || status=$?
-test "$status" = 124
-awk '/ s1=/{n++; if(!/ s1=2 s2=2 /)bad=1} /50ms/{bad=1} END{exit (bad || n<2)}' "$session/preflight-rc.txt"
+echo 'Waiting for RC double DOWN'
+while :; do
+    kill -0 "$camera"
+    status=0
+    timeout -k 1 2 build/dr16_monitor "$rc" >"$session/preflight-rc.txt" || status=$?
+    test "$status" = 124
+    if awk '/ s1=/{n++; if(!/ s1=2 s2=2 /)bad=1} /50ms/{bad=1} END{exit (bad || n<2)}' "$session/preflight-rc.txt"; then
+        break
+    fi
+done
 kill -0 "$camera"
 test -s "$tmp/latest"
 echo 'RC verified double DOWN'

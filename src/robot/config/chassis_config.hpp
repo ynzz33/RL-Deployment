@@ -32,6 +32,7 @@ struct RlConfig {
     RlConfig();
     JumpPolicyConfig jump_policy{};
     bool jump_model_available = false;
+    bool alt_walk_model_available = false; // 对比配置用第二套 Walk 代替右下档 Jump。
     bool down_model_available = false;
     bool step_model_available = false; // 未加载 Step 时保留原遥控档位。
     bool aa_v20_direct = false; // A-A v20 停车遮挡深度，不决定切入时机。

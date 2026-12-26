@@ -23,16 +23,19 @@ static void vectors(PolicyRouter& route,PolicyProfile profile,const char* path) 
     check(worst<1e-4f && data.peek()==EOF,"vector mismatch");
 }
 int main(int argc,char** argv) try {
-    check(argc==9,"walk sha step sha jump sha walk.bin jump.bin");
-    TensorRtPolicy walk(argv[1],argv[2]), jump(argv[5],argv[6]);
+    const bool compare = argc == 10 && std::string(argv[9]) == "--alt-walk";
+    check(argc==9 || compare,"walk sha step sha jump_or_walk2 sha walk.bin second.bin [--alt-walk]");
+    TensorRtPolicy walk(argv[1],argv[2]), second(argv[5],argv[6]);
     v::Engine step(argv[3],argv[4]);
     for(int i=0;i<5;++i) step.run({}, {}, {});
-    PolicyRouter legacy{walk,&jump,nullptr};
+    PolicyRouter legacy{walk,compare ? nullptr : &second,nullptr,nullptr,compare ? &second : nullptr};
     vectors(legacy,PolicyProfile::Walk,argv[7]);
-    vectors(legacy,PolicyProfile::Jump,argv[8]);
+    vectors(legacy,compare ? PolicyProfile::WalkAlt : PolicyProfile::Jump,argv[8]);
     v::Live<PolicyRouter,v::Engine> live(legacy,step,100000000);
     ChassisConfig cfg;
-    cfg.rl.step_model_available=cfg.rl.jump_model_available=cfg.rl.aa_v20_direct=true;
+    cfg.rl.step_model_available=cfg.rl.aa_v20_direct=true;
+    cfg.rl.jump_model_available=!compare;
+    cfg.rl.alt_walk_model_available=compare;
     cfg.rl.step_vision_max_age_ns=100000000;
     cfg.rl.step_confirm_frames=aa_step_rule.frames;
     ChassisControl core(cfg);
@@ -70,6 +73,52 @@ int main(int argc,char** argv) try {
     }
     std::cout<<"AA v20 synthetic 301 ticks walk="<<walks<<" step="<<steps<<" applied_pd="<<applied<<std::endl;
     check(steps && walks && applied,"missing profiles or PD");
+    if (compare) {
+        // 同一会话按真实拨杆确认时序切换两套 Walk，检查实际采用的 PD 动作来源。
+        LiveInput input(cfg);
+        ChassisControl chassis(cfg);
+        Dr16Sample rc{};
+        rc.s1 = 1;
+        rc.s2 = 3;
+        check(input.remote(rc, sample(-120).now_ns) && input.remote(rc, sample(-20).now_ns),
+              "confirm primary Walk");
+        PolicyResult reply{};
+        int alt_pd = 0, primary_pd = 0;
+        for (int i=0; i<=400; ++i) {
+            auto f = sample(i);
+            rc.s2 = i >= 40 && i < 200 ? 2 : 3;
+            rc.channels[1] = 660;
+            rc.channels[3] = i >= 160 ? 660 : 0;
+            check(input.remote(rc, f.now_ns), "comparison switches");
+            f.remote_s1 = rc.s1;
+            f.remote_s2 = rc.s2;
+            if (reply.valid) {
+                check(chassis.accept_policy(reply,f.now_ns),"comparison result rejected");
+                reply = {};
+            }
+            auto t = chassis.tick(f,input.request(f.now_ns,true,true));
+            check(t.permit && t.candidate.valid && !t.fault_latched && !t.command.jump &&
+                      !t.command.spin && t.command.velocity == 3.f, "comparison command changed");
+            const auto expected = [](int ms) {
+                return ms >= 140 && ms < 300 ? PolicyProfile::WalkAlt : PolicyProfile::Walk;
+            };
+            if (t.policy_requested) {
+                check(t.policy.profile == expected(i),"wrong requested Walk");
+                reply.input = t.policy;
+                reply.action = live.infer(t.policy,[&]{return packet;},[&]{return f.now_ns;});
+                reply.valid = true;
+            }
+            if (t.capture.pd_tick && t.capture.applied_valid) {
+                const auto actual = t.capture.applied.input.profile;
+                check(actual == expected(i-1),"wrong applied Walk");
+                if (actual == PolicyProfile::WalkAlt) ++alt_pd;
+                if (i>300 && actual == PolicyProfile::Walk) ++primary_pd;
+            }
+        }
+        check(alt_pd && primary_pd,"missing 0 -> 4 -> 0 handover");
+        std::cout<<"PASS Walk 0 -> 4 -> 0, alt_pd="<<alt_pd<<" device_io=none\n";
+        return 0;
+    }
     int jumps=0;
     v::Frames frames;
     v::Router<PolicyRouter,v::Engine> route(legacy,step,frames,100000000);

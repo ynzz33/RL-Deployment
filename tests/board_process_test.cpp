@@ -114,6 +114,127 @@ void normal_and_safety() {
     settle(core, r, tick);
 }
 
+// 用现有几何和估力模型生成 RL 反馈，策略按实际请求节拍返回零动作。
+void drive_rl(ChassisControl& core, unsigned& tick, float length, float support = 100, unsigned ticks = 120) {
+    auto r = request();
+    r.mode = Mode::Rl;
+    r.leg_length = length;
+    TickResult out;
+    for (unsigned i = 0; i < ticks; ++i) {
+        out = core.tick(feedback(tick++, length, 0, 0, support), r);
+        bounded(out);
+        if (out.policy_requested)
+            check(core.accept_policy({out.policy, {}, true}, out.now_ns), "RL handover policy rejected");
+    }
+    check(out.status == Status::Running && out.permit && out.candidate.valid, "RL fixture not running");
+}
+
+void rl_lqr_handover() {
+    auto r = request();
+    for (float length : {0.14f, 0.149f, 0.151f, 0.23f, 0.30f}) {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, length);
+        r.leg_length = length;
+        for (unsigned i = 0; i < 80; ++i) {
+            const auto out = core.tick(feedback(tick++, length), r);
+            bounded(out);
+            check(out.process.route == BoardRoute::Normal && out.process.recovery_phase == FALLEN_PROCESS_IDLE &&
+                      out.status == Status::Running && out.permit && out.dispatch && out.candidate.valid,
+                  "supported RL -> LQR must balance immediately and remain normal");
+        }
+    }
+    r.leg_length = 0.14f;
+    {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.151f);
+        const auto out = core.tick(feedback(tick++, 0.149f), r);
+        check(out.process.route == BoardRoute::Normal && out.permit && out.candidate.valid,
+              "new low contact candidate delayed supported handover");
+    }
+    for (bool inverted : {false, true}) {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.149f);
+        const auto out = core.tick(feedback(tick++, 0.149f, inverted ? 0.f : 1.25f, 0, 100, 0, 0, inverted), r);
+        check(out.process.route == (inverted ? BoardRoute::Inverted : BoardRoute::Fallen) &&
+                  out.process.recovery_phase != FALLEN_PROCESS_IDLE,
+              "RL handover suppressed abnormal or inverted recovery");
+    }
+    {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.23f, 0, 250);
+        check(core.process_state().flight, "RL fixture failed to reach flight");
+        const auto out = core.tick(feedback(tick++, 0.149f, 0, 0, 0), r);
+        check(out.process.route == BoardRoute::Flight && out.candidate.valid &&
+                  out.candidate.wheels[0] == 0 && out.candidate.wheels[1] == 0,
+              "low geometry overrode confirmed flight");
+    }
+    {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.149f, 0, 250);
+        const auto out = core.tick(feedback(tick++, 0.149f, 0, 0, 0), r);
+        check(out.process.route == BoardRoute::Fallen, "unloaded low pose bypassed initial assessment");
+    }
+    {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.149f, 36);
+        auto f = feedback(tick, 0.149f);
+        const auto unloaded = feedback(tick, 0.149f, 0, 0, 0);
+        f.hip_torque[0] = unloaded.hip_torque[0];
+        f.hip_torque[1] = unloaded.hip_torque[1];
+        const auto out = core.tick(f, r);
+        const auto& force = out.process.support_force;
+        const float threshold = core.config().air.force_on;
+        check(force[0] < threshold && (force[0] + force[1]) * 0.5f > threshold &&
+                  out.process.route == BoardRoute::Fallen,
+              "high mean force masked a weak leg at handover");
+    }
+    {
+        ChassisConfig cfg;
+        cfg.air.time_on = 0.2f;
+        ChassisControl core(cfg);
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.149f);
+        const auto out = core.tick(feedback(tick, 0.149f), r);
+        check(out.process.route == BoardRoute::Fallen, "uninitialized AIR bypassed low contact detection");
+    }
+    {
+        ChassisControl core;
+        unsigned tick = 0;
+        drive_rl(core, tick, 0.149f);
+        auto fault = feedback(tick++, 0.149f);
+        fault.transport_fault = true;
+        const auto stopped = core.tick(fault, r);
+        check(!stopped.permit && stopped.fault_latched && !stopped.candidate.valid,
+              "handover ignored a transport failure on the switch tick");
+    }
+    // 首次投入、解除投入和通信故障恢复都不能继承 RL 正常出力资格。
+    for (unsigned scenario = 0; scenario < 3; ++scenario) {
+        ChassisControl core;
+        unsigned tick = 0;
+        if (scenario != 0) {
+            drive_rl(core, tick, 0.149f);
+            if (scenario == 1)
+                check(!core.tick(feedback(tick++, 0.149f), {}).permit, "idle must withdraw");
+            else
+                core.notify_transport_fault();
+        }
+        TickResult out;
+        for (unsigned i = 0; i < 500; ++i) {
+            out = core.tick(feedback(tick++, 0.149f), r);
+            if (out.permit && out.candidate.valid)
+                break;
+        }
+        check(out.permit && out.candidate.valid && out.process.route == BoardRoute::Fallen,
+              "cold entry or restart skipped low contact detection");
+    }
+}
+
 void recovery(bool inverted) {
     ChassisControl core;
     auto r = request();
@@ -512,6 +633,8 @@ void process_cancel_and_held_jump() {
 int main(int argc, char** argv) {
     try {
         const std::string selected = argc > 1 ? argv[1] : "all";
+        if (selected == "rl-lqr" || selected == "all")
+            rl_lqr_handover();
         if (selected == "reentry" || selected == "all")
             repeated_recovery();
         if (selected == "clock" || selected == "all")

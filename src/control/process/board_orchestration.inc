@@ -137,7 +137,7 @@ void Control_Detection_Observe(control_frame_t* frame, uint8_t request) {
     frame->landed = (uint8_t)(was_flight && !air_detection.flight && air_detection.valid);
 }
 
-uint8_t Control_Detection_Update(control_frame_t* frame) {
+uint8_t Control_Detection_Update(control_frame_t* frame, bool rl_handover) {
     control_condition_type_t previous;
     uint8_t request;
     uint8_t stair_rechecking = 0u;
@@ -200,7 +200,8 @@ uint8_t Control_Detection_Update(control_frame_t* frame) {
                              &air_detection,
                              request,
                              frame->drive_permit,
-                             (uint8_t)(fallen_process_control.lifecycle.phase == FALLEN_PROCESS_DONE));
+                             (uint8_t)(fallen_process_control.lifecycle.phase == FALLEN_PROCESS_DONE),
+                             rl_handover);
     frame->fallen = (uint8_t)(control_condition.started && control_condition.condition == CONTROL_FALLEN);
     robot_state.fallen = frame->fallen;
     frame->nonfallen_drive_permit = (uint8_t)(frame->drive_permit && !frame->fallen);

@@ -68,8 +68,9 @@ struct ControlRequest {
     bool step_selected = false;
     bool step_standby = false; // 双上档视觉待定，当前仍用 Walk。
     std::optional<float> forward_stick; // 实车归一化前后杆量，离线直接速度命令不填。
-    bool step_walk_switch = false; // 仅有效的左上右中可重新准备 Step。
+    bool step_walk_switch = false; // 已确认的普通 Walk 档可重新准备 Step。
     float step_model_height = 0.f; // 仅 Step 与交接期间覆盖模型高度，单位 m。
+    bool alt_walk = false;         // 左上右下的第二套 Walk，沿用普通行走命令和历史。
 };
 
 struct TorqueCommand {
@@ -81,12 +82,15 @@ enum class PolicyProfile {
     Walk = 0,
     Jump = 1,
     Down = 2,
-    Step = 3
+    Step = 3,
+    WalkAlt = 4
 };
 
 // 遥控映射和本拍策略请求共用同一选择，不能用拨杆位置替代模型。
 inline PolicyProfile walk_step_profile(const ControlRequest& cmd) {
-    return cmd.step_selected ? PolicyProfile::Step : PolicyProfile::Walk;
+    if (cmd.step_selected)
+        return PolicyProfile::Step;
+    return cmd.alt_walk ? PolicyProfile::WalkAlt : PolicyProfile::Walk;
 }
 
 struct PolicyInput {

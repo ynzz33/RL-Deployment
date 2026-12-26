@@ -71,11 +71,11 @@
 文件名用于说明职责，实际搬迁前展示具体范围，按项目约定确认。现有文件优先复用；新模块随实际功能加入。
 
 ```text
-RL-Deployment-Jetson直连/
+RL-Deployment-小电脑直连/
 ├── CMakeLists.txt
 ├── README.md
 ├── AGENTS.md
-├── Jetson直连.code-workspace
+├── 小电脑直连.code-workspace
 ├── docs/                          # 项目 Markdown 说明与记录
 │   ├── Jetson直连整体架构与实施计划.md
 │   ├── 控制主链说明.md

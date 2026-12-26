@@ -242,6 +242,7 @@ struct BoardController::Impl {
                  const EstimatedFeedback& state,
                  const ControlRequest& request,
                  bool drive,
+                 bool rl_handover = false,
                  const ManualBenchPermit* manual = nullptr) {
         // 适配反馈与操作命令，更新检测器，再保存本实例的过程状态。
         if (observed_ns == in.now_ns)
@@ -286,7 +287,7 @@ struct BoardController::Impl {
         frame.rc.leg_length_target = request.leg_length;
         frame.rc.jump_sticks_active = uint8_t(request.jump);
         rc_command = frame.rc;
-        frame.entered_fallen = Control_Detection_Update(&frame);
+        frame.entered_fallen = Control_Detection_Update(&frame, rl_handover);
         Control_Model_Prepare(&frame);
         // RL仅调用observe，也必须发布本拍几何，不能沿用上次LQR快照。
         diagnostic.body_pitch = state.imu.pitch;
@@ -595,8 +596,9 @@ void BoardController::reset() {
 void BoardController::observe(const FeedbackFrame& f,
                               const EstimatedFeedback& s,
                               const ControlRequest& r,
-                              bool drive) {
-    impl_->observe(f, s, r, drive);
+                              bool drive,
+                              bool rl_handover) {
+    impl_->observe(f, s, r, drive, rl_handover);
 }
 
 TorqueCommand BoardController::step(const FeedbackFrame& f,
@@ -611,7 +613,7 @@ TorqueCommand BoardController::step_manual_bench(const FeedbackFrame& f,
                                                  const ManualBenchPermit& p) {
     if (!p.valid_at(f.now_ns) || r.mode != Mode::Lqr)
         return {};
-    impl_->observe(f, s, r, true, &p);
+    impl_->observe(f, s, r, true, false, &p);
     return impl_->compute(f, s, r);
 }
 

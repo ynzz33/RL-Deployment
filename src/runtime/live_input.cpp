@@ -240,13 +240,14 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.operator_enabled = true;
         // 双上档只选择视觉待定；非视觉旧引擎仍直接选择 Step。
         const bool step_jump = config_.rl.step_model_available && config_.rl.jump_model_available;
-        command.spin = rc.s2 == 2 && !step_jump;
+        command.alt_walk = rc.s2 == 2 && config_.rl.alt_walk_model_available;
+        command.spin = rc.s2 == 2 && !step_jump && !command.alt_walk;
         command.down_observe = rc.s2 == 1 && config_.down_observe;
         const bool step_up = rc.s2 == 1 && config_.rl.step_model_available;
         command.step_standby = step_up && config_.rl.step_vision_max_age_ns > 0;
         command.step_selected = step_up && !command.step_standby;
-        command.step_walk_switch = rc.s2 == 3 && config_.rl.step_model_available;
-        command.jump_policy_standby = step_jump ? rc.s2 == 2 :
+        command.step_walk_switch = (rc.s2 == 3 || command.alt_walk) && config_.rl.step_model_available;
+        command.jump_policy_standby = step_jump ? rc.s2 == 2 && !command.alt_walk :
                                       rc.s2 == 1 && !command.down_observe && !step_up;
     }
     // RL 跳跃待定只看左杆前推，右杆独立控制速度。传统 LQR 保留原手势。

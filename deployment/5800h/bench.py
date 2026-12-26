@@ -19,7 +19,8 @@ for name in ['walk','jump','step']:
         feeds=[{x.name:arrays[x.name][i].reshape([d if isinstance(d,int) else 1 for d in x.shape]).astype('f') for x in sess.get_inputs()} for i in range(256)]
         sessions[name]=(sess,feeds)
         out=[sess.run(None,f) for f in feeds]
-        for j,k in enumerate({'walk':['reference_actions'],'jump':['actions'],'step':['action','h_out']}[name]):
+        walk_key = 'reference_actions' if 'reference_actions' in data else 'actions'
+        for j,k in enumerate({'walk':[walk_key],'jump':['actions'],'step':['action','h_out']}[name]):
             diff=np.abs(np.stack([r[j] for r in out]).reshape(data[k].shape)-data[k])
             print(k,'max_abs',diff.max(),'mean_abs',diff.mean())
             assert np.isfinite(diff).all() and diff.max()<1e-4

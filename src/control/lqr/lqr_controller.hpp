@@ -45,8 +45,9 @@ public:
     const LqrState& state() const;
     const BoardDiagnostics& diagnostics() const;
     bool waiting() const;
-    // 更新检测与过程观测；drive_permitted 表示本拍是否允许驱动。
-    void observe(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&, bool drive_permitted);
+    // 更新过程观测。rl_handover 仅在连续出力的 RL 直接切入 LQR 首拍有效。
+    void observe(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&,
+                 bool drive_permitted, bool rl_handover = false);
     // 回传实际输出记录，供过程控制器确认使能与撤出进度。
     void submission(const OutputRecord&);
     // 取走一次性腿长目标重置请求，单位 m。

@@ -1,0 +1,21 @@
+[Unit]
+Description=5800H wheel-leg control with physical RC
+After=local-fs.target systemd-udevd.service
+RequiresMountsFor=/home/imca/桌面/rl_2027
+
+[Service]
+Type=exec
+User=imca
+SupplementaryGroups=dialout video
+WorkingDirectory=/home/imca/桌面/rl_2027
+ExecStart=/bin/bash /home/imca/桌面/rl_2027/platform/start_v69_cpu.sh
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+LimitRTPRIO=10
+KillMode=mixed
+TimeoutStopSec=15s
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

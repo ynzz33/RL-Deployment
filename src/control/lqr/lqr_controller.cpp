@@ -88,8 +88,9 @@ void LqrController::reset() {
 void LqrController::observe(const FeedbackFrame& f,
                             const EstimatedFeedback& s,
                             const ControlRequest& r,
-                            bool permit) {
-    implementation_->observe(f, s, r, permit);
+                            bool permit,
+                            bool rl_handover) {
+    implementation_->observe(f, s, r, permit, rl_handover);
 }
 
 TorqueCommand LqrController::step(const FeedbackFrame& f,

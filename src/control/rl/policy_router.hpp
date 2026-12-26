@@ -9,11 +9,16 @@ struct PolicyRouter {
     TensorRtPolicy* jump;
     TensorRtPolicy* down;
     TensorRtPolicy* step = nullptr;
+    TensorRtPolicy* alt_walk = nullptr;
 
     std::array<float, action_size> operator()(const PolicyInput& input) const {
         switch (input.profile) {
         case PolicyProfile::Walk:
             return walk.run(input);
+        case PolicyProfile::WalkAlt:
+            if (alt_walk)
+                return alt_walk->run(input);
+            break;
         case PolicyProfile::Jump:
             if (jump)
                 return jump->run(input);
