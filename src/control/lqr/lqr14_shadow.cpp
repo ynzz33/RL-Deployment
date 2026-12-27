@@ -232,16 +232,20 @@ Prediction Shadow::step(const Input& in) noexcept {
             error[j] -= in.target[j];
         error[1] *= in.velocityWeight;
         error[2] = std::atan2(std::sin(error[2]), std::cos(error[2]));
+        const double rateReference = in.target[3] + in.yawReturnRate;
         if (in.guardActive) {
             const double ratio = (K[12] - K[13]) / (K[18] - K[19]);
-            const double wanted = in.target[3] - ratio * error[2];
+            const double wanted = rateReference - ratio * error[2];
             if (!std::isfinite(wanted) || !std::isfinite(in.yawLimit))
                 return invalid();
-            const double scale = std::min(1., in.yawLimit /
-                                               std::max(std::numeric_limits<double>::epsilon(), std::abs(wanted)));
-            error[2] *= scale;
-            error[3] = x[3] - in.target[3] * scale;
+            const double demand = std::max(std::numeric_limits<double>::epsilon(), std::abs(wanted));
+            y.yawScale = std::min(1., in.yawLimit / demand);
+            error[2] *= y.yawScale;
         }
+        // 预算只缩放参考，不削弱实测转速阻尼。停车修正不写入驾驶指令。
+        error[3] = x[3] * in.yawRateWeight - rateReference * y.yawScale;
+        y.yawError = error[2];
+        y.yawRateError = error[3];
         y.phase = in.speed != 0 ? Phase::Drive : in.phase;
         y.positionError = error[0];
         y.velocityError = error[1];

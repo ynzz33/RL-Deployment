@@ -7,8 +7,17 @@ export LD_LIBRARY_PATH="$PWD/platform/rs/usr/lib/x86_64-linux-gnu"
 test "$(id -un)" = imca
 test "$(ulimit -r)" -ge 10
 rc=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+session="$PWD/results/session-${INVOCATION_ID:?}"
+mkdir "$session" "$session/d430"
+export RL2027_STARTUP_LOG="$session/startup.log"
+note() {
+    printf '%s %s\n' "$(date -Is)" "$*" | tee -a "$RL2027_STARTUP_LOG"
+    sync -d "$RL2027_STARTUP_LOG"
+}
+trap 'status=$?; if (( status != 0 )); then note "launcher failed status=$status line=$LINENO"; fi' EXIT
+note 'Waiting for D16, DR16, IMU and D430'
+sync "$session" "$PWD/results"
 # 冷启动可能早于 USB 枚举。这里只等设备节点，后续仍核对驱动、身份和接口状态。
-echo 'Waiting for D16, DR16, IMU and D430'
 until [[ -e /sys/class/net/can0/device/../serial && -e /sys/class/net/can1/device/../serial && -c "$rc" ]] &&
       compgen -G '/dev/serial/by-id/usb-Silicon_Labs_CP2102N*' >/dev/null &&
       compgen -G '/dev/v4l/by-id/*Depth_Camera_430*video-index0' >/dev/null; do
@@ -20,11 +29,16 @@ test ! -e /sys/module/gevfilter
 serial=CCAF510254B034A6ABE2514654730054
 test "$(cat /sys/class/net/can0/dev_id)" = 0x0
 test "$(cat /sys/class/net/can1/dev_id)" = 0x1
+if pgrep -f '^([^ ]*/)?(jetson_control_socketcan|prearm_once|off_check)( |$)' >/dev/null;then exit 2;fi
 for i in can0 can1; do
     test "$(cat /sys/class/net/$i/device/../serial)" = "$serial"
-    test "$(cat /sys/class/net/$i/operstate)" = down
 done
-if pgrep -f '^([^ ]*/)?(jetson_control_socketcan|prearm_once|off_check)( |$)' >/dev/null;then exit 2;fi
+# 服务热重启可留下已配置的空闲接口。拒绝并发发送，主程序仍逐口校验身份、模式和速率。
+if [[ $(cat /sys/class/net/can0/operstate) != down || $(cat /sys/class/net/can1/operstate) != down ]]; then
+    tx=$(cat /sys/class/net/can{0,1}/statistics/tx_packets)
+    sleep 1
+    test "$tx" = "$(cat /sys/class/net/can{0,1}/statistics/tx_packets)"
+fi
 program="$PWD/build/jetson_control_socketcan"
 models="$PWD/rl-deployment/models"
 walk=95216e125954c3c897c856f21d1895fe16e80b852c6ceb7b97f01bb700422f86
@@ -36,8 +50,7 @@ $program_sha256  $program
 $walk  $models/SM4500_AUTO_Jetson_FP32/policy.onnx
 $step  $models/step/policy.onnx
 EOF
-session="$PWD/results/session-${INVOCATION_ID:?}"
-mkdir "$session" "$session/d430"
+note 'Device identity and hashes OK; starting D430'
 tmp=$(mktemp -d /dev/shm/rl2027.XXXXXX)
 echo "session=$session depth=$tmp/latest"
 taskset -c 8 python3 -u rl-deployment/tools/step_exp02/step_record.py "$session" --controller-pid $$ --publish "$tmp/latest" &
@@ -48,19 +61,8 @@ for ((i=0;i<120;i++));do
     sleep .1
 done
 test -s "$tmp/latest"
-echo 'Waiting for RC double DOWN'
-while :; do
-    kill -0 "$camera"
-    status=0
-    timeout -k 1 2 build/dr16_monitor "$rc" >"$session/preflight-rc.txt" || status=$?
-    test "$status" = 124
-    if awk '/ s1=/{n++; if(!/ s1=2 s2=2 /)bad=1} /50ms/{bad=1} END{exit (bad || n<2)}' "$session/preflight-rc.txt"; then
-        break
-    fi
-done
 kill -0 "$camera"
-test -s "$tmp/latest"
-echo 'RC verified double DOWN'
+note 'D430 ready; controller checks fresh RC, IMU, wheels and disabled hips'
 exec "$program" --run --rc-verified --auto-usb --can-serial "$serial" --hip-dev-id 0 --configure-can --cpu 4 --fifo-priority 10 \
     --engine "$models/SM4500_AUTO_Jetson_FP32/policy.onnx" --engine-sha256 "$walk" \
     --step-engine "$models/step/policy.onnx" --step-engine-sha256 "$step" \

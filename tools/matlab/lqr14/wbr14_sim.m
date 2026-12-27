@@ -11,6 +11,7 @@ end
 assert(ismember(order,[2 4]) && ismember(p.delay,[0 1]));
 method = string(method);
 joint = method=="Joint14";
+lab=joint && isfield(test,'j2');
 diagnostic = any(method==["TestNoAngle" "TestStaticForce" "TestNoBoth"]);
 stock = any(method==["Stock14" "StockQR"]) || diagnostic || joint;
 if joint
@@ -49,6 +50,15 @@ if resume
     x=s0.x; filt=s0.filt;
     if isfield(s0,'longitudinal'), longitudinal=s0.longitudinal; end
     yawTarget=s0.yaw; last=s0.last; yawLimit=s0.limit; posDrive=s0.drive; vPlan=s0.plan;
+end
+if lab
+    assert(~test.j2.historical,'历史记录只用于逐拍还原，新试验全部采用零位移目标');
+    feedback=[];odometry=[];report=nan(11,n);pipeline=zeros(6,n);
+    if isfield(test,'before')
+        [~,~,~,feedback]=wbr14_j2_step(test.before,wbr14_lookup(bank,test.before(29:30),test.before([5 7]),1),test.j2,[],p);
+    end
+    hipLag=0;
+    if isfield(test,'hipLag'),hipLag=test.hipLag;end
 end
 [X,U] = wbr14_cost();
 status = "ok"; cost = 0;
@@ -160,7 +170,7 @@ for k=1:n
     limit = min(5,9.81*.42551*.7/(2*guard*max(abs(y(2)),.05)));
     yawLimit = min(limit,yawLimit+3*dt);
     e = y-goal;
-    if joint,e(2)=e(2)*vWeight;end
+    if joint && ~lab,e(2)=e(2)*vWeight;end
     e(3) = atan2(sin(e(3)),cos(e(3)));
     ratio = (K(1,3)-K(2,3))/(K(1,4)-K(2,4));
     factor = min(1,yawLimit/max(eps,abs(goal(4)-ratio*e(3))));
@@ -191,9 +201,21 @@ for k=1:n
     if useForce, f=25.544*9.81/2-70+62*min(1,max(0,(goal(13)-.14)/.19)); end
     if trial, f=f+option.support*(f0-f); end
     req(5:6) = req(5:6)+f+[-turn;turn];
-    [candidate,d] = wbr14_actuation(req,L,theta,p);
+    if lab
+        [odo,odometry]=wbr14_stop_encoder(odometry,x,y,L,p,test,k);
+        row=wbr14_j2_model_input(x,y,goal,L,[f-turn;f+turn],yawLimit,odo,p);
+        [req,z,~,feedback,report(:,k)]=wbr14_j2_step(row,K,test.j2,feedback,p);
+        [candidate,d]=wbr14_actuation(z,L,theta,p);
+        d.wheelSat=report(8,k);d.hipSat=report(9,k);d.legFloor=report(10,k);
+        pipeline(:,k)=candidate;
+    else
+        [candidate,d] = wbr14_actuation(req,L,theta,p);
+    end
     uk = candidate;
     if p.delay==1 && (k>1 || resume), uk=last; end
+    if lab && hipLag>0
+        uk(3:6)=pipeline(3:6,max(1,k-hipLag));
+    end
     last = candidate;
     raw(:,k)=req; effective(:,k)=uk; hip(:,k)=d.hip;
     sat(:,k) = [d.wheelSat;d.hipSat;d.legFloor];
@@ -243,6 +265,7 @@ if nargout>1
         'effective',effective,'hip',hip,'L',leg,'sat',sat,'name',test.name,'method',method);
     if slew || window, tr.command=test.speed; end
     if stopStudy, tr.stop=stopDiag; end
+    if lab,tr.j2=report;end
     if isfield(test,'snapshot')
         assert(status=="ok" && ~stopStudy);
         tr.final = struct('x',x,'filt',filt,'longitudinal',longitudinal,'pos',pos,'armed',armed,'previous',previous, ...

@@ -10,7 +10,7 @@ if cmd~=0 || yaw~=0
     return
 end
 if h.driven
-    h.extra=min(h.extra+.01,.20*min(abs(v),.90));
+    h.extra=min(h.extra+.01,.15*min(abs(v),.90));
     if v~=0,weight=1+h.extra/abs(v);end
 end
 if h.quiet<50

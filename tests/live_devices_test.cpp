@@ -1446,6 +1446,10 @@ int main(int argc, char** argv) {
         // 与实车入口一致，读取并校验表后才启动接收线程和反馈时钟。
         (void)lqr14::Bank::installed();
 #ifdef DIRECT_NATIVE_SOCKETCAN
+        if (argc == 2 && std::string(argv[1]) == "--startup-recovery") {
+            service_startup_recovery();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--serial-diagnostics") {
             serial_rx_diagnostics();
             return 0;

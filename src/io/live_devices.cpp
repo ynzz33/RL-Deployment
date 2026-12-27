@@ -11,6 +11,7 @@
 #ifdef DIRECT_NATIVE_SOCKETCAN
 #include "io/can/socketcan_bus.hpp"
 #include <iostream>
+#include <sstream>
 #endif
 #include "io/usb_roles.hpp"
 #include <atomic>
@@ -579,7 +580,8 @@ void verify_socketcan_startup(LiveDevices& devices,
                               const ChassisConfig& cfg,
                               const std::atomic<bool>& stop,
                               bool recovering_usb,
-                              bool wait_for_remote) {
+                              bool wait_for_remote,
+                              const StartupReport& report) {
     using Clock = std::chrono::steady_clock;
     const auto check = [](bool ok, const char* why) {
         if (!ok)
@@ -663,15 +665,19 @@ void verify_socketcan_startup(LiveDevices& devices,
             const bool right = source_fresh(f.now_ns, f.motor_received_ns[5], cfg.dji_timeout_ns);
             const auto diag = devices.diagnostics();
             report_startup();
-            std::cerr << "D16 startup feedback rc=" << rc << " imu=" << imu << " left_wheel=" << left
-                      << " right_wheel=" << right << " hips_enabled=" << f.hips_enabled
-                      << " rc_reopens=" << diag.remote_reopen_attempts
-                      << " imu_reopens=" << diag.imu_reopen_attempts << '\n';
+            std::ostringstream detail;
+            detail << "rc=" << rc << " imu=" << imu << " left_wheel=" << left
+                   << " right_wheel=" << right << " hips_enabled=" << f.hips_enabled
+                   << " hip_fault=" << f.hip_fault_confirmed << " rc_reopens=" << diag.remote_reopen_attempts
+                   << " imu_reopens=" << diag.imu_reopen_attempts;
+            std::cerr << "D16 startup feedback " << detail.str() << '\n';
             if (wait_for_remote && !rc && imu && left && right && !f.hip_fault_confirmed && !f.hips_enabled &&
                 diag.remote_state != ReceiveLinkState::Disconnected) {
+                if (report)
+                    report("waiting for live RC " + detail.str());
                 deadline = current + readiness_window;
             } else {
-                throw SocketCanStartupRetry("D16 check: RC/IMU/wheel availability");
+                throw SocketCanStartupRetry("D16 check: RC/IMU/wheel availability " + detail.str());
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -697,9 +703,19 @@ void verify_socketcan_startup(LiveDevices& devices,
         }
         for (;;) {
             const auto f = sample();
-            check(healthy(f) && now_ns() - start <= cfg.active_dm_timeout_ns,
-                  "D16 check: missing off state/echo");
-            bool ready = devices.trial_tx_clear();
+            const bool fresh = healthy(f);
+            const auto elapsed = now_ns() - start;
+            const bool clear = devices.trial_tx_clear();
+            if (!fresh || elapsed > cfg.active_dm_timeout_ns) {
+                std::ostringstream detail;
+                detail << "D16 check: missing off state/echo pass=" << pass << " elapsed_us=" << elapsed / 1000
+                       << " healthy=" << fresh << " tx_clear=" << clear;
+                for (unsigned i = 0; i < 4; ++i)
+                    detail << " id=0x" << std::hex << ChassisCalibration::hip_feedback_id[i] << std::dec
+                           << ":new=" << (f.motor_received_ns[i] >= start) << ",state=" << unsigned(f.hip_status[i]);
+                throw SocketCanStartupRetry(detail.str());
+            }
+            bool ready = clear;
             for (unsigned i = 0; i < 4; ++i)
                 ready &= f.motor_received_ns[i] >= start && f.hip_status[i] == 0;
             if (ready)
@@ -713,6 +729,37 @@ void verify_socketcan_startup(LiveDevices& devices,
     check(healthy(sample()), "D16 check: not ready");
     report_startup();
     std::cout << "D16 READY; following fresh RC switches" << std::endl;
+}
+
+std::unique_ptr<LiveDevices> start_socketcan_service(const LiveDeviceConfig& options,
+                                                    const ChassisConfig& config,
+                                                    const std::atomic<bool>& stop,
+                                                    const StartupReport& report) {
+    using namespace std::chrono;
+    unsigned attempt = 0;
+    auto delay = seconds(1);
+    while (!stop.load()) {
+        const std::string tag = "attempt=" + std::to_string(++attempt) + " ";
+        report(tag + "opening devices");
+        try {
+            auto devices = std::make_unique<LiveDevices>(options, config, &stop);
+            verify_socketcan_startup(*devices, config, stop, options.recovering_usb, true, report);
+            if (stop.load())
+                return {};
+            report(tag + "D16 READY disabled=4/4 passes=2 pending=0");
+            return devices;
+        } catch (const SocketCanStartupRetry& error) {
+            if (stop.load())
+                break;
+            // 上轮对象已析构，串口、CAN 回显和四髋确认不能跨轮复用。配置/身份异常不重试。
+            report(tag + error.what() + " retry_s=" + std::to_string(delay.count()));
+        }
+        const auto until = steady_clock::now() + delay;
+        while (!stop.load() && steady_clock::now() < until)
+            std::this_thread::sleep_for(milliseconds(10));
+        delay = std::min(delay * 2, seconds(8));
+    }
+    return {};
 }
 #endif
 

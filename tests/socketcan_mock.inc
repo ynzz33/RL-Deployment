@@ -65,14 +65,19 @@ namespace direct {
 static std::deque<CanFrame> own[2];
 static bool hold_echo = false;
 static bool reply_disabled = false;
+static uint32_t missing_hip_reply = 0;
 SocketCan::~SocketCan() { close(); }
 
 bool SocketCan::open(const std::string& name, std::string&, bool fd, bool tx, unsigned index) {
     const bool hip = name == "can4";
     mock::check((hip || name == "can9") && hip == fd && index == (hip ? 44u : 83u), "physical role mismatch");
     fd_ = (hip ? 0 : 1) + (tx ? 2 : 0);
-    if (!tx)
+    if (!tx) {
+        // 新 RX socket 只能收到绑定后的数据，停服退避期间的帧不属于下一次启动。
+        std::lock_guard<std::mutex> lock(mock::mutex);
+        mock::incoming[fd_].clear();
         control::rx_bound_mask |= 1u << fd_;
+    }
     stats_.kernel_timestamp_enabled = stats_.drop_counter_enabled = true;
     if (tx)
         mock::enabled |= 1u << (fd_ - 2);
@@ -125,7 +130,7 @@ bool SocketCan::send(const CanFrame& frame, std::string&) {
     auto echo = frame;
     echo.own_confirmation = echo.local_echo = true;
     own[fd_ - 2].push_back(echo);
-    if (reply_disabled && fd_ == 2 && frame.data[7] == 0xfd)
+    if (reply_disabled && fd_ == 2 && frame.data[7] == 0xfd && frame.id != missing_hip_reply)
         for (unsigned i = 0; i < 4; ++i)
             if (ChassisCalibration::hip_control_id[i] == frame.id)
                 mock::motor(i, 0);
@@ -687,8 +692,76 @@ void bus_off_recovery() {
     }
 }
 
+// 仅使用内存设备。第一次故意丢右前髋失能反馈，第二次不要求遥控经历双下。
+void service_startup_recovery() {
+    using namespace mock;
+    Fixture f(false, true);
+    f.devices.reset();
+    std::atomic<bool> done{false};
+    std::thread feeder([&] {
+        while (!done.load()) {
+            imu();
+            remote(true, 3);
+            motor(4);
+            motor(5);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    std::string failed;
+    unsigned attempts = 0, ready = 0;
+    reply_disabled = true;
+    missing_hip_reply = ChassisCalibration::hip_control_id[2];
+    const auto report = [&](const std::string& message) {
+        std::cout << message << '\n';
+        if (message.find("opening devices") != std::string::npos && ++attempts > 2)
+            throw std::runtime_error("startup retry did not converge");
+        if (message.find("retry_s=") != std::string::npos) {
+            failed = message;
+            missing_hip_reply = 0;
+        }
+        if (message.find("D16 READY") != std::string::npos)
+            ++ready;
+    };
+    try {
+        f.devices = start_socketcan_service(f.config, ChassisConfig{}, f.stopping, report);
+    } catch (...) {
+        done = true;
+        feeder.join();
+        throw;
+    }
+    done = true;
+    feeder.join();
+    reply_disabled = false;
+    check(attempts == 2 && ready == 1 && f.devices && f.devices->trial_tx_clear(),
+          "failed startup did not reopen and complete both checks");
+    check(failed.find("pass=0") != std::string::npos && failed.find("id=0x12:new=0") != std::string::npos &&
+              failed.find("tx_clear=1") != std::string::npos, "missing hip diagnostic");
+    check(sent.size() == 5 + 5 + 9, "unexpected startup command count");
+    for (const auto& item : sent)
+        check(withdrawal_frame(item.frame), "startup retry sent active command");
+    ControlInput in{};
+    check(f.devices->read(now(), in) && in.request.mode == Mode::Lqr && in.request.operator_enabled,
+          "startup retry discarded live switches");
+    ChassisControl core;
+    const auto tick = core.tick(in.feedback, in.request);
+    check(tick.enable_requested && !tick.permit, "startup retry bypassed enable confirmations");
+    f.devices.reset();
+    fail_serial_open = true;
+    unsigned failures = 0;
+    f.devices = start_socketcan_service(f.config, ChassisConfig{}, f.stopping, [&](const std::string& message) {
+        if (message.find("retry_s=") != std::string::npos) {
+            ++failures;
+            f.stopping = true;
+        }
+    });
+    fail_serial_open = false;
+    check(!f.devices && failures == 1 && sent.size() == 19, "stop did not cancel startup retry");
+    std::cout << "PASS service startup retry, per-axis diagnosis, held RC and stop\n";
+}
+
 void native_socket_cases() {
     using namespace mock;
+    service_startup_recovery();
     // 两路均曾掉线，仅恢复一路并持续超过双路升级期限。另一端仍缺失时不能投入。
     for (bool imu_back : {false, true}) {
         Fixture f;

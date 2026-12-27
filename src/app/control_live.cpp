@@ -21,6 +21,7 @@
 #include "diagnostics/power_recorder.hpp"
 #include "diagnostics/can_reject_log.hpp"
 #include "io/can/socketcan_identity.hpp"
+#include <fcntl.h>
 #include <unistd.h>
 #else
 #include <dmcan.h>
@@ -384,6 +385,25 @@ int check_communications(const LiveDeviceConfig& devices_config,
 
 static int run_entry(int argc, char** argv) {
     bool managed_startup_recovery = false;
+#ifdef DIRECT_NATIVE_SOCKETCAN
+    // 只在启动阶段同步写入，避免直接断电后仅剩空的 NORMAL CSV。控制拍不做文件 I/O。
+    std::string startup_log;
+    const auto startup_note = [&](const std::string& message) {
+        std::cerr << "D16 startup " << message << '\n';
+        if (startup_log.empty())
+            return;
+        const int fd = ::open(startup_log.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) {
+            std::cerr << "D16 startup log open failed errno=" << errno << '\n';
+            return;
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (::dprintf(fd, "%lld %s\n", static_cast<long long>(ms), message.c_str()) < 0 || ::fsync(fd))
+            std::cerr << "D16 startup log write failed errno=" << errno << '\n';
+        ::close(fd);
+    };
+#endif
     try {
         if (argc == 2 && std::string(argv[1]) == "--help") {
             usage();
@@ -568,6 +588,19 @@ static int run_entry(int argc, char** argv) {
         const auto engine = run ? required("--engine") : std::string{};
         const auto sha = run ? required("--engine-sha256") : std::string{};
         const auto log = run ? required("--log") : std::string{};
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        const char* startup_path = std::getenv("RL2027_STARTUP_LOG");
+        const bool service_start = run && auto_usb && devices_config.configure_can && !duration &&
+                                   !recover_usb && !managed_startup_recovery && startup_path && *startup_path;
+        if (service_start) {
+            if (std::filesystem::path(log).parent_path() / "startup.log" != startup_path)
+                throw std::invalid_argument("Startup log must belong to this control session");
+            startup_log = startup_path;
+            startup_note("controller started; discovering USB roles");
+        }
+#else
+        constexpr bool service_start = false;
+#endif
         const bool shadow_requested = args.count("--lqr14-shadow-bank") != 0;
         if (shadow_requested != (args.count("--lqr14-shadow-log") != 0) || (shadow_requested && !run))
             throw std::invalid_argument("LQR14 shadow requires --run and paired bank/log options");
@@ -601,7 +634,7 @@ static int run_entry(int argc, char** argv) {
             UsbRoles roles;
             try {
                 const bool found = wait_for_usb_roles(
-                    roles, managed_startup_recovery,
+                    roles, managed_startup_recovery || service_start,
                     [&] { return discover_usb_roles(devices_config.can_serial); },
                     [] { return stop_requested.load(); },
                     [] { return std::chrono::steady_clock::now(); },
@@ -805,15 +838,26 @@ static int run_entry(int argc, char** argv) {
 #ifdef DIRECT_NATIVE_SOCKETCAN
         devices_config.paced_trial = true;
 #endif
-        LiveDevices devices(devices_config, chassis_config, &stop_requested);
 #ifdef DIRECT_NATIVE_SOCKETCAN
-        verify_socketcan_startup(devices, chassis_config, stop_requested, devices_config.recovering_usb,
-                                 managed_startup_recovery);
+        std::unique_ptr<LiveDevices> owner;
+        if (service_start) {
+            owner = start_socketcan_service(devices_config, chassis_config, stop_requested, startup_note);
+            if (!owner)
+                return 0;
+            startup_log.clear();
+        } else {
+            owner = std::make_unique<LiveDevices>(devices_config, chassis_config, &stop_requested);
+            verify_socketcan_startup(*owner, chassis_config, stop_requested, devices_config.recovering_usb,
+                                     managed_startup_recovery);
+        }
+        auto& devices = *owner;
         devices.monitor_runtime_can();
         if (managed_startup_recovery && ::unlink(devices_config.idle_usb_reset_marker.c_str()) < 0 && errno != ENOENT)
             throw std::system_error(errno, std::generic_category(), "Clear startup USB recovery attempt");
         if (managed_startup_recovery)
             devices.monitor_runtime_serial();
+#else
+        LiveDevices devices(devices_config, chassis_config, &stop_requested);
 #endif
         RunSource source(devices, stop_requested, recorder);
         auto started = std::chrono::steady_clock::now();
@@ -917,6 +961,10 @@ static int run_entry(int argc, char** argv) {
         return 1;
 #endif
     } catch (const std::exception& error) {
+#ifdef DIRECT_NATIVE_SOCKETCAN
+        if (!startup_log.empty())
+            startup_note(std::string("fatal: ") + error.what());
+#endif
         std::cerr << error.what() << '\n';
         return 1;
     }

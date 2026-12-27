@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/control_loop.hpp"
 #include "runtime/live_input.hpp"
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -75,8 +76,15 @@ public:
 };
 
 // 启动只核验设备、反馈和撤出。实际档位由控制主循环读取。
+using StartupReport = std::function<void(const std::string&)>;
 void verify_socketcan_startup(LiveDevices& devices, const ChassisConfig& config,
                               const std::atomic<bool>& stop, bool recovering_usb,
-                              bool wait_for_remote = false);
+                              bool wait_for_remote = false, const StartupReport& report = {});
+
+// 仅供常驻服务在首次 READY 前使用。临时 I/O 故障销毁本轮设备后退避重试，停止时返回空。
+std::unique_ptr<LiveDevices> start_socketcan_service(const LiveDeviceConfig& options,
+                                                    const ChassisConfig& config,
+                                                    const std::atomic<bool>& stop,
+                                                    const StartupReport& report);
 #endif
 }

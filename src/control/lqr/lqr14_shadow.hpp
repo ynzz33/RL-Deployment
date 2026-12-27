@@ -34,6 +34,9 @@ struct Input {
     // 原始速度命令和目标不变。历史回放默认原权重，实车 NORMAL 由纵向状态更新。
     double velocityWeight = 1.;
     Phase phase = Phase::Hold;
+    // 驾驶基准 rad 与本拍过渡目标 target[2] 分开。锁后回正需求 rad/s 纳入原偏航预算。
+    double yawAnchor = 0., yawRateWeight = 1., yawReturnRate = 0.;
+    bool yawCaptured = false;
 };
 
 struct Prediction {
@@ -43,6 +46,7 @@ struct Prediction {
     Pair wheels{}, axial{}, swing{};
     Hips hips{}; // 映射、补偿、限幅后的预测值，N·m
     double positionError = 0, velocityError = 0, relative = 0, integral = 0;
+    double yawError = 0, yawRateError = 0, yawScale = 1;
     double speedCap = 0, fraction = 1, blend = 0;
 };
 

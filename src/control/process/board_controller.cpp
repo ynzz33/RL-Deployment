@@ -172,7 +172,7 @@ struct BoardController::Impl {
     const lqr14::Bank& bank;
     lqr14::Shadow feedback14;
     lqr14::NormalFrame normal14{};
-    lqr14::Longitudinal longitudinal;
+    lqr14::Parking parking;
 
     explicit Impl(const ChassisConfig& cfg, const lqr14::Bank& gains)
         : config(cfg), bank(gains.requireJoint()), feedback14(bank) {
@@ -218,7 +218,7 @@ struct BoardController::Impl {
 
     void reset_normal14() {
         feedback14.reset();
-        longitudinal.reset();
+        parking.reset();
         normal14 = {};
     }
 
@@ -283,7 +283,7 @@ struct BoardController::Impl {
         if (!make_input14(input))
             return;
         const auto start = std::chrono::steady_clock::now();
-        longitudinal.prepare(input);
+        parking.prepare(input);
         normal14.command = feedback14.step(input);
         normal14.compute_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now() - start).count();
@@ -639,8 +639,12 @@ struct BoardController::Impl {
             diagnostic.route = BoardRoute::Observe;
         // 3. 发布过程诊断并返回本拍关节力矩。
         publish();
-        if (!torque.valid || diagnostic.route != BoardRoute::Normal)
+        if (!torque.valid || diagnostic.route != BoardRoute::Normal) {
             reset_normal14();
+        } else if (normal14.input.yawCaptured) {
+            // 仅正式接地解可以更新驾驶基准。临时过渡目标不能写回，避免下一拍继承。
+            lqr_state.yaw_target = static_cast<float>(normal14.input.yawAnchor);
+        }
         TorqueCommand out;
         out.valid = torque.valid;
         std::copy_n(torque.dm, 4, out.hips.begin());

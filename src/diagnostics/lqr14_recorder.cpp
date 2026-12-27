@@ -147,6 +147,18 @@ bool writeRow(FILE* file,
     array(a.hipSubmit);
     array(a.hipPosition);
     array(a.hipTorque);
+    // 联合表的新增列只追加到行尾。cmd_yaw_rate 保持原始杆量，误差为真正进入 K 的值。
+    if (a.joint) {
+        field(in.yawAnchor);
+        field(in.target[2]);
+        field(in.yawRateWeight);
+        field(in.yawCaptured);
+        field(in.yawLimit);
+        field(y.yawScale);
+        field(y.yawError);
+        field(y.yawRateError);
+        field(in.yawReturnRate);
+    }
     return std::fputc('\n', file) != EOF && !std::ferror(file);
 }
 } // namespace
@@ -171,6 +183,8 @@ struct Recorder::Impl {
             columns.replace(first, columns.find("applied_w_l,") - first, "v_weight,wheel_radius_m,");
             for (auto i = columns.find("r3_"); i != std::string::npos; i = columns.find("r3_", i + 3))
                 columns.replace(i, 3, "j1_");
+            columns.insert(columns.size() - 1, ",yaw_anchor,yaw_ref,yaw_rate_weight,yaw_captured,"
+                                               "yaw_limit,yaw_scale,yaw_error,yaw_rate_error,yaw_return_rate");
         }
         file.reset(std::fopen(csv.c_str(), "wx"));
         if (!file || std::fputs(columns.c_str(), file.get()) == EOF || std::fflush(file.get()))
