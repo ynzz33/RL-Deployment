@@ -11,27 +11,25 @@ end
 assert(ismember(order,[2 4]) && ismember(p.delay,[0 1]));
 method = string(method);
 joint = method=="Joint14";
-old = any(method==["Stock10" "Trim10"]);
 diagnostic = any(method==["TestNoAngle" "TestStaticForce" "TestNoBoth"]);
-stock = any(method==["Stock10" "Stock14" "StockQR" "StockSplitQR"]) || diagnostic || joint;
+stock = any(method==["Stock14" "StockQR"]) || diagnostic || joint;
 if joint
     assert(~trial && size(bank.K,3)==1,'完整联合解只读一张表，不使用制动调权');
 end
 useAngle = stock && ~any(method==["TestNoAngle" "TestNoBoth"]);
 useForce = stock && ~any(method==["TestStaticForce" "TestNoBoth"]);
 kind = 2;
-if method=="Split" || joint, kind=1;
-elseif any(method==["SplitQR" "StockSplitQR"]), kind=3;
+if joint, kind=1;
 elseif any(method==["FullQR" "StockQR" "NoVH_QR" "NoHV_QR" "MeanAngle_QR"]) || diagnostic, kind=4;
 elseif method=="Unscaled", kind=5;
-elseif ~any(method==["Stock10" "Stock14" "Trim10" "Full" "NoVH" "NoHV" "MeanAngle"])
+elseif ~any(method==["Stock14" "Full" "NoVH" "NoHV" "MeanAngle"])
     error('未知试验方法');
 end
 x = test.x; dt = p.dt; n = numel(test.time);
 state = nan(14,n); effective = nan(6,n); raw = effective; hip = nan(4,n);
 ref = nan(14,n); err = ref; leg = nan(2,n); sat = false(3,n);
 filt = zeros(4,1); idx = [4 10 12 14]; alpha = [.6;.6;.01;.30];
-pos = 0; armed = false; previous = 0; yawTarget = x(3); lastL = [-1;-1];
+longitudinal=[];yawTarget=x(3);
 last = zeros(6,1); yawLimit = inf;
 posDrive = 0; vPlan = 0;
 slew = trial && isfield(option,'accel') && isfinite(option.accel);
@@ -48,7 +46,8 @@ if resume
     % 用相同的硬件延迟和滤波历史从快照继续，只供二轮/三轮闭环配对测试。
     assert(~isempty(test.initial));
     s0=test.initial;
-    x=s0.x; filt=s0.filt; pos=s0.pos; armed=s0.armed; previous=s0.previous;
+    x=s0.x; filt=s0.filt;
+    if isfield(s0,'longitudinal'), longitudinal=s0.longitudinal; end
     yawTarget=s0.yaw; last=s0.last; yawLimit=s0.limit; posDrive=s0.drive; vPlan=s0.plan;
 end
 [X,U] = wbr14_cost();
@@ -65,7 +64,7 @@ for k=1:n
     filt = filt+alpha.*(x(idx)-filt);
     y = x; y(idx) = filt;
     if hasSpeedError, y(2)=y(2)+test.speedError(k); end
-    % 默认使用理想融合速度，偏差试验另行注入。保留上一拍指令与原驻车判据。
+    % 默认使用理想融合速度，偏差试验另行注入。驻车使用本拍两路指令。
     if window
         % 只约束送入反馈的误差。轨迹评价始终对原始指令，避免把慢参考当成更好跟踪。
         gap=test.speed(k)-y(2);
@@ -85,14 +84,8 @@ for k=1:n
     else
         vPlan = test.speed(k);
     end
-    if previous~=0 || abs(pos)>=3.5
-        pos=0; armed=false;
-    elseif max(abs(theta))<=.15
-        if ~armed && abs(y(2))<.15
-            armed=true; pos=0;
-        end
-        if armed, pos=pos+y(2)*dt; end
-    end
+    [pos,vWeight,longitudinal,phase]=wbr14_normal_reference(y(2),test.speed(k),test.yaw(k),longitudinal);
+    armed=phase==3;
     y(1) = pos;
     goal = zeros(14,1);
     goal(2) = vPlan; goal(4) = test.yaw(k);
@@ -102,9 +95,9 @@ for k=1:n
     if (slew || window) && vPlan==0 && test.speed(k)~=0, previous=test.speed(k); end
     goal(13:14) = test.height(:,k);
     if stock && previous==0 && armed
-        goal(1)=.17;
+        % 与本地直连参数一致。锁定后相对目标为零。
+        goal(1)=0;
         if trial
-            goal(1)=.17*option.park;
             if isfield(option,'parkFit')
                 % 可选的离线定高驻车对照，横轴为公共斜坡参考，表外取端点。
                 a=min(2,max(0,(test.height(1,k)-.19)/.05));
@@ -147,38 +140,33 @@ for k=1:n
         end
     end
     ref(:,k) = goal;
-    if old
-        z = min(.31,max(.15,L));
-        if any(abs(z-lastL)>.0005)
-            K = wbr14_legacy(z,p); lastL=z;
+    angle = y([5 7]);
+    if method=="MeanAngle" || method=="MeanAngle_QR", angle(:)=mean(theta); end
+    K = wbr14_lookup(bank,L,angle,kind);
+    if stopStudy && option.stop.braking && test.speed(k)==0 && k>=option.stop.start && ...
+            isfield(option.stop,'bankPage') && option.stop.bankPage>0 && ...
+            (isempty(stopState) || ~stopState.locked)
+        % 制动专用姿态权重只在速度较高时介入，锁点前退回原增益。
+        fraction=min(1,max(0,(abs(y(2))-option.stop.capture)/.30));
+        if fraction>0
+            braking=wbr14_lookup(bank,L,angle,option.stop.bankPage);
+            K=K+fraction*(braking-K);
         end
-    else
-        angle = y([5 7]);
-        if method=="MeanAngle" || method=="MeanAngle_QR", angle(:)=mean(theta); end
-        K = wbr14_lookup(bank,L,angle,kind);
-        if stopStudy && option.stop.braking && test.speed(k)==0 && k>=option.stop.start && ...
-                isfield(option.stop,'bankPage') && option.stop.bankPage>0 && ...
-                (isempty(stopState) || ~stopState.locked)
-            % 制动专用姿态权重只在速度较高时介入，锁点前退回原增益。
-            fraction=min(1,max(0,(abs(y(2))-option.stop.capture)/.30));
-            if fraction>0
-                braking=wbr14_lookup(bank,L,angle,option.stop.bankPage);
-                K=K+fraction*(braking-K);
-            end
-        end
-        if method=="NoVH" || method=="NoVH_QR", K(1:4,11:14)=0; end % 升降/横滚不修正轮矩和摆矩
-        if method=="NoHV" || method=="NoHV_QR", K(5:6,1:10)=0; end   % 前十态不修正轴力
     end
+    if method=="NoVH" || method=="NoVH_QR", K(1:4,11:14)=0; end % 升降/横滚不修正轮矩和摆矩
+    if method=="NoHV" || method=="NoHV_QR", K(5:6,1:10)=0; end   % 运动与俯仰状态不修正轴力
     % 原 Motion_Guard 正常分支，仅缩放偏航参考。
-    guard = max([L;test.command(k)])+.07113;
+    guard = max([L;test.command(k)])+(p.r+p.c);
     limit = min(5,9.81*.42551*.7/(2*guard*max(abs(y(2)),.05)));
     yawLimit = min(limit,yawLimit+3*dt);
-    e = y-goal; e(3) = atan2(sin(e(3)),cos(e(3)));
+    e = y-goal;
+    if joint,e(2)=e(2)*vWeight;end
+    e(3) = atan2(sin(e(3)),cos(e(3)));
     ratio = (K(1,3)-K(2,3))/(K(1,4)-K(2,4));
     factor = min(1,yawLimit/max(eps,abs(goal(4)-ratio*e(3))));
     e(3) = factor*e(3); e(4) = y(4)-factor*goal(4);
     if trial
-        % 保留双向模型，只对前十态到轴力的反馈分解共模与差模。
+        % 保留双向模型，只对运动与俯仰状态到轴力的反馈分解共模与差模。
         K = wbr14_axial(K,option);
     end
     % 第三轮仅在明确的零速试验请求接管，非零指令仍走第一、二轮原路径。
@@ -195,8 +183,7 @@ for k=1:n
         end
     end
     req = -K*e;
-    turn = .2*25.544*(mean(L)+.07113)*y(2)*y(4)/.42551;
-    % 参考配平组改用相同的名义静力，不能拿其与 Stock10 的差证明联合反馈收益。
+    turn = .2*25.544*(mean(L)+(p.r+p.c))*y(2)*y(4)/.42551;
     z = min(16,max(0,(test.height(1,k)-.15)*100));
     j = min(15,floor(z));
     f0 = bank.F(j+1)+(bank.F(j+2)-bank.F(j+1))*(z-j);
@@ -257,8 +244,8 @@ if nargout>1
     if slew || window, tr.command=test.speed; end
     if stopStudy, tr.stop=stopDiag; end
     if isfield(test,'snapshot')
-        assert(~old && status=="ok" && ~stopStudy);
-        tr.final = struct('x',x,'filt',filt,'pos',pos,'armed',armed,'previous',previous, ...
+        assert(status=="ok" && ~stopStudy);
+        tr.final = struct('x',x,'filt',filt,'longitudinal',longitudinal,'pos',pos,'armed',armed,'previous',previous, ...
             'yaw',yawTarget,'last',last,'limit',yawLimit,'drive',posDrive,'plan',vPlan);
     end
 end

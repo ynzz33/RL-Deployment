@@ -11,6 +11,13 @@ namespace direct::control::lqr14 {
 using Pair = std::array<double, 2>;
 using Hips = std::array<double, 4>;
 
+enum class Phase : uint8_t {
+    Invalid,
+    Drive,
+    Brake,
+    Hold
+};
+
 struct Input {
     // 首项为原里程计相对位移。余下按速度、偏航、左摆、右摆、俯仰、横滚、髋高排列。
     // 角度 rad、高度 m。速度和角速度沿用本拍已融合、已滤波的值。
@@ -19,18 +26,14 @@ struct Input {
     double speed = 0, yawRate = 0, lengthCommand = 0;
     // 实际力映射和本拍补偿，顺序为左前、左后、右前、右后。
     Hips forceMap{}, torqueMap{}, spring{}, gravity{};
-    // J1 只读取目标、物理前馈、转向预算。不包含 10+4 的增益或反馈输出。
+    // 联合表使用同一拍的十四态参考、物理前馈和转向预算。
     std::array<double, 14> target{};
     Pair support{};
     double yawLimit = 0;
     bool guardActive = false;
-};
-
-enum class Phase : uint8_t {
-    Invalid,
-    Drive,
-    Brake,
-    Hold
+    // 原始速度命令和目标不变。历史回放默认原权重，实车 NORMAL 由纵向状态更新。
+    double velocityWeight = 1.;
+    Phase phase = Phase::Hold;
 };
 
 struct Prediction {
@@ -54,6 +57,11 @@ public:
     bool joint() const noexcept {
         return joint_;
     }
+    // 仅在构造阶段加载。默认实例和显式指定文件的实例使用相同的联合表校验。
+    static const Bank& installed();
+    const Bank& requireJoint() const;
+    // 腾空仅取联合表对应的腿摆子矩阵，返回限幅后的两侧 Tp，单位 N·m。
+    bool airSwing(const Input& in, double limit, float tp[2]) const noexcept;
 
 private:
     friend class Shadow;

@@ -1,6 +1,7 @@
 #include "runtime/chassis_control.hpp"
 #include "runtime/motor_output.hpp"
 #include "diagnostics/rl_capture.hpp"
+#include "robot_calibration.hpp"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -285,9 +286,10 @@ void descent_events() {
             t.process.support_force = {left, right};
             r.feedback.imu_received_ns = t.now_ns;
             r.feedback.motor_received_ns.fill(t.now_ns);
-            r.feedback.wheel_velocity.fill(forward / .0525f);
+            const float omega = forward / direct::ChassisCalibration::wheel_radius;
+            r.feedback.wheel_velocity.fill(omega);
             for (auto& pos : r.feedback.wheel_position)
-                pos += forward / .0525f * .001f;
+                pos += omega * .001f;
             const auto event = detector.update(r);
             early += std::strcmp(event, "unload_15ms") == 0;
             edges += std::strcmp(event, "first_edge_candidate") == 0;

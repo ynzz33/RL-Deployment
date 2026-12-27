@@ -18,9 +18,7 @@ for i=1:size(poses,1)
     L=poses(i,1:2)'; theta=poses(i,3:4)';
     [x,u]=wbr14_point(L,theta,p);
     m=wbr14_linear(x,u,p);
-    m.Klegacy=wbr14_legacy(L,p);
-    m.Kjoint=wbr14_gain(m,tuned,false);
-    m.Ksplit=wbr14_gain(m,tuned,true);
+    m.Kjoint=wbr14_gain(m,tuned);
     m.Kinterpolated=wbr14_lookup(bank,L,theta,4);
     m.states=names; m.inputs=inputs;
     matrix.(sprintf('point%d',i))=m;

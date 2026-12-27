@@ -8,11 +8,11 @@ if nargin==0
 end
 p=results.config; bank=results.bank;
 assert(bank.roll==p.roll);
-methods=["Stock10" "StockSplitQR" "StockQR" "TestNoAngle" "TestStaticForce" "TestNoBoth"];
+methods=["StockQR" "TestNoAngle" "TestStaticForce" "TestNoBoth"];
 levels=[.205 .235 .275];
 t=(0:round(6.4/p.dt)-1)*p.dt;
 n=numel(t);
-rows=cell(9,numel(levels),2);
+rows=cell(numel(methods)+3,numel(levels),2);
 for i=1:numel(levels)
     for signID=1:2
         test=struct('name',"cruise",'x',wbr14_trim(levels(i),p),'time',t, ...
@@ -37,7 +37,7 @@ for i=1:prod(short.n)
     m=wbr14_linear(x,u,p);
     for j=1:numel(mult)
         q=results.tuned; q.Q(2,2)=q.Q(2,2)*mult(j);
-        g=wbr14_gain(m,q,false);
+        g=wbr14_gain(m,q);
         K(:,i,j)=g(:);
     end
 end

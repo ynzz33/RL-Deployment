@@ -16,8 +16,6 @@
 
 #define MACHINE_LATENCY_CAPTURE_ENABLE 0u /* 旧完整时序采集占用USB；Jetson实控用JRL2遥测。 */
 #define MACHINE_MOTION_GUARD_ENABLE 1u    /* 0：原偏航参考；1：大机NORMAL防翻参考约束，改后重新编译烧录 */
-#define MACHINE_NORMAL_LEG_CONTROL 1u     /* 0：原PD；1：NORMAL四态LQR，控制腿长和roll */
-#define MACHINE_ROLL_HEIGHT_OBSERVER_ENABLE 0u /* 4态leso观测器 */
 /* 轴向力补偿，*/
 #define MACHINE_HEIGHT_TRIM_ENABLE 1u
 #define MACHINE_HEIGHT_TRIM_LOW_N (-70.0f)
@@ -149,66 +147,33 @@ typedef struct {
     float gain;          /* 向心补偿比例 */
 } machine_turn_comp_cfg_t;
 
-/* 十态姿态参考及偏航反馈开关 */
+/* 十四态参考和滤波，按姿态角 rad、角速 rad/s、高度 m 取值。 */
 typedef struct {
     float leg_trim[2];
     float pitch_trim;
-    uint8_t yaw_hold;
-    uint8_t yaw_rate_hold;
 } machine_lqr_reference_cfg_t;
 
-/* 停车位置保持；m、m/s、rad */
 typedef struct {
-    float pos_target;
-    float pos_reset_dist; /* m */
-    float pos_arm_vel;    /* m/s */
-    float pos_leg_tol;    /* rad */
-    uint8_t pos_hold;
-} machine_lqr_position_hold_cfg_t;
-
-/* 状态低通，顺序见结构体 */
-typedef struct {
-    float lpf_alpha
-        [4]; /* [0]pitch角速度 [1]yaw角速度 [2]roll角速度 [3]高度变化速度；系数越小越平滑、延迟越大 */
+    float lpf_alpha[4]; /* 俯仰角速、偏航角速、横滚角速、高度变化速度 */
 } machine_lqr_filter_cfg_t;
 
-/* 四态轴向/高度控制；N、m/s² */
 typedef struct {
-    float leg_force_min;               /* 四态单腿轴向力下限N */
-    float length_ref_accel_max;        /* NORMAL长度参考加速度上限m/s²，不影响起立/翻身 */
-    float roll_height_bias_common_max; /* 观测器平均偏置上限N/腿，不是腿力输出限幅 */
-    float roll_height_bias_diff_max;   /* 左右偏置之差上限N，不是单腿力输出限幅 */
-    float support_force[2];
+    float length_ref_accel_max; /* m/s² */
+    float support_force[2];    /* N */
 } machine_lqr_roll_height_cfg_t;
 
-/* 原腿长/roll PD；参数口径保持 */
 typedef struct {
     machine_pid_cfg_t leg_len[2];
     machine_pid_cfg_t roll;
 } machine_lqr_pd_cfg_t;
 
-/* 十态输出通道选择 */
 typedef struct {
-    uint8_t wheel_enable;
-    uint8_t leg_swing_enable;
-} machine_lqr_output_cfg_t;
-
-typedef struct {
-
     machine_turn_comp_cfg_t turn_comp;
-    motion_guard_param_t motion_guard; /* NORMAL偏航参考约束策略 */
-
-    machine_lqr_reference_cfg_t reference; /* 十态姿态参考及偏航反馈开关 */
-
-    machine_lqr_position_hold_cfg_t position_hold; /* 停车位置保持；m、m/s、rad */
-
-    machine_lqr_filter_cfg_t filter; /* 状态低通，顺序见结构体 */
-
-    machine_lqr_roll_height_cfg_t roll_height; /* 四态轴向/高度控制；N、m/s² */
-
-    machine_lqr_pd_cfg_t pd; /* 原腿长/roll PD；参数口径保持 */
-
-    machine_lqr_output_cfg_t output; /* 十态输出通道选择 */
+    motion_guard_param_t motion_guard;
+    machine_lqr_reference_cfg_t reference;
+    machine_lqr_filter_cfg_t filter;
+    machine_lqr_roll_height_cfg_t roll_height;
+    machine_lqr_pd_cfg_t pd; /* 腾空预接触和跳跃 */
 } machine_lqr_cfg_t;
 
 typedef struct {

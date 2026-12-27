@@ -8,7 +8,7 @@ out=fullfile(p.out,'follow');
 s=load(fullfile(out,'stage2bank.mat'),'o','ramp','C','chosen');
 [b,~]=wbr14_follow_verify(p,d.bank,s.C,s.o);
 steps=[.205 .235 .275 .285 .235];
-methods=["Stock10","StockQR","Limited","QuarterPark"];
+methods=["StockQR","Limited","QuarterPark"];
 cases=cell(numel(methods),numel(steps));
 for i=1:numel(steps)
     t=wbr14_drive_case(p,steps(i),double(i==5),6,7.6);
@@ -21,9 +21,9 @@ for i=1:numel(steps)
     end
     for j=1:numel(methods)
         method="StockQR"; gain=b; choice=s.ramp;
-        if j<=2
+        if j==1
             method=methods(j); gain=d.bank; choice=[];
-        elseif j==4
+        elseif j==3
             choice.park=.25;
         end
         [r,tr]=wbr14_sim(p,gain,t,method,2,choice);

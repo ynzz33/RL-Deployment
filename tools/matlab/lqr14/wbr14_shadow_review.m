@@ -47,20 +47,20 @@ terms={["w_l" "w_r"],"hip"+string(0:3),["tp_l" "tp_r"],["f_l" "f_r"]};
 name=["wheel_Nm";"hip_Nm";"swing_Nm";"axial_N"];
 values=zeros(4,4);r.mapErrorNm=zeros(1,2);
 for i=1:4
-    old=t{ok,"old_"+terms{i}};next=t{ok,"r3_"+terms{i}};
-    assert(all(isfinite([old next]),'all'));
-    values(i,:)=[max(abs(old),[],'all') max(abs(next),[],'all') ...
-        max(abs(next-old),[],'all') sqrt(mean((next-old).^2,'all'))];
+    base=t{ok,"base_"+terms{i}};next=t{ok,"r3_"+terms{i}};
+    assert(all(isfinite([base next]),'all'));
+    values(i,:)=[max(abs(base),[],'all') max(abs(next),[],'all') ...
+        max(abs(next-base),[],'all') sqrt(mean((next-base).^2,'all'))];
 end
 for j=1:2
-    label=["old_" "r3_"];prefix=label(j);
+    label=["base_" "r3_"];prefix=label(j);
     F=t{ok,prefix+terms{4}};Tp=t{ok,prefix+terms{3}};
     raw=mapF.*F(:,[1 1 2 2])+mapT.*Tp(:,[1 1 2 2])+comp;
     bounded=max(-params(3),min(params(3),raw));
     r.mapErrorNm(j)=max(abs(bounded-t{ok,prefix+terms{2}}),[],'all');
 end
 r.control=table(name,values(:,1),values(:,2),values(:,3),values(:,4), ...
-    'VariableNames',{'channel','stockPeak','r3Peak','maxAbsDelta','rmsDelta'});
+    'VariableNames',{'channel','jointPeak','r3Peak','maxAbsDelta','rmsDelta'});
 timing=t{:,["copy_ns" "queue_ns" "step_ns"]}/1000;
 assert(all(isfinite(timing) & timing>=0,'all'));
 timing=sort(timing,1);
@@ -74,7 +74,8 @@ assert(numel(start)==numel(last));
 r.holds=table;
 if ~isempty(start)
     theta=[t.theta_l t.theta_r];
-    pos=mean(.0525*([t.wheel_position_l t.wheel_position_r]-theta-2*t.pitch) ...
+    cfg=wbr14_config();
+    pos=mean(cfg.r*([t.wheel_position_l t.wheel_position_r]-theta-2*t.pitch) ...
         -[t.length_l t.length_r].*sin(theta),2);
     % relative_m 是本拍末积分，减去本拍增量后再与本拍轮角对齐。
     integrated=t.relative_m-params(1)*t.v;

@@ -1,9 +1,4 @@
-/*
- * 用实际车速、腿长/高度及增益比估计NORMAL偏航参考上限。
- * 收紧立即生效，解除按release_rate逐步放宽；只修改参考，不直接裁剪电机力矩。
- */
-#ifndef MOTION_GUARD_H
-#define MOTION_GUARD_H
+#pragma once
 #include <stdint.h>
 
 typedef struct {
@@ -15,31 +10,15 @@ typedef struct {
 typedef struct {
     float length[2], length_target;
     float velocity, yaw_rate;
-    float yaw_request, heading_error;
-    float heading_gain_diff, rate_gain_diff;
     float track, height_offset, yaw_max, dt;
-    uint8_t permit;
 } motion_guard_input_t;
 
-enum {
-    MOTION_GUARD_OFF = 0,
-    MOTION_GUARD_READY = 1,
-    MOTION_GUARD_LIMITED = 2,
-    MOTION_GUARD_RELEASING = 4,
-    MOTION_GUARD_INVALID = 8
+struct motion_guard_t {
+    float yaw_limit;
+    bool valid;
 };
 
-typedef struct {
-    float length_guard, height_reference, speed_guard, lateral_budget;
-    float yaw_limit_raw, yaw_limit, yaw_equivalent_raw, yaw_equivalent;
-    float reference_scale, heading_ratio, lateral_actual;
-    uint8_t initialized, valid, limited, releasing, reason;
-} motion_guard_t;
-
-extern thread_local motion_guard_t motion_guard;
-void Motion_Guard_Reset(motion_guard_t* state);
-/* 0表示新计算无效，调用方沿原无效候选路径停止本拍；退出/关闭返回1且不干预。 */
-uint8_t Motion_Guard_Update(motion_guard_t* state,
+// 以实际腿长、目标高度和车速确定本拍偏航预算 rad/s。
+uint8_t Motion_Guard_Budget(motion_guard_t* state,
                             const motion_guard_param_t* param,
                             const motion_guard_input_t* input);
-#endif

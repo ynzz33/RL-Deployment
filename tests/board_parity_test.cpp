@@ -39,25 +39,6 @@ uint8_t Reference_Stair_Process_Begin(stair_process_t*,
                                       const stair_process_input_t*);
 void Reference_Stair_Process_Update(
     stair_process_t*, const stair_process_param_t*, const stair_process_input_t*, float, torque_output_t*);
-void Reference_LQR_Init(lqr_state_t*);
-uint8_t Reference_LQR_State_Update(
-    lqr_state_t*, const imu_state_t*, const leg_state_t*, const leg_state_t*, const float*);
-uint8_t Reference_LQR_Enable_Latch(lqr_state_t*, const rc_command_t*);
-uint8_t Reference_LQR_Target_Update(lqr_state_t*, const rc_command_t*);
-void Reference_LQR_Control_Update(lqr_state_t*, uint8_t);
-void Reference_LQR_Velocity_Apply(lqr_state_t*, float, float);
-void Reference_Leg_Balance_Init(leg_balance_t*);
-uint8_t Reference_Leg_Balance_Compute(leg_balance_t*,
-                                      const lqr_state_t*,
-                                      const leg_state_t*,
-                                      const leg_state_t*,
-                                      const leg_compensation_values_t*,
-                                      const lqr_runtime_config_t*,
-                                      uint8_t,
-                                      float,
-                                      torque_output_t*);
-void Reference_Roll_Height_Begin_Tick(roll_height_balance_t*, uint8_t, uint8_t);
-extern lqr_debug_t Reference_lqr_debug;
 
 namespace {
 void check(bool ok, const char* msg) {
@@ -99,55 +80,6 @@ imu_state_t imu() {
     s.acc_g[2] = -1;
     s.online = s.pitch_world_valid = 1;
     return s;
-}
-
-void normal() {
-    lqr_state_t a{}, b{};
-    leg_balance_t la{}, lb{};
-    auto l = leg(), r = l;
-    auto im = imu();
-    LQR_Init(&a);
-    Reference_LQR_Init(&b);
-    Leg_Balance_Init(&la);
-    Reference_Leg_Balance_Init(&lb);
-    rc_command_t command{};
-    command.online = 1;
-    command.mode.rc_enable = command.mode.engage = 1;
-    command.mode.strategy = CTRL_STRATEGY_LQR;
-    command.leg_length_target = 0.23f;
-    for (unsigned tick = 0; tick < 600; ++tick) {
-        const float wheels[] = {0.1f + 0.001f * float(tick % 11), 0.12f};
-        im.euler_rad[1] = 0.003f;
-        im.gyro_rad_s[1] = 0.002f;
-        check(LQR_State_Update(&a, &im, &l, &r, wheels) ==
-                  Reference_LQR_State_Update(&b, &im, &l, &r, wheels),
-              "LQR source validity");
-        LQR_Velocity_Apply(&a, a.ds_raw, 0.001f);
-        Reference_LQR_Velocity_Apply(&b, b.ds_raw, 0.001f);
-        if (tick == 0) {
-            LQR_Enable_Latch(&a, &command);
-            Reference_LQR_Enable_Latch(&b, &command);
-        }
-        command.velocity_target = tick < 200 ? 0 : 0.1f;
-        command.yaw_rate_target = tick < 400 ? 0 : 0.4f;
-        LQR_Target_Update(&a, &command);
-        Reference_LQR_Target_Update(&b, &command);
-        LQR_Control_Update(&a, 1);
-        Reference_LQR_Control_Update(&b, 1);
-        for (unsigned i = 0; i < 10; ++i)
-            near(a.x[i], b.x[i], "normal state");
-        for (unsigned i = 0; i < 4; ++i)
-            near(a.u[i], b.u[i], "normal virtual command");
-        leg_compensation_values_t ca{}, cb{};
-        Leg_Compensation_Prepare(&ca, &l, &r, &im, LEG_COMP_SPRING | LEG_COMP_GRAVITY);
-        cb = ca;
-        Roll_Height_Begin_Tick(&la.roll_height, 1, 0);
-        Reference_Roll_Height_Begin_Tick(&lb.roll_height, 1, 0);
-        torque_output_t ta{}, tb{};
-        ta.valid = Leg_Balance_Compute(&la, &a, &l, &r, &ca, &lqr_debug, 1, 0.001f, &ta);
-        tb.valid = Reference_Leg_Balance_Compute(&lb, &b, &l, &r, &cb, &Reference_lqr_debug, 1, 0.001f, &tb);
-        torque(ta, tb);
-    }
 }
 
 void air() {
@@ -294,8 +226,6 @@ int main() {
                   machine->hip.dm_trq_max == 54 && Reference_machine->hip.dm_trq_max == 40 &&
                   machine->hip.dm_trq_clamp == 40 && Reference_machine->hip.dm_trq_clamp == 40,
               "reference config");
-        normal();
-        std::cout << "PASS current-board differential normal LQR/4-state axial/compensation\n";
         air();
         std::cout << "PASS current-board differential AIR/landing\n";
         recovery(false);

@@ -62,7 +62,11 @@ assert(all(info.maxErrors < [1e-9 1e-7 1e-7 5e-4 2e-5 1e-4 1e-9 1e-9]),'kinemati
 [x,u] = wbr14_trim(.27,p);
 m = wbr14_linear(x,u,p);
 assert(abs(m.M(2,2)-(.49037341+2*p.b^2*p.Iw/p.r^2))<1e-10);
-assert(abs(m.M(6,6)-p.roll-2.657485)<3e-4);
+% 从独立几何差分求单位横滚角速度下各质心的速度，轮半径改变时同步校核。
+q=x(1:2:14);delta=zeros(7,1);delta(6)=h;
+vRoll=reshape((positions(q+delta,p)-positions(q-delta,p))/(2*h),3,5);
+massRoll=sum([p.mb p.mw p.mw p.ml p.ml].*sum(vRoll.^2,1));
+assert(abs(m.M(6,6)-p.roll-massRoll)<3e-4);
 assert(norm(m.A(1:10,11:14),'fro')<1e-7 && norm(m.B(11:14,1:4),'fro')<1e-7);
 [~,d] = wbr14_actuation([9;-8;41;-50;700;-20],[.24;.22],[0;0],p);
 assert(d.hipSat && d.wheelSat && d.legFloor && max(abs(d.hip))<=40);

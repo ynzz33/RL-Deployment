@@ -1,7 +1,7 @@
 function [trials,traces,sensitivity] = wbr14_trials(p,bank)
 % 改对象参数，保持控制器、指令、限幅和初值一致。主试验外单列反例和压力试验。
 cases = wbr14_cases(p);
-methods = ["Stock10","Stock14","StockSplitQR","StockQR","Trim10","Split","Full","SplitQR","FullQR"];
+methods = ["Stock14","StockQR","Full","FullQR"];
 ablation = ["NoVH","NoHV","MeanAngle","NoVH_QR","NoHV_QR","MeanAngle_QR","Unscaled"];
 parts = cell(1,numel(p.sweep)+1);
 traces = struct;
@@ -29,7 +29,7 @@ for j=1:numel(p.sweep)
 end
 
 % 在额外测试里，实体弹簧比固定模型弱 5%，腿重补偿有 5% 误差，并引入 1 ms 命令延迟。
-selected = ["Stock10" "StockQR" "Trim10" "SplitQR" "FullQR"];
+selected = ["StockQR" "FullQR"];
 rows = {};
 for m=[min(p.sweep) max(p.sweep)]
     actual=p; actual.roll=m; actual.springScale=.95; actual.gravityScale=1.05; actual.delay=1;

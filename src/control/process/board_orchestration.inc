@@ -241,19 +241,17 @@ void Air_Process_Update(control_frame_t* frame) {
     precontact =
         (uint8_t)(active && air_param.compression_enabled &&
                   (air_detection.landing[0].elapsed > 0.0f || air_detection.landing[1].elapsed > 0.0f));
-    frame->landed = (uint8_t)(frame->landed && control_condition.valid && air_param.control_enabled &&
-                              lqr_debug.air_release_enable);
+    frame->landed = (uint8_t)(frame->landed && control_condition.valid && air_param.control_enabled);
     if (frame->landed) {
         rc_command.leg_length_target = 0.2f;
         frame->rc.leg_length_target = rc_command.leg_length_target;
     }
     if (active != was_active) {
-        lqr_state.pos = 0.0f;
-        lqr_state.pos_armed = 0u;
+        reset_normal14();
         lqr_state.yaw_target = lqr_state.x[LQR_X_PHI];
     }
     lqr_state.air_control = active;
-    lqr_state.air_release = (uint8_t)(active && lqr_debug.air_release_enable && !precontact);
+    lqr_state.air_release = (uint8_t)(active && !precontact);
     lqr_state.air_hip_max = air_param.hip_max;
     air_detection.applied = active;
 }
@@ -307,12 +305,13 @@ void Control_State_Update(control_frame_t* frame, uint8_t reset_velocity) {
         Slip_Reset(&slip_control);
         return;
     }
-    LQR_Velocity_Apply(&lqr_state, slip_control.velocity, MACHINE_LQR_DT);
+    lqr_state.ds_kf = slip_control.velocity;
+    lqr_state.x[LQR_X_DS] = slip_control.velocity;
+    lqr_state.x[LQR_X_S] = 0.0f;
 }
 
 uint8_t LQR_Engage_Update(control_frame_t* frame) {
     uint8_t ready;
-    lqr_debug_t saved_debug;
 
     ready = (uint8_t)(lqr_state.valid && (control_condition.condition == CONTROL_FALLEN
                                               ? frame->nonfallen_drive_permit
@@ -321,22 +320,21 @@ uint8_t LQR_Engage_Update(control_frame_t* frame) {
         lqr_running = 0u;
     } else if (!lqr_running) {
         if (fallen_process_control.lifecycle.recovered) {
-            saved_debug = lqr_debug;
             LQR_Init(&lqr_state);
-            lqr_debug = saved_debug;
             Control_State_Update(frame, 1u);
             fallen_process_control.lifecycle.recovered = 0u;
         }
-        lqr_running = LQR_Enable_Latch(&lqr_state, &frame->rc);
-        if (lqr_running) {
-            Leg_Balance_Reset(&leg_balance);
-        }
+        LQR_Enable_Latch(&lqr_state, &frame->rc);
+        Leg_Balance_Reset(&leg_balance);
+        reset_normal14();
+        lqr_running = true;
     }
     return lqr_running;
 }
 
 void LQR_Idle(void) {
-    Motion_Guard_Reset(&motion_guard);
+    reset_normal14();
+    motion_guard = {};
     lqr_running = 0u;
     Leg_Balance_Reset(&leg_balance);
     lqr_state.air_control = 0u;
@@ -345,11 +343,9 @@ void LQR_Idle(void) {
 }
 
 void Control_Stair_Balance_Reset(void) {
-    lqr_debug_t saved = lqr_debug;
     LQR_Idle();
     Slip_Reset(&slip_control);
     LQR_Init(&lqr_state);
-    lqr_debug = saved;
     lqr_state.valid = 0u;
     Fallen_Process_Init(&stair_normal_control);
 }
@@ -433,34 +429,30 @@ void Compute_Stair(control_frame_t* frame, torque_output_t* torque) {
 }
 
 void Compute_LQR(const control_frame_t* frame, torque_output_t* torque) {
-    rc_command_t command;
-
-    command = frame->rc;
+    Torque_Output_Clear(torque);
+    rc_command_t command = frame->rc;
     if (lqr_state.air_control) {
         command.velocity_target = 0.0f;
         command.yaw_rate_target = 0.0f;
     }
-    if (!LQR_Target_Update(&lqr_state, &command)) {
+    if (!lqr_state.valid || !LQR_Reference_Update(&lqr_state, &command))
+        return;
+    if (!lqr_state.air_control) {
+        compute_normal14(*torque);
         return;
     }
-    if (!lqr_state.valid) {
-        return;
+
+    // 空中保留原轮矩归零、腿摆限幅和预接触处理，腿摆系数来自同一张联合表。
+    motion_guard = {};
+    lqr14::Input in{};
+    std::copy_n(lqr_state.x, LQR_X_NUM, in.x.begin());
+    std::copy_n(lqr_state.target, LQR_X_NUM, in.target.begin());
+    std::copy_n(lqr_state.len, 2, in.length.begin());
+    float tp[2]{};
+    if (bank.airSwing(in, lqr_state.air_hip_max, tp)) {
+        torque->valid = Leg_Air_Output(&leg_balance, &lqr_state, &frame->left, &frame->right,
+                                       &frame->compensation, tp, MACHINE_LQR_DT, torque);
     }
-    LQR_Control_Update(&lqr_state,
-                       (uint8_t)(control_condition.valid && control_condition.condition == CONTROL_NORMAL));
-    if (!lqr_state.gain_valid) {
-        return;
-    }
-    torque->valid = Leg_Balance_Compute(
-        &leg_balance,
-        &lqr_state,
-        &frame->left,
-        &frame->right,
-        &frame->compensation,
-        &lqr_debug,
-        (uint8_t)(control_condition.valid && control_condition.condition == CONTROL_NORMAL),
-        MACHINE_LQR_DT,
-        torque);
 }
 
 uint8_t Compute_LQR_Recovery_Handoff(control_frame_t* frame,

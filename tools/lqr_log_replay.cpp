@@ -160,19 +160,6 @@ int main(int argc, char** argv) {
             values(p.spring_delta);
             values(p.gravity_delta);
             std::fprintf(out, ",%.9g,%.9g,%.9g\n", error, addition, request.leg_length);
-            OutputRecord submitted;
-            submitted.dispatched = true;
-            submitted.withdrawn = integer("withdrawn");
-            submitted.fault_latched = integer("output_fault");
-            submitted.applied.valid = integer("applied_valid");
-            const auto mask = integer("accepted_mask");
-            for (unsigned i = 0; i < 5; ++i)
-                submitted.accepted[i] = bool(mask & (1LL << i));
-            for (unsigned i = 0; i < 4; ++i)
-                submitted.applied.hips[i] = number("applied_tau" + std::to_string(i));
-            for (unsigned i = 0; i < 2; ++i)
-                submitted.applied.wheels[i] = number("applied_w" + std::to_string(i));
-            controller.submission(submitted);
             if (auto reset = controller.take_length_reset()) {
                 request.leg_length = *reset;
                 ++resets;

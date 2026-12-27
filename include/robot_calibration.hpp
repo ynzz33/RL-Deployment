@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace direct {
-// 旧车 99ca4bd 的物理标定快照；RL 模型符号和默认姿态由控制配置单独管理。
+// 以旧车 99ca4bd 为基础，轮半径采用 5800H 现车配置。RL 模型符号和默认姿态单独管理。
 struct ChassisCalibration {
     static constexpr float hip_position_max = 3.14159f;
     static constexpr float hip_velocity_max = 45.0f;
@@ -11,7 +11,7 @@ struct ChassisCalibration {
     static constexpr float hip_mit_torque_max = 54.0f;
     static constexpr float hip_torque_limit = 40.0f;
     static constexpr float upper_length = 0.21f, lower_length = 0.25f;
-    static constexpr float wheel_reduction = 15.3333333f, wheel_radius = 0.0525f;
+    static constexpr float wheel_reduction = 15.3333333f, wheel_radius = 0.060f; // m
     static constexpr float wheel_torque_max = 6.0f * (wheel_reduction / 19.2f);
     inline static constexpr std::array<float, 4> hip_zero{0.476998f, 1.974491f, 0.476998f, 1.974491f};
     inline static constexpr std::array<int, 4> hip_feedback_sign{1, 1, -1, -1};

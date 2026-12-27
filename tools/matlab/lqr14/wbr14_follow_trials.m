@@ -8,12 +8,12 @@ track=o; track.common=1; track.diff=1; track.support=0;
 allCross=o; allCross.common=1; allCross.diff=1;
 otherPark=o;
 if o.park==1, otherPark.park=1/sqrt(bank.weights(1));else,otherPark.park=1;end
-options={base,base,justQ,track,allCross,otherPark,o,ramp};
-labels=["Stock10" "StockQR" "Weights" "Track" "AllCross" "OtherPark" "Follow" "Limited"];
+options={base,justQ,track,allCross,otherPark,o,ramp};
+labels=["StockQR" "Weights" "Track" "AllCross" "OtherPark" "Follow" "Limited"];
 part=cell(numel(p.sweep),1);
 for j=1:numel(p.sweep)
     a=p; a.roll=p.sweep(j);
-    if a.roll==p.roll, ix=1:8;else,ix=[1 2 7 8];end
+    if a.roll==p.roll, ix=1:7;else,ix=[1 6 7];end
     rows=cell(numel(cases),numel(ix));
     for k=1:numel(ix)
         id=ix(k);
@@ -36,7 +36,7 @@ end
 summary=vertcat(part{:});
 % 额外检查：速度平台、撤杆后 3.6 s。速度权重单改组保留原位置/原腿角/原支撑力。
 levels=[.205 .235 .275];
-rows=cell(6,6); ix=[1 2 3 4 7 8];
+rows=cell(6,5); ix=[1 2 3 6 7];
 for i=1:6
     h=levels(ceil(i/2));v=(-1)^(i+1);
     t=wbr14_drive_case(p,h,v,6,3.6);
@@ -53,7 +53,7 @@ long=vertcat(rows{:});
 fprintf('Cruise/stop suite done\n');
 
 % 末轮对象偏差独立于指令。合成误差用于压力测试，不是历史日志拟合。
-rows=cell(2,7,4);ix=[1 2 7 8];
+rows=cell(2,7,3);ix=[1 6 7];
 for inertiaID=1:2
     a=p; a.delay=1; a.springScale=.95; a.gravityScale=1.05;
     if inertiaID==1, a.roll=min(p.sweep); else, a.roll=max(p.sweep); end
@@ -112,7 +112,7 @@ end
 extra=vertcat(rows{:});
 assert(all(summary.hipPeakNm<=p.hipLimit & summary.wheelPeakNm<=p.wheelLimit));
 for i=[5 8 9 11]
-    for k=[7 8]
+    for k=[6 7]
         [~,ref]=wbr14_sim(p,bank,cases(i),"StockQR",4,options{k});
         delta=max(abs(traces.(cases(i).name).(labels(k)).state-ref.state),[],2);
         assert(delta(13)<1e-4 && delta(11)<1e-4 && delta(2)<1e-3);
@@ -122,6 +122,5 @@ end
 
 function [bb,method] = design(id,bank,old)
 method="StockQR"; bb=bank;
-if id<=2, bb=old;end
-if id==1, method="Stock10";end
+if id==1, bb=old;end
 end

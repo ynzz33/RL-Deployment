@@ -59,39 +59,12 @@ int main() {
                 a.lqr.reference.leg_trim[i0], b.lqr.reference.leg_trim[i0], "machine.lqr.reference.leg_trim");
         }
         same(a.lqr.reference.pitch_trim, b.lqr.reference.pitch_trim, "machine.lqr.reference.pitch_trim");
-        same(a.lqr.reference.yaw_hold, b.lqr.reference.yaw_hold, "machine.lqr.reference.yaw_hold");
-        same(a.lqr.reference.yaw_rate_hold,
-             b.lqr.reference.yaw_rate_hold,
-             "machine.lqr.reference.yaw_rate_hold");
-        same(a.lqr.position_hold.pos_target,
-             b.lqr.position_hold.pos_target,
-             "machine.lqr.position_hold.pos_target");
-        same(a.lqr.position_hold.pos_reset_dist,
-             b.lqr.position_hold.pos_reset_dist,
-             "machine.lqr.position_hold.pos_reset_dist");
-        same(a.lqr.position_hold.pos_arm_vel,
-             b.lqr.position_hold.pos_arm_vel,
-             "machine.lqr.position_hold.pos_arm_vel");
-        same(a.lqr.position_hold.pos_leg_tol,
-             b.lqr.position_hold.pos_leg_tol,
-             "machine.lqr.position_hold.pos_leg_tol");
-        same(
-            a.lqr.position_hold.pos_hold, b.lqr.position_hold.pos_hold, "machine.lqr.position_hold.pos_hold");
         for (unsigned i1 = 0; i1 < 4; ++i1) {
             same(a.lqr.filter.lpf_alpha[i1], b.lqr.filter.lpf_alpha[i1], "machine.lqr.filter.lpf_alpha");
         }
-        same(a.lqr.roll_height.leg_force_min,
-             b.lqr.roll_height.leg_force_min,
-             "machine.lqr.roll_height.leg_force_min");
         same(a.lqr.roll_height.length_ref_accel_max,
              b.lqr.roll_height.length_ref_accel_max,
              "machine.lqr.roll_height.length_ref_accel_max");
-        same(a.lqr.roll_height.roll_height_bias_common_max,
-             b.lqr.roll_height.roll_height_bias_common_max,
-             "machine.lqr.roll_height.roll_height_bias_common_max");
-        same(a.lqr.roll_height.roll_height_bias_diff_max,
-             b.lqr.roll_height.roll_height_bias_diff_max,
-             "machine.lqr.roll_height.roll_height_bias_diff_max");
         for (unsigned i2 = 0; i2 < 2; ++i2) {
             same(a.lqr.roll_height.support_force[i2],
                  b.lqr.roll_height.support_force[i2],
@@ -114,10 +87,6 @@ int main() {
         same(a.lqr.pd.roll.max_output, b.lqr.pd.roll.max_output, "machine.lqr.pd.roll.max_output");
         same(
             a.lqr.pd.roll.integral_limit, b.lqr.pd.roll.integral_limit, "machine.lqr.pd.roll.integral_limit");
-        same(a.lqr.output.wheel_enable, b.lqr.output.wheel_enable, "machine.lqr.output.wheel_enable");
-        same(a.lqr.output.leg_swing_enable,
-             b.lqr.output.leg_swing_enable,
-             "machine.lqr.output.leg_swing_enable");
         same(a.stair.mode, b.stair.mode, "machine.stair.mode");
         same(a.stair.detection.confirmed, b.stair.detection.confirmed, "machine.stair.detection.confirmed");
         same(a.stair.detection.minimum_length,
@@ -310,7 +279,9 @@ int main() {
             a.rl.timing.ready_timeout_ms, b.rl.timing.ready_timeout_ms, "machine.rl.timing.ready_timeout_ms");
         same(a.wheel.dji_gear_ratio, b.wheel.dji_gear_ratio, "machine.wheel.dji_gear_ratio");
         same(a.wheel.dji_trq_clamp, b.wheel.dji_trq_clamp, "machine.wheel.dji_trq_clamp");
-        same(a.wheel.wheel_r, b.wheel.wheel_r, "machine.wheel.wheel_r");
+        same(a.wheel.wheel_r, b.wheel.wheel_r, "reference wheel radius");
+        same(a.wheel.wheel_r, 0.060f, "direct wheel radius");
+        same(a.wheel.wheel_r, direct::ChassisCalibration::wheel_radius, "shared wheel radius");
         for (unsigned i19 = 0; i19 < MACHINE_WHEEL_NUM; ++i19) {
             same(a.wheel.dji_sign[i19].fb, b.wheel.dji_sign[i19].fb, "machine.wheel.dji_sign.fb");
             same(a.wheel.dji_sign[i19].out, b.wheel.dji_sign[i19].out, "machine.wheel.dji_sign.out");

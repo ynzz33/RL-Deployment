@@ -17,13 +17,6 @@ add_library(board_reference STATIC
     gas_spring.cpp
     gravity_comp.cpp
     leg_compensation.cpp
-    lqr_balance.cpp
-    lqr_gain_table.cpp
-    lqr_gain_big.cpp
-    leg_balance.cpp
-    roll_height_balance.cpp
-    roll_height_model.cpp
-    motion_guard.cpp
     machine_config.c
 )
 target_include_directories(board_reference PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../src")

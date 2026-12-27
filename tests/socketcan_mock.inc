@@ -942,7 +942,6 @@ void native_socket_cases() {
             });
             auto t=core.tick(in.feedback,in.request);
             auto out=output.apply(t,*f.devices,&f.stopping);
-            core.notify_output_result(out);
             return std::make_pair(t,out);
         };
         auto a=step(false,2,0);

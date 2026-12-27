@@ -80,35 +80,20 @@ static const machine_cfg_t machine_big = {
     /* IMU安装映射；只迁移，不改标定 */
     .lqr = {
         /* 向心前馈：mass kg、track/height_offset m、gain倍率 */
-        .turn_comp = {25.544f, 0.42551f , 0.07113f, 0.2f},
+        .turn_comp = {25.544f, 0.42551f, 0.060f + 0.01863f, 0.2f},
         .motion_guard = {MACHINE_MOTION_GUARD_ENABLE, 0.70f, 3.0f}, /* 试用包线；放宽rad/s² */
-        /* 十态姿态参考rad及yaw反馈开关 */
         .reference = {
             .leg_trim = {-0.0f, -0.0f},
             .pitch_trim = 0.0f * (3.14159265358979323846f / 180.0f),
-            .yaw_hold = 1u,
-            .yaw_rate_hold = 1u,
-        }, /* 十态姿态参考及偏航反馈开关 */
-        /* 停车位置保持：距离m、速度m/s、角度rad */
-        .position_hold = {
-            .pos_target = 0.17f,
-            .pos_reset_dist = 3.5f,
-            .pos_arm_vel = 0.15f,
-            .pos_leg_tol = 0.15f,
-            .pos_hold = 1u,
-        }, /* 停车位置保持；m、m/s、rad */
+        },
         /* 1kHz低通α：pitch/yaw/roll角速度、高度速度 */
         .filter = {
             .lpf_alpha = {0.6f, 0.6f, 0.01f, 0.30f},
         }, /* 状态低通，顺序见结构体 */
-        /* 四态：轴向力/偏置N，参考加速度m/s² */
         .roll_height = {
-            .leg_force_min = -10.0f,
             .length_ref_accel_max = 1.0f,
-            .roll_height_bias_common_max = 150.0f,
-            .roll_height_bias_diff_max = 40.0f,
             .support_force = {25.544f * 9.81f * 0.5f, 25.544f * 9.81f * 0.5f},
-        }, /* 四态轴向/高度控制；N、m/s² */
+        },
         /* 原PD：左右腿长度输出N，roll差动力N，Kd原换算口径不变 */
         .pd = {
             .leg_len = {
@@ -117,11 +102,6 @@ static const machine_cfg_t machine_big = {
         },
             .roll = { .kp = 600.0f, .ki = 0.0f, .kd = 100.0f, .max_output = 5000.0f, .integral_limit = 0.0f },
         }, /* 原腿长/roll PD；参数口径保持 */
-        /* 十态轮/腿摆矩输出开关 */
-        .output = {
-            .wheel_enable = 1u,
-            .leg_swing_enable = 1u,
-        }, /* 十态输出通道选择 */
     }, /* lqr */
     /* RL观测、动作、恢复及新鲜度 */
     /* 作者批准AUTO首轮：LHX目标，控制参数与自起同源，实机越阶待验证。 */
@@ -169,7 +149,6 @@ static const machine_cfg_t machine_big = {
         .quat_src  = {1, 0, 2},
         .quat_sign = {-1, 1, 1},
     },
-    /* 十态平衡及腿长/roll控制 */
     .rl = {
         .motor_sign = {1, 1, -1, -1, 1, -1},
         .motor_zero = {0.0f, 0.0f, 0.0f, 0.0f},
@@ -210,7 +189,7 @@ static const machine_cfg_t machine_big = {
     .wheel = {
         .dji_gear_ratio = 15.3333333f,
         .dji_trq_clamp = (0.30f * 20.0f) * (15.3333333f / 19.2f),
-        .wheel_r = 0.0525f,
+        .wheel_r = 0.060f,
         .dji_sign = {{-1, -1}, {1, 1}},
         .dji_bus = 3,
     }, /* 轮驱动：型号、传动、限矩、总线和标定 */

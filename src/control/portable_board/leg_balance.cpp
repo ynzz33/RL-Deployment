@@ -1,13 +1,14 @@
-/*
- * 生成腿长轨迹，NORMAL用四态腿长/横滚反馈求轴向力，其他路径按条件使用PD或释放。
- * 组合轴向力、十态LQR摆矩和轮矩，映射四髋后加入选定补偿并限矩，填候选输出。
- */
-
 #include "leg_balance.hpp"
 #include "robot/config/board_parameters.hpp"
-
 #include <math.h>
 #include <string.h>
+
+void Leg_Height_Reset(leg_balance_t* lb) {
+    lb->height_valid = 0;
+    lb->height_trim = 0;
+    LPF_Init(&lb->lpf_omg_roll, machine->lqr.filter.lpf_alpha[2]);
+    LPF_Init(&lb->lpf_height_rate, machine->lqr.filter.lpf_alpha[3]);
+}
 
 /* PD实例仅供非NORMAL调用；正常模式不使用。 */
 void Leg_Balance_Init(leg_balance_t* lb) {
@@ -29,11 +30,11 @@ void Leg_Balance_Init(leg_balance_t* lb) {
                     machine->lqr.pd.roll.kp,
                     0.0f,
                     machine->lqr.pd.roll.kd * MACHINE_LQR_DT);
-    Roll_Height_Reset(&lb->roll_height);
+    Leg_Height_Reset(lb);
 }
 
 /*
- * 清非NORMAL PD历史、四态观测/输出、力/摆矩、补偿和轨迹斜坡，保留配置。
+ * 清非NORMAL PD历史、高度滤波、力/摆矩、补偿和轨迹斜坡，保留配置。
  * 进入/退出轴向释放都会调用；退出时下一拍从实测重新播种给定。
  */
 void Leg_Balance_Reset(leg_balance_t* lb) {
@@ -52,57 +53,13 @@ void Leg_Balance_Reset(leg_balance_t* lb) {
     }
     memset(lb->F, 0, sizeof(lb->F));
     memset(lb->Tp, 0, sizeof(lb->Tp));
-    memset(&lb->cmd, 0, sizeof(lb->cmd));
+    memset(lb->wheel, 0, sizeof(lb->wheel));
     memset(&lb->compensation, 0, sizeof(lb->compensation));
     memset(lb->length_ramp, 0, sizeof(lb->length_ramp));
     memset(lb->length_ref_rate, 0, sizeof(lb->length_ref_rate));
     lb->length_ref_ready = 0u;
-    lb->turn_ff = 0.0f;
     lb->air_release = 0u;
-    Roll_Height_Reset(&lb->roll_height);
-}
-
-/*
- * 先把本腿F/Tp用雅可比映射成两髋基础力矩，再统一组合弹簧/重力并限幅。
- * 补偿前F/Tp记录在lb，输出电机力矩已包含补偿；两种量不能直接混作同一受力值。
- * 轮输出这里只夹物理力矩，发送电流与输出极性在dji驱动统一处理。
- */
-static uint8_t Leg_Balance_Output(leg_balance_t* lb,
-                                  const leg_state_t* leg_l,
-                                  const leg_state_t* leg_r,
-                                  const float F[2],
-                                  const float Tp[2],
-                                  const float wheel[2],
-                                  const leg_compensation_values_t* values,
-                                  const lqr_runtime_config_t* config,
-                                  torque_output_t* torque) {
-    float base_dm[4];
-    memset(&lb->cmd, 0, sizeof(lb->cmd)); /* 失败时与零力矩一致 */
-    memset(&lb->compensation, 0, sizeof(lb->compensation));
-    if (!Leg_Force_Map_Forward(leg_l, F[0], Tp[0], &base_dm[0]) ||
-        !Leg_Force_Map_Forward(leg_r, F[1], Tp[1], &base_dm[2])) {
-        return 0u;
-    }
-    if (!Leg_Compensation_Apply_Mode(&values->spring,
-                                     &values->gravity,
-                                     base_dm,
-                                     config->trq_max_hip,
-                                     (uint8_t)!lb->air_release,
-                                     torque->dm,
-                                     &lb->compensation)) {
-        return 0u;
-    }
-    lb->F[0] = F[0];
-    lb->F[1] = F[1];
-    lb->Tp[0] = Tp[0];
-    lb->Tp[1] = Tp[1];
-
-    /* 轮扭矩 (输出极性在 dji.c 驱动边界统一处理) */
-    torque->dji[DJI_MOTOR_WHEEL_LFT] = clampf(wheel[0], -config->trq_max_wheel, config->trq_max_wheel);
-    torque->dji[DJI_MOTOR_WHEEL_RGT] = clampf(wheel[1], -config->trq_max_wheel, config->trq_max_wheel);
-    lb->cmd = *torque;
-    lb->cmd.valid = 1u;
-    return 1u;
+    Leg_Height_Reset(lb);
 }
 
 /* NORMAL参考：速度/加速度有界，离散制动距离避免到位时强行切断速度。
@@ -134,106 +91,97 @@ static float Normal_Length_Target_Update(
     return ramp->out;
 }
 
-/* 先推进长度参考，再求轴向力并组合LQR摆矩/轮矩；映射髋力矩后叠加补偿和限幅。 */
-uint8_t Leg_Balance_Compute(leg_balance_t* lb,
-                            const lqr_state_t* st,
-                            const leg_state_t* leg_l,
-                            const leg_state_t* leg_r,
-                            const leg_compensation_values_t* values,
-                            const lqr_runtime_config_t* config,
-                            uint8_t normal_mode,
-                            float dt,
-                            torque_output_t* torque) {
-    float F[2];
-    float Tp[2];
-    float wheel[2];
-    float length[2];
-    float target[2];
-    float height;
+uint8_t Leg_Normal_Reference(leg_balance_t* lb, lqr_state_t* st,
+                             const leg_state_t* left, const leg_state_t* right, float dt) {
+    if (lb->air_release)
+        Leg_Balance_Reset(lb);
+    const float* length = st->len;
+    for (uint8_t i = 0u; i < 2u; ++i) {
+        if (!lb->length_ref_ready) {
+            Ramp_Reset(&lb->length_ramp[i], length[i]);
+            lb->length_ref_rate[i] = 0.0f;
+        } else {
+            const float next = Normal_Length_Target_Update(&lb->length_ramp[i],
+                                                           &lb->length_ref_rate[i],
+                                                           st->leg_length_target[i],
+                                                           machine->rc.len_rate,
+                                                           machine->lqr.roll_height.length_ref_accel_max,
+                                                           dt);
+            if (!isfinite(next) || !isfinite(lb->length_ref_rate[i]))
+                return 0u;
+        }
+    }
+    lb->length_ref_ready = 1u;
+    const float height = 0.5f * (length[0] + length[1]) + machine->lqr.turn_comp.height_offset;
+    const float turn = machine->lqr.turn_comp.gain * machine->lqr.turn_comp.mass * height * st->ds_kf *
+                       st->x[LQR_X_DPHI] / machine->lqr.turn_comp.track;
+    const leg_state_t* legs[2] = {left, right};
+    float projection = 0, velocity = 0, target = 0, rate = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned j = i == 0 ? LQR_X_THL : LQR_X_THR;
+        const float ct = cosf(st->x[j]);
+        projection += length[i] * ct;
+        velocity += legs[i]->output.d_virtual_leg_length * ct - length[i] * sinf(st->x[j]) * st->x[j + 1];
+        const float ref = cosf(st->target[j]);
+        target += lb->length_ramp[i].out * ref;
+        rate += lb->length_ref_rate[i] * ref;
+    }
+    const float cr = cosf(st->roll);
+    const float dh = 0.5f * (cr * velocity - sinf(st->roll) * st->roll_rate * projection);
+    st->x[LQR_X_ROLL] = st->roll;
+    st->x[LQR_X_DROLL] = LPF_Update(&lb->lpf_omg_roll, st->roll_rate);
+    st->x[LQR_X_HEIGHT] = 0.5f * cr * projection;
+    st->x[LQR_X_DHEIGHT] = LPF_Update(&lb->lpf_height_rate, dh);
+    st->target[LQR_X_ROLL] = st->target[LQR_X_DROLL] = 0;
+    st->target[LQR_X_HEIGHT] = 0.5f * target;
+    st->target[LQR_X_DHEIGHT] = 0.5f * rate;
+    if (!isfinite(st->x[LQR_X_HEIGHT]) || !isfinite(dh) || !isfinite(target) || !isfinite(rate)) {
+        Leg_Height_Reset(lb);
+        return 0u;
+    }
+    lb->height_trim = 0;
+    if (MACHINE_HEIGHT_TRIM_ENABLE) {
+        const float fraction = clampf((st->target[LQR_X_HEIGHT] - 0.14f) / (0.33f - 0.14f), 0.0f, 1.0f);
+        lb->height_trim = MACHINE_HEIGHT_TRIM_LOW_N + fraction * (MACHINE_HEIGHT_TRIM_HIGH_N - MACHINE_HEIGHT_TRIM_LOW_N);
+    }
+    for (unsigned i = 0; i < 2; ++i)
+        lb->base_force[i] = machine->lqr.roll_height.support_force[i] + lb->height_trim + (i == 0 ? -turn : turn);
+    lb->height_valid = 1;
+    return 1u;
+}
 
-    lb->turn_ff = 0.0f;
-    length[0] = leg_l->output.virtual_leg_length;
-    length[1] = leg_r->output.virtual_leg_length;
-    target[0] = st->leg_length_target[0];
-    target[1] = st->leg_length_target[1];
-
+uint8_t Leg_Air_Output(leg_balance_t* lb, const lqr_state_t* st,
+                       const leg_state_t* left, const leg_state_t* right,
+                       const leg_compensation_values_t* values, const float Tp[2], float dt,
+                       torque_output_t* torque) {
     if (lb->air_release != st->air_release) {
         Leg_Balance_Reset(lb);
         lb->air_release = st->air_release;
     }
-    F[0] = 0.0f;
-    F[1] = 0.0f;
-    if (!st->air_release) {
-        if (normal_mode) {
-            if (MACHINE_NORMAL_LEG_CONTROL == 1u && !Roll_Height_Available()) {
+    lb->length_ref_ready = 0;
+    const leg_state_t* legs[2] = {left, right};
+    float base[4]{};
+    if (!st->air_release)
+        PID_PD_Velocity_Update(&lb->roll, st->roll, 0.0f, st->roll_rate);
+    for (unsigned i = 0; i < 2; ++i) {
+        lb->F[i] = 0;
+        lb->Tp[i] = Tp[i];
+        lb->length_ref_rate[i] = 0;
+        if (!st->air_release) {
+            const float ref = Ramp_Target_Update(&lb->length_ramp[i], st->len[i], st->leg_length_target[i],
+                                                 machine->rc.len_rate, dt);
+            if (!isfinite(ref))
                 return 0u;
-            }
-            if (!lb->length_ref_ready) {
-                for (uint8_t i = 0u; i < 2u; i++) {
-                    Ramp_Reset(&lb->length_ramp[i], length[i]);
-                    lb->length_ref_rate[i] = 0.0f;
-                    target[i] = length[i];
-                }
-                lb->length_ref_ready = 1u;
-            } else {
-                for (uint8_t i = 0u; i < 2u; i++) {
-                    target[i] = Normal_Length_Target_Update(&lb->length_ramp[i],
-                                                            &lb->length_ref_rate[i],
-                                                            target[i],
-                                                            machine->rc.len_rate,
-                                                            machine->lqr.roll_height.length_ref_accel_max,
-                                                            dt);
-                }
-            }
-        } else {
-            lb->length_ref_ready = 0u;
-            lb->length_ref_rate[0] = 0.0f;
-            lb->length_ref_rate[1] = 0.0f;
-            target[0] =
-                Ramp_Target_Update(&lb->length_ramp[0], length[0], target[0], machine->rc.len_rate, dt);
-            target[1] =
-                Ramp_Target_Update(&lb->length_ramp[1], length[1], target[1], machine->rc.len_rate, dt);
+            PID_PD_Velocity_Update(&lb->leg_len[i], st->len[i], ref, legs[i]->output.d_virtual_leg_length);
+            lb->F[i] = lb->leg_len[i].position_mode_output + (i == 0 ? 1.f : -1.f) * lb->roll.position_mode_output +
+                       machine->lqr.roll_height.support_force[i];
         }
-        if (!isfinite(target[0]) || !isfinite(target[1]) || !isfinite(lb->length_ref_rate[0]) ||
-            !isfinite(lb->length_ref_rate[1])) {
+        if (!Leg_Force_Map_Forward(legs[i], lb->F[i], Tp[i], base + 2 * i))
             return 0u;
-        }
-
-        if (normal_mode) {
-            height = 0.5f * (length[0] + length[1]) + machine->lqr.turn_comp.height_offset;
-            lb->turn_ff = machine->lqr.turn_comp.gain * machine->lqr.turn_comp.mass * height * st->ds_kf *
-                          st->x[LQR_X_DPHI] / machine->lqr.turn_comp.track;
-        }
-        if (normal_mode && MACHINE_NORMAL_LEG_CONTROL == 1u) {
-            lb->roll_height.permit = 1u;
-            if (!Roll_Height_Update(
-                    &lb->roll_height, st, leg_l, leg_r, target, lb->length_ref_rate, lb->turn_ff)) {
-                return 0u;
-            }
-            F[0] = lb->roll_height.force[0];
-            F[1] = lb->roll_height.force[1];
-        } else {
-            Roll_Height_Reset(&lb->roll_height);
-            PID_PD_Velocity_Update(&lb->leg_len[0], length[0], target[0], leg_l->output.d_virtual_leg_length);
-            PID_PD_Velocity_Update(&lb->leg_len[1], length[1], target[1], leg_r->output.d_virtual_leg_length);
-            PID_PD_Velocity_Update(&lb->roll, st->roll, 0.0f, st->roll_rate);
-            F[0] = lb->leg_len[0].position_mode_output + lb->roll.position_mode_output +
-                   machine->lqr.roll_height.support_force[0] - lb->turn_ff;
-            F[1] = lb->leg_len[1].position_mode_output - lb->roll.position_mode_output +
-                   machine->lqr.roll_height.support_force[1] + lb->turn_ff;
-        }
-    } else {
-        Roll_Height_Reset(&lb->roll_height);
+        lb->wheel[i] = torque->dji[i] = 0;
     }
-    Tp[0] = -st->u[LQR_U_BL];
-    Tp[1] = -st->u[LQR_U_BR];
-    if (!config->leg_swing_enable) {
-        Tp[0] = 0.0f;
-        Tp[1] = 0.0f;
-    }
-    wheel[0] = config->wheel_enable ? st->u[LQR_U_WL] : 0.0f;
-    wheel[1] = config->wheel_enable ? st->u[LQR_U_WR] : 0.0f;
-
-    /* 3. 力域映射 + 限幅 */
-    return Leg_Balance_Output(lb, leg_l, leg_r, F, Tp, wheel, values, config, torque);
+    if (!Leg_Compensation_Apply_Mode(&values->spring, &values->gravity, base, machine->hip.dm_trq_clamp,
+                                     !st->air_release, torque->dm, &lb->compensation))
+        return 0u;
+    return 1u;
 }

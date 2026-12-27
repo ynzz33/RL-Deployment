@@ -72,6 +72,13 @@ void fixture(const std::string& path) {
 void numeric(const std::string& path, bool synthetic) {
     std::ifstream stream(path, std::ios::binary);
     lqr14::Bank bank(stream);
+    bool blocked = false;
+    try {
+        ChassisControl invalid({}, bank);
+    } catch (const std::invalid_argument&) {
+        blocked = true;
+    }
+    check(blocked, "a shadow fixture was accepted for live feedback");
     lqr14::Shadow a(bank), b(bank);
     lqr14::Input in;
     in.length = {.23, .23};
@@ -180,6 +187,170 @@ std::vector<std::string> split(const std::string& line) {
     return fields;
 }
 
+// 纵向历史只属于当前接地片段。正反向都检查短暂过零、锁点、转向和重新投入。
+void parking_logic() {
+    using lqr14::Phase;
+    for (double sign : {-1., 1.}) {
+        lqr14::Longitudinal state;
+        lqr14::Input in{};
+        in.x[1] = sign * 2.;
+        in.speed = in.target[1] = sign;
+        state.prepare(in);
+        check(in.phase == Phase::Drive && in.velocityWeight == 1. && in.x[0] == 0., "drive changed");
+        in.speed = in.target[1] = 0.;
+        for (int i = 1; i <= 200; ++i) {
+            state.prepare(in);
+            const double extra = (in.velocityWeight - 1.) * std::abs(in.x[1]);
+            check(in.phase == Phase::Brake && in.x[0] == 0. && in.target[0] == 0. && in.target[1] == 0. &&
+                      std::abs(extra - std::min(.01 * i, .18)) < 1e-12,
+                  "brake reference or slew");
+        }
+        in.x[1] = sign * .04;
+        for (int i = 0; i < 49; ++i)
+            state.prepare(in);
+        check(in.phase == Phase::Brake, "early capture");
+        in.x[1] = -sign * .12;
+        state.prepare(in);
+        in.x[1] = -sign * .02;
+        in.x[4] = .19; // 原腿角门槛不能冻结新位置。
+        for (int i = 0; i < 50; ++i) {
+            state.prepare(in);
+            check(in.phase == (i == 49 ? Phase::Hold : Phase::Brake) && in.x[0] == 0.,
+                  "capture did not restart at current position");
+        }
+        in.x[1] = sign * .25;
+        state.prepare(in);
+        check(in.phase == Phase::Hold && std::abs(in.x[0] - sign * .00025) < 1e-12,
+              "locked displacement frozen");
+        in.yawRate = in.target[3] = sign;
+        state.prepare(in);
+        check(in.phase == Phase::Drive && in.x[0] == 0. && in.velocityWeight == 1., "turn kept old origin");
+        in.yawRate = in.target[3] = 0.;
+        state.prepare(in);
+        check(in.phase == Phase::Brake && in.x[0] == 0., "turn release");
+        state.reset();
+        state.prepare(in);
+        check(in.x[0] == 0. && in.velocityWeight == 1., "re-entry retained extra braking");
+    }
+}
+
+void air_swing(const lqr14::Bank& bank) {
+    lqr14::Input in{};
+    in.length = {.342, .24};
+    in.x[4] = .115;
+    in.x[5] = -.34;
+    in.x[6] = -.088;
+    in.x[7] = .20;
+    lqr14::Shadow full(bank);
+    const auto y = full.step(in);
+    check(y.outsideGrid && in.length[0] == .342 && y.phase != lqr14::Phase::Invalid,
+          "table clipping changed measured length");
+    // 飞行只保留同一联合表的腿摆部分，改变其它状态不能改变两侧摆矩。
+    in.x[0] = .35;
+    in.x[1] = 1.3;
+    in.x[8] = -.25;
+    in.x[10] = .06;
+    in.x[12] = .34;
+    float tp[2]{};
+    for (const double limit : {.2, 40.}) {
+        check(bank.airSwing(in, limit, tp), "invalid air command");
+        for (unsigned j = 0; j < 2; ++j)
+            check(tp[j] == float(std::clamp(y.swing[j], -limit, limit)), "air sign, gain or limit");
+    }
+}
+
+// 用虚拟发送端核对实际 NORMAL 输出、退出和 CSV。检查两次驻车互不继承历史。
+void joint(const std::string& path) {
+    using lqr14::Phase;
+    parking_logic();
+    NewFile log("_joint.csv");
+    lqr14::Recorder recorder(path, log.path);
+    air_swing(recorder.bank());
+    ChassisConfig cfg;
+    ChassisControl core(cfg, recorder.bank());
+    MotorOutput output(cfg);
+    Sender sender;
+    unsigned count = 0, holds = 0;
+    Phase last = Phase::Invalid;
+    bool displaced = false;
+    for (unsigned i = 0; i <= 500; ++i) {
+        auto f = feedback(1000000000LL + i * 1000000LL);
+        auto r = command();
+        if (i < 120)
+            r.velocity = .4f;
+        if (i >= 110 && i < 175)
+            f.wheel_velocity.fill(6.f);
+        if (i >= 320 && i < 350)
+            r.yaw_rate = .5f;
+        const auto t = core.tick(f, r);
+        const auto* live = core.normal14();
+        if (i == 500)
+            sender.failNext = true;
+        const auto out = output.apply(t, sender);
+        if (out.fault_latched) {
+            core.notify_output_failure(out.fault_status);
+            check(i == 500 && out.withdrawn && out.disable_attempts == 4 && !core.normal14(),
+                  "failed submission retained feedback");
+            break;
+        }
+        if (t.process.route != BoardRoute::Normal || !t.candidate.valid) {
+            check(!live, "stale NORMAL candidate");
+            continue;
+        }
+        check(live && t.permit && out.applied.valid && out.dispatched, "missing live solution");
+        const auto& in = live->input;
+        const auto& y = live->command;
+        check(in.target[0] == 0. && in.target[1] == r.velocity && in.target[3] == r.yaw_rate &&
+                  y.velocityError == (in.x[1] - in.target[1]) * in.velocityWeight &&
+                  y.positionError == in.x[0], "reference or error mismatch");
+        if (r.velocity != 0 || r.yaw_rate != 0) {
+            check(y.phase == Phase::Drive && in.x[0] == 0. && in.velocityWeight == 1., "command delayed");
+        } else if (y.phase == Phase::Hold) {
+            if (last != Phase::Hold) {
+                check(in.x[0] == 0., "braking distance entered hold");
+                ++holds;
+            }
+            displaced |= in.x[0] > 0.;
+        } else {
+            check(y.phase == Phase::Brake && in.x[0] == 0. && in.velocityWeight > 1., "brake omitted");
+        }
+        for (unsigned j = 0; j < 2; ++j)
+            check(t.process.axial_force[j] == float(y.axial[j]) &&
+                      t.process.swing_torque[j] == float(y.swing[j]) &&
+                      t.candidate.wheels[j] == float(y.wheels[j]), "process did not use joint feedback");
+        for (unsigned j = 0; j < 4; ++j)
+            check(t.candidate.hips[j] == float(y.hips[j]), "hip command mismatch");
+        last = y.phase;
+        recorder.observe(core, f, t, out, i);
+        ++count;
+    }
+    const auto stats = recorder.finish();
+    check(holds == 2 && displaced && count > 350 && stats.written == count && !stats.writeErrors &&
+              !stats.invalid && !stats.dropped && !core.normal14(), "incomplete joint lifecycle");
+    std::ifstream csv(log.path);
+    std::string line;
+    std::getline(csv, line);
+    const auto header = split(line);
+    const auto index = [&](const char* key) {
+        const auto it = std::find(header.begin(), header.end(), key);
+        check(it != header.end(), "missing joint field");
+        return static_cast<size_t>(it - header.begin());
+    };
+    const auto weight = index("v_weight"), radius = index("wheel_radius_m"), active = index("active14");
+    const auto v = index("v"), cmd = index("cmd_v"), err = index("v_error");
+    unsigned rows = 0;
+    while (std::getline(csv, line)) {
+        const auto row = split(line);
+        check(row.size() == header.size() && row[active] == "1" &&
+                  std::abs(std::stod(row[radius]) - .06) < 1e-7 &&
+                  std::abs((std::stod(row[v]) - std::stod(row[cmd])) * std::stod(row[weight]) -
+                           std::stod(row[err])) < 1e-10, "misaligned joint CSV");
+        ++rows;
+    }
+    check(rows == count, "joint log length");
+    std::cout << "PASS joint drive, brake, capture, turn, recapture, withdrawal and CSV rows=" << rows << '\n';
+}
+
 void compare(const std::string& table, const char* keep) {
     NewFile log("_pairs.csv");
     const std::string csvPath = keep ? keep : log.path;
@@ -226,8 +397,6 @@ void compare(const std::string& table, const char* keep) {
             oldFrames.failNext = newFrames.failNext = true;
         const auto oa = a.apply(u, oldFrames);
         const auto ob = b.apply(w, newFrames);
-        original.notify_output_result(oa);
-        enabled.notify_output_result(ob);
         if (ob.fault_latched) {
             check(oa.fault_latched && ob.withdrawn && oa.withdrawn && ob.disable_attempts == 4 &&
                       oa.disable_attempts == 4,
@@ -246,7 +415,7 @@ void compare(const std::string& table, const char* keep) {
         lqr14::Input input;
         check(enabled.read_shadow_input(f.now_ns, input), "normal input missing");
         check(!enabled.read_shadow_input(f.now_ns - 1, input), "stale observation");
-        check(input.x[1] == enabled.lqr_state().state[1] && input.x[12] == w.process.height_estimate &&
+        check(input.x[1] == enabled.normal14()->input.x[1] && input.x[12] == w.process.height_estimate &&
                   input.speed == r.velocity && input.yawRate == r.yaw_rate &&
                   input.reference[0] == w.process.length_target[0] &&
                   input.length[1] == w.process.measured_length[1],
@@ -264,7 +433,7 @@ void compare(const std::string& table, const char* keep) {
                       "leg angle must be in world frame");
             asymmetric = true;
         }
-        // 将同一份力映射和补偿代回原 F/Tp，逐髋复原 10+4 指令。不可复用旁路作为基准。
+        // 将力映射和补偿代回 F/Tp，独立核对四髋指令。
         for (unsigned j = 0; j < 4; ++j) {
             const double torque = input.forceMap[j] * w.process.axial_force[j / 2] +
                                   input.torqueMap[j] * w.process.swing_torque[j / 2] + input.spring[j] +
@@ -348,7 +517,6 @@ void burst(const std::string& table) {
     Sender sender;
     MotorOutput output;
     const auto result = output.apply(t, sender);
-    core.notify_output_result(result);
     check(result.applied.valid && result.dispatched, "burst fixture");
     constexpr unsigned count = 8192;
     const auto start = std::chrono::steady_clock::now();
@@ -405,6 +573,10 @@ void scheduled(const std::string& table) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "joint") {
+            joint(argv[2]);
+            return 0;
+        }
         NewFile mock("_fixture.bin");
         if (argc == 1)
             fixture(mock.path);

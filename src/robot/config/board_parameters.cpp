@@ -95,22 +95,13 @@ static const machine_cfg_t machine_big = [] {
     value.rc.yaw_max = 5.0f;
     value.rc.len_init = 0.15f;
     value.rc.len_rate = 1.3f;
-    Assign_Board_Parameter(value.lqr.turn_comp, {25.544f, 0.42551f, 0.07113f, 0.2f});
+    Assign_Board_Parameter(value.lqr.turn_comp,
+                           {25.544f, 0.42551f, direct::ChassisCalibration::wheel_radius + 0.01863f, 0.2f});
     Assign_Board_Parameter(value.lqr.motion_guard, {MACHINE_MOTION_GUARD_ENABLE, 0.70f, 3.0f});
     Assign_Board_Parameter(value.lqr.reference.leg_trim, {-0.0f, -0.0f});
     value.lqr.reference.pitch_trim = 0.0f * (3.14159265358979323846f / 180.0f);
-    value.lqr.reference.yaw_hold = 1u;
-    value.lqr.reference.yaw_rate_hold = 1u;
-    value.lqr.position_hold.pos_target = 0.17f;
-    value.lqr.position_hold.pos_reset_dist = 3.5f;
-    value.lqr.position_hold.pos_arm_vel = 0.15f;
-    value.lqr.position_hold.pos_leg_tol = 0.15f;
-    value.lqr.position_hold.pos_hold = 1u;
     Assign_Board_Parameter(value.lqr.filter.lpf_alpha, {0.6f, 0.6f, 0.01f, 0.30f});
-    value.lqr.roll_height.leg_force_min = -10.0f;
     value.lqr.roll_height.length_ref_accel_max = 1.0f;
-    value.lqr.roll_height.roll_height_bias_common_max = 150.0f;
-    value.lqr.roll_height.roll_height_bias_diff_max = 40.0f;
     Assign_Board_Parameter(value.lqr.roll_height.support_force,
                            {25.544f * 9.81f * 0.5f, 25.544f * 9.81f * 0.5f});
     value.lqr.pd.leg_len[0].kp = 2200.0f;
@@ -128,8 +119,6 @@ static const machine_cfg_t machine_big = [] {
     value.lqr.pd.roll.kd = 100.0f;
     value.lqr.pd.roll.max_output = 5000.0f;
     value.lqr.pd.roll.integral_limit = 0.0f;
-    value.lqr.output.wheel_enable = 1u;
-    value.lqr.output.leg_swing_enable = 1u;
     value.stair.mode = STAIR_MODE_AUTO;
     value.stair.detection.confirmed = 1u;
     value.stair.detection.minimum_length = 0.3f;

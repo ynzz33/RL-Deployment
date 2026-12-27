@@ -67,7 +67,7 @@ class ControlLoop {
 public:
     using RecordSink = std::function<void(const ControlRecord&)>;
 
-    explicit ControlLoop(const ChassisConfig& config = {}, const lqr14::Bank* bank = nullptr)
+    explicit ControlLoop(const ChassisConfig& config = {}, const lqr14::Bank& bank = lqr14::Bank::installed())
         : core_(config, bank), motors_(config) {
     }
 

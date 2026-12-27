@@ -1,14 +1,15 @@
 #pragma once
-#include "control/lqr/lqr_controller.hpp"
+#include "control/lqr/lqr14_normal.hpp"
+#include "robot/estimation/feedback_estimator.hpp"
+#include "process_status.hpp"
 #include <memory>
 #include "manual_bench_permit.hpp"
 
 namespace direct::control {
-struct OutputRecord;
-
 class BoardController {
 public:
-    explicit BoardController(const ChassisConfig&);
+    // NORMAL 由完整联合十四态控制。表的生命周期须覆盖控制器。
+    explicit BoardController(const ChassisConfig&, const lqr14::Bank& bank = lqr14::Bank::installed());
     ~BoardController();
     // 清空实例内部的过程历史与控制状态。
     void reset();
@@ -22,13 +23,11 @@ public:
                                     const EstimatedFeedback&,
                                     const ControlRequest&,
                                     const ManualBenchPermit&);
-    const LqrState& state() const;
-    // 时间戳必须与已完成的正常平衡拍相符。只在原输出处理之后使用。
+    // 只读本拍正常平衡快照，不重新推进观测器或驻车历史。
     bool read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept;
+    const lqr14::NormalFrame* normal14() const noexcept;
     const BoardDiagnostics& diagnostics() const;
     bool waiting() const;
-    // 消费实际发送记录，确认过程输出的提交结果。
-    void submission(const OutputRecord&);
     // 取走一次性腿长目标重置请求，单位 m。
     std::optional<float> take_length_reset();
 

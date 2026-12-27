@@ -5,8 +5,8 @@
 #include <chrono>
 
 namespace direct::control {
-ChassisControl::ChassisControl(const ChassisConfig& config, const lqr14::Bank* bank)
-    : config_(config), estimator_(config), lqr_(config), rl_(config), jump_switch_(config.rl.jump_policy),
+ChassisControl::ChassisControl(const ChassisConfig& config, const lqr14::Bank& bank)
+    : config_(config), estimator_(config), lqr_(config, bank), rl_(config), jump_switch_(config.rl.jump_policy),
       safety_(config) {
     if (config.upper_length <= 0 || config.lower_length <= 0 || config.wheel_reduction <= 0 ||
         config.min_leg_length <= 0 || config.max_leg_length < config.min_leg_length ||
@@ -14,8 +14,6 @@ ChassisControl::ChassisControl(const ChassisConfig& config, const lqr14::Bank* b
         config.active_dm_timeout_ns <= 0 || config.dji_timeout_ns <= 0 || config.rl.ready_timeout_ns <= 0 ||
         config.rl.terminal_timeout_ns <= 0)
         throw std::invalid_argument("Invalid chassis geometry or timing configuration");
-    if (bank)
-        feedback14_.emplace(*bank);
     reset();
 }
 
@@ -28,8 +26,6 @@ void ChassisControl::clear_session() {
     fallen_since_ns_ = ready_lost_ns_ = -1;
     active_ = Mode::Idle;
     lqr_.reset();
-    if (feedback14_)
-        feedback14_->reset();
     rl_.reset();
     down_ramp_ = {};
     step_.interrupt();
@@ -278,32 +274,7 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
     out.policy_profile = action_profile_;
 }
 
-// 不改变原过程选路。独立自起完成的同一拍开始使用 14 态，旧候选仅作日志对照。
-void ChassisControl::calculate14(int64_t now_ns, BoardDiagnostics& diag) {
-    if (!held_.valid || diag.route != BoardRoute::Normal) {
-        feedback14_->reset();
-        return;
-    }
-    normal14_.comparison = held_;
-    held_ = {};
-    lqr14::Input input;
-    if (!lqr_.read_shadow_input(now_ns, input))
-        return;
-    const auto start = std::chrono::steady_clock::now();
-    normal14_.command = feedback14_->step(input);
-    normal14_.compute_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now()-start).count();
-    const auto& y = normal14_.command;
-    if (y.phase == lqr14::Phase::Invalid)
-        return;
-    std::copy(y.wheels.begin(), y.wheels.end(), held_.wheels.begin());
-    std::copy(y.hips.begin(), y.hips.end(), held_.hips.begin());
-    std::copy(y.axial.begin(), y.axial.end(), diag.axial_force.begin());
-    std::copy(y.swing.begin(), y.swing.end(), diag.swing_torque.begin());
-    diag.compensation_saturated = y.hipLimited;
-    held_.valid = true;
-}
-
+// 过程控制器在本拍选路并生成唯一候选，含自起完成的首个正常平衡拍。
 TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& request) {
     // 1. 记录本拍请求，更新反馈估计。
     TickResult out{};
@@ -395,8 +366,6 @@ TickResult ChassisControl::tick(const FeedbackFrame& in, const ControlRequest& r
         held_ = lqr_.step(in, state, request);
         out.process = lqr_.diagnostics();
         out.leg_length_reset = lqr_.take_length_reset();
-        if (feedback14_)
-            calculate14(in.now_ns, out.process);
         out.candidate = held_;
         out.dispatch = true;
         if (!held_.valid) {

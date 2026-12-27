@@ -1,5 +1,4 @@
 // Test-only reference exports. Never linked by the control executable.
-#define LQR_Gain_Info Reference_LQR_Gain_Info
 #define Air_Detection_Reset Reference_Air_Detection_Reset
 #define Air_Detection_Update Reference_Air_Detection_Update
 #define Control_Condition_Observe Reference_Control_Condition_Observe
@@ -31,21 +30,9 @@
 #define LPF_Init Reference_LPF_Init
 #define LPF_Reset Reference_LPF_Reset
 #define LPF_Update Reference_LPF_Update
-#define LQR_Control_Update Reference_LQR_Control_Update
-#define LQR_Enable_Latch Reference_LQR_Enable_Latch
-#define LQR_Gain_Eval Reference_LQR_Gain_Eval
-#define LQR_Init Reference_LQR_Init
-#define LQR_State_Update Reference_LQR_State_Update
-#define LQR_Target_Update Reference_LQR_Target_Update
-#define LQR_Velocity_Apply Reference_LQR_Velocity_Apply
-#define Leg_Balance_Compute Reference_Leg_Balance_Compute
-#define Leg_Balance_Init Reference_Leg_Balance_Init
-#define Leg_Balance_Reset Reference_Leg_Balance_Reset
 #define Leg_Compensation_Apply Reference_Leg_Compensation_Apply
 #define Leg_Compensation_Apply_Mode Reference_Leg_Compensation_Apply_Mode
 #define Leg_Compensation_Prepare Reference_Leg_Compensation_Prepare
-#define Motion_Guard_Reset Reference_Motion_Guard_Reset
-#define Motion_Guard_Update Reference_Motion_Guard_Update
 #define PID_History_Set Reference_PID_History_Set
 #define PID_PD_Velocity_Update Reference_PID_PD_Velocity_Update
 #define PID_struct_init Reference_PID_struct_init
@@ -65,10 +52,6 @@
 #define Ramp_Reset Reference_Ramp_Reset
 #define Ramp_Target_Update Reference_Ramp_Target_Update
 #define Ramp_Update Reference_Ramp_Update
-#define Roll_Height_Available Reference_Roll_Height_Available
-#define Roll_Height_Begin_Tick Reference_Roll_Height_Begin_Tick
-#define Roll_Height_Reset Reference_Roll_Height_Reset
-#define Roll_Height_Update Reference_Roll_Height_Update
 #define Slip_Init Reference_Slip_Init
 #define Slip_Reset Reference_Slip_Reset
 #define Slip_Update_Contact Reference_Slip_Update_Contact
@@ -93,13 +76,9 @@
 #define fallen_process_control Reference_fallen_process_control
 #define fallen_process_param Reference_fallen_process_param
 #define jump_process Reference_jump_process
-#define lqr_debug Reference_lqr_debug
-#define lqr_gain_big Reference_lqr_gain_big
 #define machine Reference_machine
 #define machine_spring_leg3 Reference_machine_spring_leg3
-#define motion_guard Reference_motion_guard
 #define pid_calc Reference_pid_calc
-#define roll_height_model Reference_roll_height_model
 #define slip_param Reference_slip_param
 #define stair_detection Reference_stair_detection
 #define stair_process Reference_stair_process

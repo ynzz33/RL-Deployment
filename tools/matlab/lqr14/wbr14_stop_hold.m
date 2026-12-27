@@ -1,7 +1,7 @@
 function [data,shown] = wbr14_stop_hold(p,b,base,o)
 % 14 s 定高、组合偏差、升降、初始倾斜、外推及速度零偏。全程零速，不使用位置真值反馈。
 shown=struct;
-fit=base; fit.parkFit=o.stop.heightRef-.17;
+fit=base; fit.parkFit=o.stop.heightRef; % 旧版历史拟合对照，初始目标已为零。
 plain=o; plain.stop.integral=0;
 ctrl={base,fit,plain,o};
 names=["R2" "Fit" "NoI" "Park"];

@@ -1,6 +1,6 @@
 function wbr14_joint_design(spec)
-% 每行为 [十态代价比例 轴力代价 横滚相对代价 高度相对代价]。不加工求得的 K。
-% 原四态权重除以原 R_F 后用新的 R_F 恢复单位，只有相对 Q/R 直接可比。
+% 每行为 [运动与俯仰代价比例 轴力代价 横滚相对代价 高度相对代价]。不加工求得的 K。
+% 横滚与高度权重除以基础 R_F 后用新的 R_F 恢复单位，只有相对 Q/R 直接可比。
 p=wbr14_config();
 out=fullfile(p.out,'joint');
 if ~isfolder(out),mkdir(out);end

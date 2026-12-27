@@ -97,24 +97,9 @@
       "cpp": "src/control/portable_board/lqr_balance.hpp"
     },
     {
-      "source": "imcalib/Algorithm/lqr/inc/lqr_gain_table.h",
-      "source_sha256": "8d7b0afc22d9335032f980253d05c1ac536d5839ff62ed664557c78596ab983f",
-      "cpp": "src/control/portable_board/lqr_gain_table.hpp"
-    },
-    {
       "source": "imcalib/Algorithm/lqr/inc/leg_balance.h",
       "source_sha256": "58a6283c932420942aaf3aef21cbeefec752597244f4bcedcac66cae6032b995",
       "cpp": "src/control/portable_board/leg_balance.hpp"
-    },
-    {
-      "source": "imcalib/Algorithm/lqr/inc/roll_height_balance.h",
-      "source_sha256": "bbf4f32020dcaa12441e002fc1aa20a61b281463bd013891ae08f87eb69304ea",
-      "cpp": "src/control/portable_board/roll_height_balance.hpp"
-    },
-    {
-      "source": "imcalib/Algorithm/lqr/inc/roll_height_model.h",
-      "source_sha256": "10ac52d03c871b05ca4017eaf41710e5660c5c3ad2937380606fc77039fbdb0d",
-      "cpp": "src/control/portable_board/roll_height_model.hpp"
     },
     {
       "source": "imcalib/Algorithm/lqr/inc/motion_guard.h",
@@ -232,29 +217,9 @@
       "cpp": "src/control/portable_board/lqr_balance.cpp"
     },
     {
-      "source": "imcalib/Algorithm/lqr/lqr_gain_table.c",
-      "source_sha256": "f2eafeaa9bc3aa6edce5f8cb1c96111838ea7932a9705d131ffbd6adf5f40f18",
-      "cpp": "src/control/portable_board/lqr_gain_table.cpp"
-    },
-    {
-      "source": "imcalib/Algorithm/lqr/lqr_gain_big.c",
-      "source_sha256": "40029d37324f28984f9585e7cab974bbe69a16bd6c1a4476641388971fa52b3d",
-      "cpp": "src/control/portable_board/lqr_gain_big.cpp"
-    },
-    {
       "source": "imcalib/Algorithm/lqr/leg_balance.c",
       "source_sha256": "39eebc4f9c4e5a27038668a009396fa82b3c45aa2c64dbb06786c460e362631f",
       "cpp": "src/control/portable_board/leg_balance.cpp"
-    },
-    {
-      "source": "imcalib/Algorithm/lqr/roll_height_balance.c",
-      "source_sha256": "bbcc7344ddf169a437eb99eba866c77ff5710e0e4837e8c8de34676841f143d7",
-      "cpp": "src/control/portable_board/roll_height_balance.cpp"
-    },
-    {
-      "source": "imcalib/Algorithm/lqr/roll_height_model.c",
-      "source_sha256": "dd359a4ab4b5646bbb5de131c91c183a7551249343dfb04fd39982a6c78999f8",
-      "cpp": "src/control/portable_board/roll_height_model.cpp"
     },
     {
       "source": "imcalib/Algorithm/lqr/motion_guard.c",

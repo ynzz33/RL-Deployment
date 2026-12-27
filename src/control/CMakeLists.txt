@@ -7,6 +7,11 @@ target_compile_options(direct_kinematics PRIVATE -Wall -Wextra -Wpedantic -ffp-c
 add_subdirectory(portable_board)
 # R3 只读计算与 MATLAB 对照工具不依赖电机输出实现。
 add_library(lqr14_shadow lqr/lqr14_shadow.cpp)
+set(JOINT_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/../../out/lqr14/joint")
+if(NOT EXISTS "${JOINT_FIXTURE}/joint14.bin")
+    message(FATAL_ERROR "Missing required joint14.bin")
+endif()
+target_compile_definitions(lqr14_shadow PRIVATE DIRECT_JOINT14_BANK_PATH="${JOINT_FIXTURE}/joint14.bin")
 target_include_directories(lqr14_shadow PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_features(lqr14_shadow PUBLIC cxx_std_17)
 target_compile_options(lqr14_shadow PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
@@ -14,7 +19,6 @@ add_executable(lqr14_replay ../../tools/lqr14_replay.cpp)
 target_link_libraries(lqr14_replay PRIVATE lqr14_shadow)
 target_compile_options(lqr14_replay PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 add_library(chassis_control
-    lqr/lqr_controller.cpp
     rl/rl_controller.cpp
     ../robot/estimation/feedback_estimator.cpp
     ../runtime/chassis_control.cpp
@@ -86,17 +90,10 @@ if(DIRECT_BUILD_CONTROL_TESTS)
     add_executable(board_process_test ../../tests/board_process_test.cpp)
     target_link_libraries(board_process_test PRIVATE chassis_control)
     add_test(NAME board_process_integration COMMAND board_process_test)
-    set(JOINT_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/../../out/lqr14/joint")
-    if(EXISTS "${JOINT_FIXTURE}/joint14.bin")
-        add_test(NAME lqr14_joint_handoff COMMAND board_process_test normal14 "${JOINT_FIXTURE}/joint14.bin")
-        if(EXISTS "${JOINT_FIXTURE}/joint_vectors.bin")
-            add_test(NAME lqr14_joint_parity COMMAND lqr14_replay
-                "${JOINT_FIXTURE}/joint14.bin" "${JOINT_FIXTURE}/joint_vectors.bin")
-        endif()
-    endif()
-    if(EXISTS "${SHADOW_FIXTURE}/r3.bin")
-        add_test(NAME lqr14_normal_handoff COMMAND board_process_test normal14 "${SHADOW_FIXTURE}/r3.bin")
-    endif()
+    add_test(NAME lqr14_joint_handoff COMMAND board_process_test normal14 "${JOINT_FIXTURE}/joint14.bin")
+    add_test(NAME lqr14_joint_parking COMMAND lqr14_shadow_test joint "${JOINT_FIXTURE}/joint14.bin")
+    add_test(NAME lqr14_joint_parity COMMAND lqr14_replay
+        "${JOINT_FIXTURE}/joint14.bin" "${JOINT_FIXTURE}/joint_vectors.bin")
     add_executable(leg_geometry_test ../../tests/leg_geometry_test.cpp)
     target_link_libraries(leg_geometry_test PRIVATE chassis_control)
     add_test(NAME leg_geometry_regression COMMAND leg_geometry_test)

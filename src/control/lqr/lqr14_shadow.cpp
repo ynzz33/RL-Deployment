@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 #include <istream>
+#include <fstream>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 
@@ -104,6 +106,47 @@ Bank::Bank(std::istream& file) {
         throw std::runtime_error("LQR14 shadow: invalid R3 parameters");
 }
 
+const Bank& Bank::requireJoint() const {
+    if (!joint_ || id_ != 0xdb35614cu)
+        throw std::invalid_argument("Expected joint14-J1 DB35614C");
+    return *this;
+}
+
+const Bank& Bank::installed() {
+    static const Bank table = [] {
+#ifdef DIRECT_JOINT14_BANK_PATH
+        std::ifstream file(std::filesystem::u8path(DIRECT_JOINT14_BANK_PATH), std::ios::binary);
+#else
+        std::ifstream file("out/lqr14/joint/joint14.bin", std::ios::binary);
+#endif
+        if (!file)
+            throw std::runtime_error("Cannot open joint14.bin");
+        return Bank(file);
+    }();
+    return table.requireJoint();
+}
+
+bool Bank::airSwing(const Input& in, double limit, float tp[2]) const noexcept {
+    if (!finite(in.x) || !finite(in.target) || !finite(in.length) || !std::isfinite(limit) || limit < 0)
+        return false;
+    Gain k;
+    lookup(in, 0., k);
+    // 仍只使用腿角及角速度，虚拟摆矩 Tp 与联合表的 TB 反号。
+    for (unsigned side = 0; side < 2; ++side) {
+        double value = 0;
+        for (unsigned j = 4; j < 8; ++j) {
+            double error = in.x[j] - in.target[j];
+            if (j % 2 == 0)
+                error = std::remainder(error, 2. * std::acos(-1.));
+            value += k[6 * j + 2 + side] * error;
+        }
+        if (!std::isfinite(value))
+            return false;
+        tp[side] = static_cast<float>(clip(value, std::min(limit, data_[HipLimit])));
+    }
+    return true;
+}
+
 double Bank::staticForce(double height) const noexcept {
     const double z = std::clamp((height - .15) * 100., 0., 16.);
     const unsigned j = std::min(15u, static_cast<unsigned>(z));
@@ -147,7 +190,7 @@ void Bank::lookup(const Input& in, double brakeWeight, Gain& gain) const noexcep
     }
     if (joint_)
         return; // J1 直接使用联合求解的整张 K，不进行交叉块缩放。
-    // 前十态到轴力的共模、差模倍率由第三轮参数提供。保留其余交叉反馈。
+    // 仅 R3 回放应用运动状态到轴力的共模、差模倍率。
     for (unsigned k = 4; k < 60; k += 6) {
         const double common = .5 * data_[Common] * (gain[k] + gain[k + 1]);
         const double diff = .5 * data_[Differential] * (gain[k] - gain[k + 1]);
@@ -187,6 +230,7 @@ Prediction Shadow::step(const Input& in) noexcept {
                         std::abs(x[4]) > .4 || std::abs(x[6]) > .4;
         for (unsigned j = 0; j < 14; ++j)
             error[j] -= in.target[j];
+        error[1] *= in.velocityWeight;
         error[2] = std::atan2(std::sin(error[2]), std::cos(error[2]));
         if (in.guardActive) {
             const double ratio = (K[12] - K[13]) / (K[18] - K[19]);
@@ -198,7 +242,7 @@ Prediction Shadow::step(const Input& in) noexcept {
             error[2] *= scale;
             error[3] = x[3] - in.target[3] * scale;
         }
-        y.phase = in.speed == 0 ? Phase::Hold : Phase::Drive;
+        y.phase = in.speed != 0 ? Phase::Drive : in.phase;
         y.positionError = error[0];
         y.velocityError = error[1];
         y.relative = x[0];
@@ -220,7 +264,7 @@ Prediction Shadow::step(const Input& in) noexcept {
     Bank::Gain gain;
     bank_.lookup(in, y.blend, gain);
 
-    // 局部朝向保持与偏航预算。不能复用原十态 K 算出的限制比例。
+    // 局部朝向保持与偏航预算。
     const double h = std::max({in.length[0], in.length[1], in.lengthCommand}) + .07113;
     const double limit = std::min(5., 9.81 * .42551 * .7 / (2. * h * std::max(speed, .05)));
     s.yawLimit = s.started ? std::min(limit, s.yawLimit + 3. * p[Dt]) : limit;

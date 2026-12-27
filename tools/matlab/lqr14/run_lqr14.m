@@ -11,7 +11,7 @@ p = wbr14_config();
 if ~isempty(nominal), assert(isscalar(nominal)); p.roll=nominal; end
 if ~isempty(sweep), assert(isvector(sweep)); p.sweep=sweep(:)'; end
 p.sweep=unique([p.sweep p.roll]);
-results = struct('config',p,'checks',wbr14_check(p),'reference',wbr14_reference(p));
+results = struct('config',p,'checks',wbr14_check(p));
 [results.probe,results.forecast] = wbr14_coupling(p);
 if mode=="check"
     disp(results.forecast);

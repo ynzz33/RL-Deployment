@@ -2,7 +2,7 @@ function [u,d] = wbr14_actuation(req,L,theta,p)
 % 共享输出边界。虚腿等效力 -> 同轴五连杆 -> 关节限幅 -> 反算有效力。
 % 不产生 CAN 帧。默认实体弹簧和腿重与补偿匹配，允许改变实体强度做扰动测试。
 F = req(5:6);
-F = F+max(0,-10-min(F)); % 原四态轴向力下界，抬升共模
+F = F+max(0,-10-min(F)); % 轴向力下界，抬升共模
 B = max(-p.hipLimit,min(p.hipLimit,req(3:4)));
 S = p.spring;
 z = max(S(1),min(S(2),L));

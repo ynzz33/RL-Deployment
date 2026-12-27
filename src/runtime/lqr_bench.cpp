@@ -210,7 +210,6 @@ LqrBenchResult run_lqr_bench(LqrBenchIo& io,
         const auto output_begin = io.now();
         const auto applied = output.apply(tick, io, &stop);
         const auto output_end = io.now();
-        controller.submission(applied);
         const bool expected_expiry = applied.fault_latched && applied.fault_status == Status::Stopped &&
                                      !stop.load() && !permit.valid_at(io.now());
         if (expected_expiry) {

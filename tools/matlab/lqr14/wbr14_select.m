@@ -26,7 +26,7 @@ for i=1:prod(bank.n)
     [x,u] = wbr14_point(L,t,p);
     m = wbr14_linear(x,u,p);
     for j=1:numel(design)
-        g = wbr14_gain(m,design{j},false);
+        g = wbr14_gain(m,design{j});
         K(:,i,j) = g(:);
     end
 end

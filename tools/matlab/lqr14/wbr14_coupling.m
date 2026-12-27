@@ -9,7 +9,7 @@ forecast = cell(size(poses,1),1);
 for i=1:size(poses,1)
     [x,u] = wbr14_point(poses(i,1:2)',poses(i,3:4)',p);
     m = wbr14_linear(x,u,p);
-    K = wbr14_gain(m,q,false);
+    K = wbr14_gain(m,q);
     common = [1;1]; diff = [1;-1];
     probe(i,:) = [poses(i,:),x(11),x(13),m.M(1,7),m.M(7,1),m.M(1,6), ...
         m.G(7,1:2)*common,m.G(6,1:2)*diff,m.G(7,1:2)*diff,m.G(6,1:2)*common, ...
@@ -19,7 +19,11 @@ for i=1:size(poses,1)
 end
 assert(max(abs(probe(:,7)-probe(:,8)))<1e-10);
 assert(max(abs(probe(1,7:end)))<1e-5);
-assert(abs(probe(2,7)-.224)<.002 && abs(probe(2,7)+probe(3,7))<1e-8);
+% 两腿同向摆动时的位移/高度惯性项，由轮等效质量和腿质心对长度的导数独立计算。
+d=p.gravity(:,3).*cos(p.gravity(:,2));
+centres=interp1(p.grid,d,.27+[-1 1]*1e-6,'spline');
+msH=2*tan(.10)*(p.mu+p.ml*(centres(2)-centres(1))/2e-6);
+assert(abs(probe(2,7)-msH)<.002 && abs(probe(2,7)+probe(3,7))<1e-8);
 assert(abs(probe(4,7))<1e-9 && abs(probe(4,9))>.04);
 assert(abs(probe(2,10)-2*tan(.1)/p.r)<1e-10 && abs(probe(4,13)-probe(2,11))<1e-10);
 probe = array2table(probe,'VariableNames',{'L','R','thetaL','thetaR','roll','height', ...

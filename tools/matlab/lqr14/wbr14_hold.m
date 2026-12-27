@@ -10,7 +10,7 @@ assert(bank.roll==p.roll);
 % 1 m/s 持续 6 s，随后松杆 7.6 s。另测高姿态受扰及静置。
 time=(0:round(14/p.dt)-1)*p.dt;
 n=numel(time);
-methods=["Stock10","StockQR","SplitQR","FullQR"];
+methods=["StockQR","FullQR"];
 part=cell(3,numel(methods),3);
 for i=1:3
     H=[.235 .235 .285];

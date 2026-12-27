@@ -1,6 +1,6 @@
 function paired = wbr14_follow_audit(r,out)
 % 成对比较时不对离开模型的尾段补零，任何一侧越域均剔除，并同时报告样本数。
-methods=["Stock10" "StockQR" "Weights" "Track" "AllCross" "OtherPark" "Follow"];
+methods=["StockQR" "Weights" "Track" "AllCross" "OtherPark" "Follow"];
 part=cell(1,numel(methods)*3);
 n=0;
 for group=["actions" "long" "stress"]

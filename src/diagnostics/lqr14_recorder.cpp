@@ -1,5 +1,6 @@
 #include "lqr14_recorder.hpp"
 #include "control/lqr/lqr14_shadow.hpp"
+#include "robot_calibration.hpp"
 #include "io/spsc_queue.hpp"
 #include "runtime/chassis_control.hpp"
 #include "runtime/motor_output.hpp"
@@ -19,7 +20,7 @@ struct Sample {
     std::chrono::steady_clock::time_point capture{}, queued{};
     uint64_t slot = 0, generation = 0, tick = 0;
     Input input{};
-    bool active = false;
+    bool active = false, joint = false;
     Prediction computed{};
     uint64_t computeNs = 0;
     std::array<int64_t, 2> received{};
@@ -58,7 +59,7 @@ constexpr char header[] =
     "wheel_position_l,wheel_position_r,wheel_velocity_l,wheel_velocity_r,"
     "force_map0,force_map1,force_map2,force_map3,torque_map0,torque_map1,torque_map2,torque_map3,"
     "spring0,spring1,spring2,spring3,gravity0,gravity1,gravity2,gravity3,"
-    "old_f_l,old_f_r,old_tp_l,old_tp_r,old_w_l,old_w_r,old_hip0,old_hip1,old_hip2,old_hip3,"
+    "base_f_l,base_f_r,base_tp_l,base_tp_r,base_w_l,base_w_r,base_hip0,base_hip1,base_hip2,base_hip3,"
     "applied_w_l,applied_w_r,applied_hip0,applied_hip1,applied_hip2,applied_hip3,"
     "r3_raw_w_l,r3_raw_w_r,r3_raw_tb_l,r3_raw_tb_r,r3_raw_f_l,r3_raw_f_r,"
     "r3_f_l,r3_f_r,r3_tp_l,r3_tp_r,r3_w_l,r3_w_r,r3_hip0,r3_hip1,r3_hip2,r3_hip3,"
@@ -116,10 +117,15 @@ bool writeRow(FILE* file,
     array(in.torqueMap);
     array(in.spring);
     array(in.gravity);
-    array(a.axial);
-    array(a.swing);
-    array(a.wheels);
-    array(a.hips);
+    if (a.joint) {
+        field(in.velocityWeight);
+        field(ChassisCalibration::wheel_radius);
+    } else {
+        array(a.axial);
+        array(a.swing);
+        array(a.wheels);
+        array(a.hips);
+    }
     array(a.appliedWheels);
     array(a.appliedHips);
     array(y.raw);
@@ -160,6 +166,9 @@ struct Recorder::Impl {
         stats.bankId = bank.id();
         std::string columns(header);
         if (bank.joint()) {
+            // 联合表直接记录本拍权重和半径，旁路才有单独的基准列。
+            const auto first = columns.find("base_f_l,");
+            columns.replace(first, columns.find("applied_w_l,") - first, "v_weight,wheel_radius_m,");
             for (auto i = columns.find("r3_"); i != std::string::npos; i = columns.find("r3_", i + 3))
                 columns.replace(i, 3, "j1_");
         }
@@ -265,15 +274,16 @@ void Recorder::observe(const ChassisControl& core,
     a.wheelPosition = f.wheel_position;
     a.wheelVelocity = f.wheel_velocity;
     const auto* live = core.normal14();
-    a.axial = core.process_state().axial_force;
-    a.swing = core.process_state().swing_torque;
-    const auto& comparison = live ? live->comparison : t.candidate;
-    a.wheels = comparison.wheels;
-    a.hips = comparison.hips;
-    if (live) {
+    a.joint = r.bank.joint();
+    if (live && a.joint) {
         a.active = true;
         a.computed = live->command;
         a.computeNs = live->compute_ns;
+    } else if (!a.joint) {
+        a.axial = core.process_state().axial_force;
+        a.swing = core.process_state().swing_torque;
+        a.wheels = t.candidate.wheels;
+        a.hips = t.candidate.hips;
     }
     a.appliedWheels = out.applied.wheels;
     a.appliedHips = out.applied.hips;

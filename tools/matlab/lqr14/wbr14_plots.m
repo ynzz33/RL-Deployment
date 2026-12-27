@@ -7,8 +7,8 @@ fig=figure('Visible','off','Units','pixels','Position',[10 10 1230 835],'Color',
 cleanup=onCleanup(@() close(fig));
 l=tiledlayout(fig,2,2,'TileSpacing','compact','Padding','compact');
 colors=[.32 .37 .43; .79 .33 .10; .00 .42 .48];
-methods=["Trim10" "SplitQR" "FullQR"];
-labels={'原 10+4 反馈','新模型分离反馈 · 调权','14 态联合反馈 · 调权'};
+methods=["Full" "FullQR"];
+labels={'联合反馈 · 基准','联合反馈 · 调权'};
 sgtitle(l,sprintf('同一配平下的闭环响应    /    I_{rest} = %.2f kg·m²',p.roll), ...
     'FontName',font,'FontSize',18,'FontWeight','bold');
 cases=["turn_lift" "turn_lift" "impact" "split_leg"];
@@ -16,7 +16,7 @@ titles=["行驶转弯时升降 · 横滚角" "行驶转弯时升降 · 高度误
     "组合外力冲击 · 横滚角" "两腿反向摆动 · 高度误差"];
 for j=1:4
     ax=nexttile(l); hold(ax,'on');
-    for k=1:3
+    for k=1:numel(methods)
         tr=r.traces.(cases(j)).(methods(k));
         if mod(j,2)
             y = tr.state(11,:)*180/pi; unit='角度 (°)';
@@ -40,7 +40,7 @@ sc=["low_roll" "high_roll" "turn_lift" "impact"];
 ttl=["低腿侧倾" "高腿侧倾" "行驶转弯升降" "组合冲击"];
 for j=1:4
     ax=nexttile(l); hold(ax,'on');
-    for k=1:3
+    for k=1:numel(methods)
         rows=T(T.method==methods(k) & T.group=="nominal" & T.test==sc(j),:);
         shapes={'-o','--s','-^'};
         plot(ax,rows.Irest,rows.rollRMSdeg,shapes{k},'Color',colors(k,:),'LineWidth',1.6);
@@ -56,13 +56,13 @@ exportgraphics(fig,fullfile(p.out,'sensitivity.png'),'Resolution',155);
 clf(fig);
 l=tiledlayout(fig,2,2,'TileSpacing','compact','Padding','compact');
 sgtitle(l,'保留原配平与补偿    /    正常双轮接地仿真','FontName',font,'FontSize',18,'FontWeight','bold');
-methods=["Stock10" "Stock14" "StockQR"];
-labels={'存档 10+4','14 态 · 匹配代价尺度','14 态 · 最终候选 Q/R'};
+methods=["Stock14" "StockQR"];
+labels={'14 态 · 匹配代价尺度','14 态 · 最终候选 Q/R'};
 cases=["turn_lift" "turn_lift" "lift_run" "reverse"];
 titles=["转弯升降 · 横滚角" "转弯升降 · 高度误差" "直行升降 · 俯仰角" "反向 · 前进速度"];
 for j=1:4
     ax=nexttile(l); hold(ax,'on');
-    for k=1:3
+    for k=1:numel(methods)
         tr=r.traces.(cases(j)).(methods(k));
         switch j
             case 1

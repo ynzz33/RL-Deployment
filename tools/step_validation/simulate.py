@@ -98,7 +98,7 @@ def trial(args,models,distance,slow_first,observer=None):
                         forces[ids.index(body)]+=abs(c.frame[2])*abs(force[0])
                 n=len(samples)
                 samples.append((n,int(n%10==0),(n+1)*1000000,vx,
-                                vel[2]*.0525,-vel[5]*.0525,*forces,
+                                vel[2]*.060,-vel[5]*.060,*forces,
                                 np.arcsin(np.clip(-rot[2,0],-1,1)),np.arctan2(rot[2,1],rot[2,2]),
                                 d.qvel[4],(d.qvel[2]-vz)*1000,dz,1))
             supported &= bool(min(s[1:3])>=.15 and all(s[3:6]) and not s[6] and s[7]<=1.)

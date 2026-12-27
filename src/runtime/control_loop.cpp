@@ -147,7 +147,6 @@ LoopStats ControlLoop::run(FeedbackProvider& source,
             const auto output_begin = Clock::now();
             const auto output = motors_.apply(result, sender, &stop);
             const auto output_end = Clock::now();
-            core_.notify_output_result(output);
             if (output.fault_latched || output.fault_status != Status::Idle)
                 core_.notify_output_failure(output.fault_status);
             if (output.interrupted)

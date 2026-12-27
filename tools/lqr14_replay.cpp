@@ -1,5 +1,5 @@
 // MATLAB R3 与 J1 数值对照，独立于设备和电机输出。
-#include "control/lqr/lqr14_shadow.hpp"
+#include "control/lqr/lqr14_normal.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
         read(vectors, count);
         read(vectors, width);
         if (bank.joint()) {
-            if (std::memcmp(magic, "WL14VJ01", 8) || id != bank.id() || count != 2 || width != 68)
+            if (std::memcmp(magic, "WL14VJ02", 8) || id != bank.id() || count != 2 || width != 70)
                 throw std::runtime_error("Mismatched J1 model / vectors");
             Check c;
             std::vector<int64_t> elapsed;
@@ -103,8 +103,9 @@ int main(int argc, char** argv) {
                 read(vectors, n);
                 if (n != (k ? 318u : 37968u))
                     throw std::runtime_error("Incomplete J1 trace");
+                Longitudinal longitudinal;
                 for (uint32_t i = 0; i < n; ++i) {
-                    std::array<double, 68> v;
+                    std::array<double, 70> v;
                     read(vectors, v);
                     auto in = decode(v);
                     std::copy_n(v.begin() + 39, 14, in.target.begin());
@@ -112,9 +113,11 @@ int main(int argc, char** argv) {
                     in.guardActive = true;
                     in.yawLimit = v[55];
                     const auto start = Clock::now();
+                    longitudinal.prepare(in);
                     const auto y = shadow.step(in);
                     elapsed.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
-                    if (y.phase != (in.speed == 0 ? Phase::Hold : Phase::Drive) || y.blend != 0 || y.integral != 0)
+                    if (static_cast<unsigned>(y.phase) != v[69] || std::abs(in.velocityWeight - v[68]) > 1e-12 ||
+                        std::abs(in.x[0] - v[0]) > 1e-10 || in.target[0] != 0 || y.blend != 0 || y.integral != 0)
                         throw std::runtime_error("J1 unexpected phase or extra control");
                     c.segment = k + 1;
                     c.tick = i + 1;

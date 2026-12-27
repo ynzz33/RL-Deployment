@@ -2,7 +2,7 @@ function [tuned,report] = wbr14_tune(p)
 % 用名义剩余惯量求 K，在不同“真实”惯量和延迟下评分。不让控制器知晓测试实体参数。
 % 两个原独立 LQR 的整体成本尺度各自任意。合并后先以 4.79 Nm 和约 113 N
 % 的代表性输入代价等量级为参考，550*4.79^2/(1e-4*113^2)≈1e4。
-% 同时缩放 Q4 和 R_F。直立解耦工况的独立四态 K 保持不变。
+% 同时缩放横滚、高度和轴力代价。
 [qr,qd,qh,rf,ql,rw,scale] = ndgrid([.5 1 2 4],[.5 1 2 4],[1 2],[.5 1 2], ...
     [.8 1],[1 1.3],[3000 10000 30000 100000]);
 choices = [qr(:),qd(:),qh(:),rf(:),ql(:),rw(:),scale(:)];
@@ -31,7 +31,7 @@ for k=1:n
     candidate = wbr14_weights(p,choices(k,:));
     c = 0;
     for i=1:numel(design)
-        K = wbr14_gain(design{i},candidate,false);
+        K = wbr14_gain(design{i},candidate);
         for j=1:3
             for delay=0:1
                 c = c+1;

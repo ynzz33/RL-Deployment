@@ -240,7 +240,7 @@ void rl_lqr_handover() {
 void normal14_test(const char* path) {
     std::ifstream file(path, std::ios::binary);
     lqr14::Bank bank(file);
-    ChassisControl old, now({}, &bank);
+    ChassisControl installed, now({}, bank);
     lqr14::Shadow reference(bank);
     auto request14 = request();
     float length = .119f, angle = -1.19f;
@@ -248,7 +248,7 @@ void normal14_test(const char* path) {
     bool cross_to_legs = false, cross_to_balance = false;
     unsigned tick = 0;
     auto compare = [&](FeedbackFrame f) {
-        auto baseline = old.tick(f, request14);
+        auto baseline = installed.tick(f, request14);
         auto result = now.tick(f, request14);
         check(result.process.route == baseline.process.route && result.status == baseline.status &&
                   result.permit == baseline.permit && result.candidate.valid == baseline.candidate.valid &&
@@ -260,27 +260,34 @@ void normal14_test(const char* path) {
             lqr14::Input in;
             check(now.read_shadow_input(f.now_ns,in),"missing NORMAL input");
             const auto expected = reference.step(in);
-            if (bank.joint()) {
-                // 误差为零时只能留下物理支撑，独立激励上下两组以验证闭环实际使用双向耦合。
-                auto probe = in;
-                probe.guardActive = false;
-                probe.target = probe.x;
-                const auto zero = reference.step(probe);
-                check(zero.raw == std::array<double, 6>{0, 0, 0, 0, in.support[0], in.support[1]},
-                      "J1 zero error must only leave physical support");
-                probe.target[12] += .01;
-                const auto lift = reference.step(probe);
-                for (unsigned j = 0; j < 4; ++j)
-                    cross_to_balance |= std::abs(lift.raw[j]) > 1e-7;
-                probe.target = probe.x;
-                probe.target[4] += .02;
-                const auto swing = reference.step(probe);
-                for (unsigned j = 0; j < 2; ++j)
-                    cross_to_legs |= std::abs(swing.raw[4+j] - in.support[j]) > 1e-7;
-                check(expected.blend == 0 && expected.integral == 0, "R3 brake or parking active");
-            }
-            check(now.normal14() && now.normal14()->comparison.hips == baseline.candidate.hips &&
-                      now.normal14()->comparison.wheels == baseline.candidate.wheels,"stock comparison lost");
+            // 误差为零时只能留下物理支撑，独立激励上下两组以验证闭环实际使用双向耦合。
+            auto probe = in;
+            probe.guardActive = false;
+            probe.target = probe.x;
+            const auto zero = reference.step(probe);
+            check(zero.raw == std::array<double, 6>{0, 0, 0, 0, in.support[0], in.support[1]},
+                  "J1 zero error must only leave physical support");
+            probe.target[12] += .01;
+            const auto lift = reference.step(probe);
+            for (unsigned j = 0; j < 4; ++j)
+                cross_to_balance |= std::abs(lift.raw[j]) > 1e-7;
+            probe.target = probe.x;
+            probe.target[4] += .02;
+            const auto swing = reference.step(probe);
+            for (unsigned j = 0; j < 2; ++j)
+                cross_to_legs |= std::abs(swing.raw[4+j] - in.support[j]) > 1e-7;
+            check(expected.blend == 0 && expected.integral == 0, "R3 brake or parking active");
+            // 默认表与调用方显式传入的表须在全程逐拍一致。
+            check(now.normal14() && installed.normal14() && now.normal14()->command.raw == expected.raw &&
+                      result.candidate.hips == baseline.candidate.hips &&
+                      result.candidate.wheels == baseline.candidate.wheels &&
+                      installed.normal14()->input.x == in.x && installed.normal14()->input.target == in.target &&
+                      installed.normal14()->input.support == in.support &&
+                      installed.normal14()->input.yawLimit == in.yawLimit,
+                  "installed/injected joint mismatch");
+            check(in.target[0] == 0. && in.target[1] == request14.velocity &&
+                      in.x[12] == result.process.height_estimate && in.target[12] == result.process.height_reference,
+                  "joint reference misaligned");
             for (unsigned i=0;i<4;++i)
                 check(result.candidate.hips[i]==float(expected.hips[i]),"wrong NORMAL hip");
             for (unsigned i=0;i<2;++i)
@@ -306,7 +313,7 @@ void normal14_test(const char* path) {
     }
     check(prepared>0 && driven==1,"ground recovery did not hand off to NORMAL 14");
     check(now.normal14()->command.phase!=lqr14::Phase::Invalid,"first frame dropped");
-    std::cout<<"recovery frames="<<prepared<<" first NORMAL pitch="<<now.lqr_state().state[8]
+    std::cout<<"recovery frames="<<prepared<<" first NORMAL pitch="<<now.normal14()->input.x[8]
              <<" first14 wheel="<<now.normal14()->command.wheels[0]<<'\n';
     for (float h:{.14f,.235f,.33f}) {
         request14.leg_length=h;
@@ -318,8 +325,7 @@ void normal14_test(const char* path) {
             length=out.process.length_target[0];
         }
     }
-    if (bank.joint())
-        check(cross_to_legs && cross_to_balance, "missing J1 bidirectional feedback");
+    check(cross_to_legs && cross_to_balance, "missing J1 bidirectional feedback");
     auto bad=feedback(tick++);
     bad.motor_received_ns[2]-=120000000;
     auto trip=compare(bad);
@@ -374,6 +380,7 @@ void air_landing() {
         bounded(out);
         if (out.process.route == BoardRoute::Flight) {
             flight = true;
+            check(!core.normal14(), "AIR retained a parked NORMAL frame");
             check(out.candidate.wheels[0] == 0 && out.candidate.wheels[1] == 0, "AIR drives wheels");
         }
         if (out.leg_length_reset) {
@@ -381,6 +388,8 @@ void air_landing() {
             reset = true;
         }
         if (flight && out.process.route == BoardRoute::Normal && out.candidate.valid) {
+            check(core.normal14() && core.normal14()->input.x[0] == 0. &&
+                      core.normal14()->input.velocityWeight == 1., "landing retained parking history");
             landed = true;
             break;
         }

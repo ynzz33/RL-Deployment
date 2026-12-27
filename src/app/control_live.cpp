@@ -68,8 +68,8 @@ void usage() {
         << entry_name << " --run --can-serial DUAL_SERIAL --imu /dev/serial/by-id/...\n"
         << "  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
-        << "  [--lqr14-shadow-bank gain.bin --lqr14-shadow-log new.csv] read-only by default\n"
-        << "  [--lqr14-normal] use joint14-J1 for NORMAL with existing process control\n"
+        << "  [--lqr14-normal] NORMAL always uses joint14-J1 DB35614C\n"
+        << "  [--lqr14-shadow-bank joint14.bin --lqr14-shadow-log new.csv] explicit table and trace\n"
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
         << "  [--alt-walk-engine Walk2.engine --alt-walk-engine-sha256 SHA256] right-down Walk instead of Jump\n"
         << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
@@ -546,8 +546,8 @@ static int run_entry(int argc, char** argv) {
         const bool shadow_requested = args.count("--lqr14-shadow-bank") != 0;
         if (shadow_requested != (args.count("--lqr14-shadow-log") != 0) || (shadow_requested && !run))
             throw std::invalid_argument("LQR14 shadow requires --run and paired bank/log options");
-        if (normal14 && !shadow_requested)
-            throw std::invalid_argument("LQR14 NORMAL needs a bank and a dedicated log");
+        if (normal14 && !run)
+            throw std::invalid_argument("--lqr14-normal requires --run");
         if (shadow_requested) {
             const auto canonical = [](const std::string& value) {
                 return std::filesystem::weakly_canonical(std::filesystem::absolute(value));
@@ -748,12 +748,11 @@ static int run_entry(int argc, char** argv) {
         if (shadow_requested)
             shadow = std::make_unique<lqr14::Recorder>(required("--lqr14-shadow-bank"),
                                                        required("--lqr14-shadow-log"));
-        if (normal14) {
-            if (!shadow->bank().joint() || shadow->bank().id() != 0xdb35614cu)
-                throw std::invalid_argument("Unexpected LQR14 NORMAL bank");
-            std::cout << "LQR14 NORMAL ACTIVE joint14-J1 CRC32=DB35614C, original process routing"
-                      << std::endl;
-        }
+        // 未指定文件时也加载同一张联合表。R3 仅能旁路记录，不能接管输出。
+        const bool record_joint = shadow && (normal14 || shadow->bank().joint());
+        const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
+        std::cout << "LQR14 NORMAL ACTIVE joint14-J1 CRC32=DB35614C, direct NORMAL, in-place hold"
+                  << std::endl;
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN
         devices_config.paced_trial = true;
@@ -770,7 +769,7 @@ static int run_entry(int argc, char** argv) {
 #endif
         RunSource source(devices, stop_requested, recorder);
         auto started = std::chrono::steady_clock::now();
-        ControlLoop loop(chassis_config, normal14 ? &shadow->bank() : nullptr);
+        ControlLoop loop(chassis_config, active_bank);
         bool pause_pending = false;
         const auto stats = loop.run(
             source,
@@ -813,7 +812,7 @@ static int run_entry(int argc, char** argv) {
         recorder.stop();
         if (shadow) {
             const auto s = shadow->finish();
-            std::cout << (normal14 ? "LQR14 NORMAL CRC32=" : "LQR14 shadow CRC32=") << std::hex << s.bankId << std::dec
+            std::cout << (record_joint ? "LQR14 NORMAL CRC32=" : "LQR14 shadow CRC32=") << std::hex << s.bankId << std::dec
                       << " attempted=" << s.attempted << " written=" << s.written
                       << " dropped=" << s.dropped << " errors=" << s.writeErrors
                       << " segments=" << s.segments << " invalid=" << s.invalid

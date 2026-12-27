@@ -29,7 +29,7 @@ for i=1:prod(n)
     [x,u]=wbr14_point([bank.length(a);bank.length(b)],[bank.angle(c);bank.angle(d)],p);
     m=wbr14_linear(x,u,p);
     for j=1:N
-        [k,rho(i,j)]=wbr14_gain(m,opt(j),false);
+        [k,rho(i,j)]=wbr14_gain(m,opt(j));
         K(:,i,j)=k(:);
     end
 end

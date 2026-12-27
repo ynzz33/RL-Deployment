@@ -10,7 +10,7 @@ p.mb = 20.534;
 p.ml = 1.408;
 p.mw = .650;
 p.b = .212755;
-p.r = .0525;
+p.r = .060;
 p.c = .01863;
 p.Iw = .000785;
 p.pitch = .470224494;
@@ -28,25 +28,10 @@ p.springScale = 1;                    % 实物相对固定补偿模型的比例
 p.gravityScale = 1;
 assert(abs(p.mb+2*(p.ml+p.mw)-24.65)<1e-12);
 
-% d0ce098：从实际 C++ 读取十态拟合系数、四态反馈和两组权重，避免维护第二套 K。
-src = fullfile(root,'src','control','portable_board');
-c10 = fileread(fullfile(src,'lqr_gain_big.cpp'));
-c4 = fileread(fullfile(src,'roll_height_model.cpp'));
+% 14 个状态和 6 个输入的联合设计基础代价。调度表设计时再按 spec 统一定标。
+p.Q = diag([2000 700 200 540 72000 4000 72000 4000 180000 1000 14 .3 200 .01]);
+p.R = diag([550 550 50 50 .0001 .0001]);
 machine = fileread(fullfile(root,'src','robot','config','board_parameters.cpp'));
-p.gainID = 'big_wheelleg-sjtu5-20261112-1135';
-assert(contains(c10,p.gainID) && contains(c10,'poly33'),'请复核十态表变更');
-p.Q = diag([weights(c10,'Q\s*:\s*diag\(\[([^\]]+)\]',10);weights(c4,'Q=\[([^\]]+)\]',4)]);
-p.R = diag([weights(c10,'R\s*:\s*diag\(\[([^\]]+)\]',4);weights(c4,'R=\[([^\]]+)\]',2)]);
-t = regexp(c10,'K_sym\[\s*(\d+)\]\s*=\s*([^;]+);','tokens');
-assert(numel(t)==40);
-p.poly = zeros(40,10);
-for i=1:40
-    line = regexprep(t{i}{2},'\s','');
-    v = regexp(line,'[+-]?[\d.]+(?:[eE][+-]?\d+)?(?=F)','match');
-    assert(numel(v)==10 && str2double(t{i}{1})==i-1);
-    p.poly(i,:) = str2double(v);
-end
-p.K4 = reshape(constants(c4,'value\.K,([^;]+);',8),4,2)';
 p.spring = constants(machine,'machine_spring_leg3\s*=\s*\{([^;]+);',10);
 p.gravity = reshape(constants(machine,'gravity_nodes_big\[\]\s*=\s*\{([^;]+);',51),3,[])';
 p.grid = p.gravity(:,1);
@@ -66,12 +51,6 @@ p.inertia = Ic;
 s = spline(p.grid,[d Ic]');
 p.coef = s.coefs;
 assert(all(p.sweep>0) && p.roll>0);
-end
-
-function v = weights(buf,pat,n)
-s = regexp(buf,pat,'tokens','once');
-v = sscanf(s{1},'%f');
-assert(numel(v)==n && all(v>0));
 end
 
 function v = constants(buf,pat,n)

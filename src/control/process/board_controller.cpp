@@ -1,7 +1,6 @@
 // 适配板端过程算法，并隔离不同控制器实例的状态。
 #include "board_controller.hpp"
-#include "control/lqr/lqr14_shadow.hpp"
-#include "runtime/motor_output.hpp"
+#include "control/math.hpp"
 #include "runtime/feedback_deadlines.hpp"
 #include "control/portable_board/air_detection.hpp"
 #include "control/portable_board/control_condition.hpp"
@@ -14,6 +13,7 @@
 #include "control/portable_board/pitch_world.hpp"
 #include "control/portable_board/parameter_initialization.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace direct::control {
@@ -27,8 +27,6 @@ struct Globals {
     jump_process_t jump{};
     stair_process_t stair{};
     stair_detection_t stair_detector{};
-    motion_guard_t guard{};
-    lqr_debug_t debug{};
     air_param_t air_parameters = Board_Default_air_param();
     fallen_detection_param_t fallen_parameters = Board_Default_fallen_detection_param();
     control_condition_param_t condition_parameters = Board_Default_control_condition_param();
@@ -45,8 +43,6 @@ Globals capture() {
     g.jump = jump_process;
     g.stair = stair_process;
     g.stair_detector = stair_detection;
-    g.guard = motion_guard;
-    g.debug = lqr_debug;
     g.air_parameters = air_param;
     g.fallen_parameters = fallen_detection_param;
     g.condition_parameters = control_condition_param;
@@ -63,8 +59,6 @@ void load(const Globals& g) {
     jump_process = g.jump;
     stair_process = g.stair;
     stair_detection = g.stair_detector;
-    motion_guard = g.guard;
-    lqr_debug = g.debug;
     air_param = g.air_parameters;
     fallen_detection_param = g.fallen_parameters;
     control_condition_param = g.condition_parameters;
@@ -170,14 +164,18 @@ struct BoardController::Impl {
     rc_command_t rc_command{};
     bool lqr_running = false, stair_owned_previous = false, waiting_ = true, last_jump = false,
          jump_gesture_seeded = false;
-    bool submission_valid = false;
-    TorqueCommand submitted{};
     int64_t observed_ns = -1;
-    LqrState exported{};
     BoardDiagnostics diagnostic{};
     std::optional<float> length_reset;
 
-    explicit Impl(const ChassisConfig& cfg) : config(cfg) {
+    motion_guard_t motion_guard{};
+    const lqr14::Bank& bank;
+    lqr14::Shadow feedback14;
+    lqr14::NormalFrame normal14{};
+    lqr14::Longitudinal longitudinal;
+
+    explicit Impl(const ChassisConfig& cfg, const lqr14::Bank& gains)
+        : config(cfg), bank(gains.requireJoint()), feedback14(bank) {
         model.lqr = cfg.lqr;
         model.rc = cfg.rc;
         model.stair = cfg.stair;
@@ -218,6 +216,92 @@ struct BoardController::Impl {
         return uint8_t(lqr_running);
     }
 
+    void reset_normal14() {
+        feedback14.reset();
+        longitudinal.reset();
+        normal14 = {};
+    }
+
+    // 本拍十四态和物理量只采样一次，记录器直接读取该快照。
+    bool make_input14(lqr14::Input& input) const {
+        const auto& s = lqr_state;
+        const auto& leg = leg_balance;
+        input = {};
+        static_assert(LQR_X_NUM == std::tuple_size<decltype(input.x)>::value);
+        std::copy_n(s.x, LQR_X_NUM, input.x.begin());
+        std::copy_n(s.target, LQR_X_NUM, input.target.begin());
+        std::copy_n(leg.base_force, 2, input.support.begin());
+        input.guardActive = motion_guard.valid;
+        input.yawLimit = motion_guard.yaw_limit;
+        input.speed = s.target[LQR_X_DS];
+        input.yawRate = s.target[LQR_X_DPHI];
+        input.lengthCommand = std::max(s.leg_length_target[0], s.leg_length_target[1]);
+        const auto& comp = frame.compensation;
+        if ((GAS_SPRING_COMP_ENABLE && model.compensation.spring && !comp.spring.valid) ||
+            (model.compensation.gravity && !comp.gravity.valid))
+            return false;
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto& measured = (i ? frame.right : frame.left).output;
+            if (!measured.force_valid)
+                return false;
+            input.length[i] = measured.virtual_leg_length;
+            input.reference[i] = leg.length_ramp[i].out;
+            input.rate[i] = leg.length_ref_rate[i];
+            for (unsigned j = 0; j < 2; ++j) {
+                const auto hip = 2 * i + j;
+                input.forceMap[hip] = measured.force_map[j][0];
+                input.torqueMap[hip] = measured.force_map[j][1];
+                if (GAS_SPRING_COMP_ENABLE && model.compensation.spring)
+                    input.spring[hip] = comp.spring.delta_dm[hip];
+                if (model.compensation.gravity)
+                    input.gravity[hip] = comp.gravity.delta_dm[hip];
+            }
+        }
+        return true;
+    }
+
+    // 接地平衡只执行一次联合反馈，直接写过程输出及跳跃交接所需的 F/Tp/轮矩。
+    void compute_normal14(torque_output_t& torque) {
+        auto& leg = leg_balance;
+        auto& s = lqr_state;
+        if (!Leg_Normal_Reference(&leg, &s, &frame.left, &frame.right, MACHINE_LQR_DT))
+            return;
+
+        motion_guard_input_t budget{};
+        std::copy_n(s.len, 2, budget.length);
+        budget.length_target = std::max(s.leg_length_target[0], s.leg_length_target[1]);
+        budget.velocity = s.ds_kf;
+        budget.yaw_rate = s.x[LQR_X_DPHI];
+        budget.track = model.lqr.turn_comp.track;
+        budget.height_offset = model.lqr.turn_comp.height_offset;
+        budget.yaw_max = model.rc.yaw_max;
+        budget.dt = MACHINE_LQR_DT;
+        if (!Motion_Guard_Budget(&motion_guard, &model.lqr.motion_guard, &budget))
+            return;
+
+        auto& input = normal14.input;
+        if (!make_input14(input))
+            return;
+        const auto start = std::chrono::steady_clock::now();
+        longitudinal.prepare(input);
+        normal14.command = feedback14.step(input);
+        normal14.compute_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now() - start).count();
+        const auto& y = normal14.command;
+        if (y.phase == lqr14::Phase::Invalid)
+            return;
+
+        s.x[LQR_X_S] = static_cast<float>(input.x[0]);
+        for (unsigned i = 0; i < 2; ++i) {
+            leg.F[i] = static_cast<float>(y.axial[i]);
+            leg.Tp[i] = static_cast<float>(y.swing[i]);
+            leg.wheel[i] = torque.dji[i] = static_cast<float>(y.wheels[i]);
+        }
+        std::copy(y.hips.begin(), y.hips.end(), torque.dm);
+        torque.valid = 1;
+        leg.compensation.saturated = y.hipLimited;
+    }
+
 #include "board_orchestration.inc"
 
     void reset_control() {
@@ -229,11 +313,9 @@ struct BoardController::Impl {
         Fallen_Process_Reset(&stair_normal_control);
         Stair_Process_Reset(&stair_process);
         Jump_Process_Reset(&jump_process);
-        submission_valid = false;
         stair_owned_previous = false;
         last_jump = false;
         jump_gesture_seeded = false;
-        exported = {};
         diagnostic = {};
         waiting_ = true;
         length_reset.reset();
@@ -252,6 +334,7 @@ struct BoardController::Impl {
                                   ? float(in.now_ns - observed_ns) / 1000000000.0f
                                   : MACHINE_LQR_DT;
         observed_ns = in.now_ns;
+        normal14.command.phase = lqr14::Phase::Invalid;
         ModelScope scope(globals, model);
         frame = {};
         frame.process_dt = elapsed;
@@ -322,10 +405,10 @@ struct BoardController::Impl {
         diagnostic.gravity_model_valid = frame.compensation.gravity.valid;
         std::copy_n(frame.compensation.spring.delta_dm, 4, diagnostic.spring_delta.begin());
         std::copy_n(frame.compensation.gravity.delta_dm, 4, diagnostic.gravity_delta.begin());
-        diagnostic.height_control_valid = leg_balance.roll_height.valid;
-        diagnostic.height_estimate = leg_balance.roll_height.x[2];
-        diagnostic.height_reference = leg_balance.roll_height.target[2];
-        diagnostic.height_trim = leg_balance.roll_height.lqr.height_trim;
+        diagnostic.height_control_valid = leg_balance.height_valid;
+        diagnostic.height_estimate = lqr_state.x[LQR_X_HEIGHT];
+        diagnostic.height_reference = lqr_state.target[LQR_X_HEIGHT];
+        diagnostic.height_trim = leg_balance.height_trim;
         diagnostic.compensation_saturated = leg_balance.compensation.saturated;
         diagnostic.body_pitch = frame.imu.euler_rad[ATTITUDE_ROLL];
         diagnostic.body_roll = frame.imu.euler_rad[ATTITUDE_PITCH];
@@ -340,8 +423,6 @@ struct BoardController::Impl {
         diagnostic.stair_reason = stair_process.exit_reason;
         for (unsigned i = 0; i < 2; ++i) {
             diagnostic.support_force[i] = air_detection.leg[i].force;
-            exported.axial_force[i] = leg_balance.F[i];
-            exported.length_reference[i] = leg_balance.length_ramp[i].out;
             diagnostic.axial_force[i] = leg_balance.F[i];
             diagnostic.swing_torque[i] = leg_balance.Tp[i];
             diagnostic.length_target[i] = leg_balance.length_ramp[i].out;
@@ -359,23 +440,12 @@ struct BoardController::Impl {
                 diagnostic.swing_torque[i] = jump_process.torque[i];
             }
         }
-        for (unsigned i = 0; i < 10; ++i) {
-            exported.state[i] = lqr_state.x[i];
-            exported.target[i] = lqr_state.target[i];
-        }
-        for (unsigned i = 0; i < 4; ++i) {
-            exported.output[i] = lqr_state.u[i];
-            for (unsigned j = 0; j < 10; ++j)
-                exported.gain[i][j] = lqr_state.K[i][j];
-        }
     }
 
     void run_lqr(torque_output_t& torque) {
         if (Control_Postprocess_Inhibited()) {
             LQR_Idle();
             Slip_Reset(&slip_control);
-            lqr_state.pos = 0;
-            lqr_state.pos_armed = 0;
             lqr_state.yaw_target = lqr_state.x[LQR_X_PHI];
         } else if (!frame.drive_permit || !frame.rc.mode.engage) {
             if (control_condition.condition == CONTROL_FALLEN && fallen_process_control.lifecycle.enabled &&
@@ -420,7 +490,7 @@ struct BoardController::Impl {
         for (unsigned i = 0; i < 2; ++i) {
             input.support[i] = air_detection.leg[i].force;
             input.normal_torque[i] = leg_balance.Tp[i];
-            input.normal_wheel[i] = leg_balance.cmd.dji[i];
+            input.normal_wheel[i] = leg_balance.wheel[i];
             const float length =
                 i ? frame.right.output.virtual_leg_length : frame.left.output.virtual_leg_length;
             const float fraction = clampf((length - 0.14f) / 0.19f, 0, 1);
@@ -501,18 +571,11 @@ struct BoardController::Impl {
                 frame.entered_fallen = 0;
             }
             Control_State_Update(&frame, 0);
-            bool observer = leg_balance.roll_height.valid && leg_balance.cmd.valid && submission_valid &&
-                            !leg_balance.compensation.saturated && air_detection.valid &&
-                            air_detection.initialized && !air_detection.flight;
-            for (unsigned i = 0; i < 4; ++i)
-                observer &= leg_balance.cmd.dm[i] == submitted.hips[i];
-            for (unsigned i = 0; i < 2; ++i)
-                observer &= air_detection.leg[i].force > air_param.force_on;
-            Roll_Height_Begin_Tick(&leg_balance.roll_height,
-                                   uint8_t(frame.drive_permit && control_condition.valid &&
-                                           control_condition.condition == CONTROL_NORMAL &&
-                                           !Control_Postprocess_Inhibited()),
-                                   uint8_t(observer));
+            const bool normal_permitted = frame.drive_permit && control_condition.valid &&
+                                          control_condition.condition == CONTROL_NORMAL &&
+                                          !Control_Postprocess_Inhibited();
+            if (!normal_permitted)
+                Leg_Height_Reset(&leg_balance);
             if (jump_process.phase == JUMP_PROCESS_CROUCH)
                 frame.rc.leg_length_target =
                     0.5f * (jump_process.length_target[0] + jump_process.length_target[1]);
@@ -576,7 +639,8 @@ struct BoardController::Impl {
             diagnostic.route = BoardRoute::Observe;
         // 3. 发布过程诊断并返回本拍关节力矩。
         publish();
-        exported.valid = torque.valid && diagnostic.route == BoardRoute::Normal;
+        if (!torque.valid || diagnostic.route != BoardRoute::Normal)
+            reset_normal14();
         TorqueCommand out;
         out.valid = torque.valid;
         std::copy_n(torque.dm, 4, out.hips.begin());
@@ -585,7 +649,8 @@ struct BoardController::Impl {
     }
 };
 
-BoardController::BoardController(const ChassisConfig& cfg) : impl_(std::make_unique<Impl>(cfg)) {
+BoardController::BoardController(const ChassisConfig& cfg, const lqr14::Bank& bank)
+    : impl_(std::make_unique<Impl>(cfg, bank)) {
 }
 
 BoardController::~BoardController() = default;
@@ -618,51 +683,15 @@ TorqueCommand BoardController::step_manual_bench(const FeedbackFrame& f,
     return impl_->compute(f, s, r);
 }
 
-const LqrState& BoardController::state() const {
-    return impl_->exported;
+const lqr14::NormalFrame* BoardController::normal14() const noexcept {
+    return impl_->normal14.command.phase != lqr14::Phase::Invalid ? &impl_->normal14 : nullptr;
 }
 
 bool BoardController::read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept {
     const auto& b = *impl_;
-    const auto& s = b.lqr_state;
-    const auto& leg = b.leg_balance;
-    const auto& rh = leg.roll_height;
-    // 不再进入 ModelScope 或执行观测器。RL、腾空、接管、未产生正常输出的拍不可借用旧值。
-    if (b.observed_ns != now_ns || !b.exported.valid || b.diagnostic.route != BoardRoute::Normal ||
-        !s.valid || !s.gain_valid || s.air_control || s.air_release ||
-        !rh.valid || !rh.sampled || !leg.length_ref_ready || !leg.cmd.valid)
+    if (b.observed_ns != now_ns || !normal14())
         return false;
-
-    input = {};
-    // J1 从本拍测量和参考构造完整 14 态向量。原增益、四态输出和偏航缩放系数不参与。
-    std::copy_n(s.x, 10, input.x.begin());
-    std::copy_n(rh.x, 4, input.x.begin() + 10);
-    std::copy_n(s.target, 10, input.target.begin());
-    std::copy_n(rh.target, 4, input.target.begin() + 10);
-    std::copy_n(rh.lqr.base_force, 2, input.support.begin());
-    input.guardActive = b.globals.guard.valid;
-    input.yawLimit = b.globals.guard.yaw_limit;
-    input.speed = s.target[LQR_X_DS];
-    input.yawRate = s.target[LQR_X_DPHI];
-    input.lengthCommand = std::max(s.leg_length_target[0], s.leg_length_target[1]);
-    const auto& comp = b.frame.compensation;
-    for (unsigned i = 0; i < 2; ++i) {
-        const auto& measured = (i ? b.frame.right : b.frame.left).output;
-        if (!measured.force_valid)
-            return false;
-        input.length[i] = measured.virtual_leg_length;
-        input.reference[i] = leg.length_ramp[i].out;
-        input.rate[i] = leg.length_ref_rate[i];
-        for (unsigned j = 0; j < 2; ++j) {
-            const auto hip = 2 * i + j;
-            input.forceMap[hip] = measured.force_map[j][0];
-            input.torqueMap[hip] = measured.force_map[j][1];
-            if (GAS_SPRING_COMP_ENABLE && b.model.compensation.spring)
-                input.spring[hip] = comp.spring.delta_dm[hip];
-            if (b.model.compensation.gravity)
-                input.gravity[hip] = comp.gravity.delta_dm[hip];
-        }
-    }
+    input = b.normal14.input;
     return true;
 }
 
@@ -672,14 +701,6 @@ const BoardDiagnostics& BoardController::diagnostics() const {
 
 bool BoardController::waiting() const {
     return impl_->waiting_;
-}
-
-void BoardController::submission(const OutputRecord& r) {
-    auto& x = *impl_;
-    x.submission_valid = r.dispatched && !r.withdrawn && !r.fault_latched && r.applied.valid;
-    for (bool accepted : r.accepted)
-        x.submission_valid &= accepted;
-    x.submitted = r.applied;
 }
 
 std::optional<float> BoardController::take_length_reset() {

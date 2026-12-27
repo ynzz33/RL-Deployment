@@ -6,19 +6,20 @@ mid = .169+.119*mod(k*sqrt(2),1);
 dl = .013*sin(k*sqrt(5));
 pts = [mid+dl mid-dl .29*sin(k*sqrt(3)) .27*cos(k*sqrt(7))];
 pts = [pts;[p.grid p.grid zeros(17,2)]];
-method = ["Trim10","Split","Full","SplitQR","FullQR","Unscaled"];
+method = ["Full","FullQR","Unscaled"];
+pages = [2 4 5];
 rows = zeros(size(pts,1)*numel(p.sweep)*numel(method)*2,10);
 n=0;
 for i=1:size(pts,1)
     L=pts(i,1:2)'; theta=pts(i,3:4)';
     [x,u] = wbr14_point(L,theta,p);
     model = wbr14_linear(x,u,p);
-    K=zeros(6,14,numel(method)); K(:,:,1)=wbr14_legacy(L,p);
-    for j=2:numel(method)
-        K(:,:,j)=wbr14_lookup(bank,L,theta,j-1);
+    K=zeros(6,14,numel(method));
+    for j=1:numel(method)
+        K(:,:,j)=wbr14_lookup(bank,L,theta,pages(j));
     end
-    exact=wbr14_gain(model,tuned,false);
-    rel=norm(K(:,:,5)-exact,'fro')/norm(exact,'fro');
+    exact=wbr14_gain(model,tuned);
+    rel=norm(K(:,:,2)-exact,'fro')/norm(exact,'fro');
     for I=p.sweep
         actual=p; actual.roll=I;
         plant=wbr14_linear(x,u,actual);

@@ -6,16 +6,16 @@ font='Microsoft YaHei';
 if ~any(strcmp(listfonts,font)), font=get(groot,'DefaultAxesFontName');end
 colors=[.34 .38 .46; .77 .31 .08; .03 .43 .43; .37 .32 .74];
 styles={':','--','-','-.'};
-sets=["Stock10" "StockQR" "Follow" "Limited"];
-labels={'原 10+4','首轮 14 态','二轮跟踪','二轮误差窗口'};
-if ~isfield(r.ramp,'window'), labels{4}='二轮限速率';end
+sets=["StockQR" "Follow" "Limited"];
+labels={'首轮 14 态','二轮跟踪','二轮误差窗口'};
+if ~isfield(r.ramp,'window'), labels{3}='二轮限速率';end
 tl=tiledlayout(fig,2,2,'TileSpacing','compact','Padding','compact');
 sgtitle(tl,'双轮支撑 · 保留原腿角偏置    /    同一对象的响应','FontName',font,'FontSize',17,'FontWeight','bold');
 keys=["drive3" "drive6" "reverse" "turn_lift"];
 heading=["23.5 cm · 前进及松杆" "27.5 cm · 后退及松杆" "反向时的速度" "行驶转弯时的高度误差"];
 for i=1:4
     ax=nexttile(tl); hold(ax,'on');
-    for j=1:4
+    for j=1:numel(sets)
         t=r.traces.(keys(i)).(sets(j));
         if i==4
             y=t.error(13,:)*1000; label='误差 (mm)';
@@ -25,7 +25,7 @@ for i=1:4
         plot(ax,t.time,y,styles{j},'Color',colors(j,:),'LineWidth',1.9);
     end
     if i<4
-        cmd=r.traces.(keys(i)).Stock10;
+        cmd=r.traces.(keys(i)).StockQR;
         plot(ax,cmd.time,cmd.ref(2,:),'Color',[.62 .65 .68],'LineWidth',1.05);
     end
     xlim(ax,[0 t.time(end)]); grid(ax,'on');title(ax,heading(i));ylabel(ax,label);xlabel(ax,'时间 (s)');
@@ -44,7 +44,7 @@ titles=["短时反向 · 原始指令与实速" "短时反向 · 最大腿角绝
 for i=1:4
     ax=nexttile(tl); hold(ax,'on');
     if i<=2, key="extra_fast_reverse";else,key="extra_sustained_reverse";end
-    for j=1:4
+    for j=1:numel(sets)
         t=r.traces.(key).(sets(j));
         if mod(i,2)==0
             y=max(abs(t.state([5 7],:)),[],1);unit='腿角 (rad)';
