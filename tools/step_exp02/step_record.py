@@ -2,6 +2,7 @@
 import argparse
 from collections import deque
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -115,19 +116,70 @@ class Recorder:
             self.requests.write(f"{ns},{seq},{number},{age},{req},{int(standby)}\n")
 
 
-def publish(path, ns, number, stamp, domain, scale, raw):
-    # 只接受 RealSense GLOBAL_TIME，以同一时刻的墙钟偏移换算到 Jetson 单调时钟。
-    if domain != 2:
-        raise RuntimeError("expected RS2_TIMESTAMP_DOMAIN_GLOBAL_TIME")
-    capture = round(stamp * 1000000) + time.monotonic_ns() - time.time_ns()
-    if capture <= 0 or capture > ns:
-        raise RuntimeError("invalid D430 clock mapping")
+def mapped_capture(ns, stamp, domain):
+    # GLOBAL_TIME 毫秒映射到单调钟。用前后两次单调钟读数的中点减小采样误差。
+    if domain != 2 or not math.isfinite(stamp) or not 0 < stamp < 2**63 / 1_000_000:
+        return None
+    before = time.monotonic_ns()
+    wall = time.time_ns()
+    after = time.monotonic_ns()
+    capture = round(stamp * 1_000_000) + (before + after) // 2 - wall
+    if capture <= 0 or capture > ns or ns - capture > 100_000_000:
+        return None
+    return capture
+
+
+def write_packet(path, ns, number, capture, scale, raw):
     tmp = path.with_suffix(f".{os.getpid()}.partial")
     with tmp.open("xb") as f:
         os.fchmod(f.fileno(), 0o600)
         f.write(struct.pack("<QqQq", 0x4443343330455832, ns, number, capture))
         f.write(preprocess(raw, scale).tobytes())
     os.replace(tmp, path)
+
+
+def publish(path, ns, number, stamp, domain, scale, raw):
+    # 单帧离线对照仍严格拒绝坏时间戳。
+    capture = mapped_capture(ns, stamp, domain)
+    if capture is None:
+        raise RuntimeError("invalid D430 clock mapping")
+    write_packet(path, ns, number, capture, scale, raw)
+
+
+class LivePublisher:
+    """时钟失配只隔离坏帧，保留最后有效包的原时间，禁止给旧帧续期。"""
+
+    def __init__(self, path):
+        self.path = path
+        self.last = None
+        self.pending = None
+        self.dropped = 0
+        self.good = 0
+
+    def push(self, ns, number, stamp, domain, scale, raw):
+        capture = mapped_capture(ns, stamp, domain)
+        prior = self.pending or self.last
+        if capture is None or (prior and (number <= prior[0] or capture <= prior[1] or ns <= prior[2])):
+            self.dropped += 1
+            self.good = 0
+            self.pending = None
+            if self.dropped == 1 or self.dropped % 300 == 0:
+                print("D430 clock rejected", self.dropped, "frame", number, "domain", domain,
+                      "stamp_ms", stamp, "arrival_ns", ns, flush=True)
+            return False
+        if self.dropped:
+            self.good += 1
+            self.pending = (number, capture, ns)
+            if self.good < 3:
+                return False
+        write_packet(self.path, ns, number, capture, scale, raw)
+        self.last = (number, capture, ns)
+        if self.dropped:
+            print("D430 clock recovered", "frame", number, "rejected", self.dropped,
+                  "age_ms", (ns - capture) / 1e6, flush=True)
+            self.dropped = self.good = 0
+            self.pending = None
+        return True
 
 
 class ControlTail:
@@ -193,6 +245,7 @@ def follow(pipe, control, recorder, output=None):
     size = bind("get_frame_data_size", integer, ptr)
     data = bind("get_frame_data", ptr, ptr)
     count = 0
+    publisher = LivePublisher(output) if output else None
     while True:
         group = wait(pipe, 2000)
         ns = time.monotonic_ns()
@@ -205,9 +258,8 @@ def follow(pipe, control, recorder, output=None):
             if size(frame) != 848 * 480 * 2 or not 0 < scale < 1:
                 raise RuntimeError("unexpected D430 frame")
             packet = ns, number(frame), stamp(frame), domain(frame), scale, c.string_at(data(frame), size(frame))
-            if output and count >= 15:
-                publish(output, *packet)
-            recorder.push(*packet)
+            if publisher is None or count < 15 or publisher.push(*packet):
+                recorder.push(*packet)
         finally:
             close("release_frame", frame)
         control.poll(recorder, ns)
