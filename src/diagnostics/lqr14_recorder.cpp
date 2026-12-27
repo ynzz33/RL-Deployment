@@ -1,5 +1,5 @@
 #include "lqr14_recorder.hpp"
-#include "control/lqr/lqr14_shadow.hpp"
+#include "control/lqr/lqr14_d2.hpp"
 #include "robot_calibration.hpp"
 #include "io/spsc_queue.hpp"
 #include "runtime/chassis_control.hpp"
@@ -25,6 +25,8 @@ struct Sample {
     uint64_t computeNs = 0;
     std::array<int64_t, 2> received{};
     std::array<int64_t, 4> hipReceived{};
+    std::array<int64_t, 4> hipSubmitBegin{}, hipSubmitEnd{};
+    D2Result allocation{};
     int64_t imuReceived = 0;
     std::array<uint8_t, 4> hipStatus{}, hipSubmit{};
     std::array<float, 4> hipPosition{}, hipTorque{};
@@ -158,6 +160,11 @@ bool writeRow(FILE* file,
         field(y.yawError);
         field(y.yawRateError);
         field(in.yawReturnRate);
+        // 系统调用的起止时刻，不等同于总线上发出或电机执行时刻。
+        field(static_cast<unsigned>(a.allocation.status));
+        field(a.allocation.iterations);
+        array(a.hipSubmitBegin);
+        array(a.hipSubmitEnd);
     }
     return std::fputc('\n', file) != EOF && !std::ferror(file);
 }
@@ -184,7 +191,10 @@ struct Recorder::Impl {
             for (auto i = columns.find("r3_"); i != std::string::npos; i = columns.find("r3_", i + 3))
                 columns.replace(i, 3, "j1_");
             columns.insert(columns.size() - 1, ",yaw_anchor,yaw_ref,yaw_rate_weight,yaw_captured,"
-                                               "yaw_limit,yaw_scale,yaw_error,yaw_rate_error,yaw_return_rate");
+                                               "yaw_limit,yaw_scale,yaw_error,yaw_rate_error,yaw_return_rate,"
+                                               "d2_status,d2_iterations,hip0_tx_begin_ns,hip1_tx_begin_ns,"
+                                               "hip2_tx_begin_ns,hip3_tx_begin_ns,hip0_tx_end_ns,hip1_tx_end_ns,"
+                                               "hip2_tx_end_ns,hip3_tx_end_ns");
         }
         file.reset(std::fopen(csv.c_str(), "wx"));
         if (!file || std::fputs(columns.c_str(), file.get()) == EOF || std::fflush(file.get()))
@@ -282,8 +292,11 @@ void Recorder::observe(const ChassisControl& core,
         const auto& item = out.submissions[j];
         if (item.bus == BusRole::Hips)
             for (unsigned i = 0; i < 4; ++i)
-                if (item.id == out.frames[i].id)
+                if (item.id == out.frames[i].id) {
                     a.hipSubmit[i] = static_cast<uint8_t>(item.kind);
+                    a.hipSubmitBegin[i] = item.begin_ns;
+                    a.hipSubmitEnd[i] = item.end_ns;
+                }
     }
     a.wheelPosition = f.wheel_position;
     a.wheelVelocity = f.wheel_velocity;
@@ -292,6 +305,7 @@ void Recorder::observe(const ChassisControl& core,
     if (live && a.joint) {
         a.active = true;
         a.computed = live->command;
+        a.allocation = live->allocation;
         a.computeNs = live->compute_ns;
     } else if (!a.joint) {
         a.axial = core.process_state().axial_force;

@@ -74,10 +74,7 @@ if apply && c.relativeDamping~=0 && s.locked
 end
 map=reshape(row(36:47),4,3);
 if c.projection
-    % 轮矩候选只对比共/差模分配。保留本车原轴力下界共模规则和姿态力差。
-    base=raw;rise=max(0,-10-min(raw(5:6)));base(5:6)=base(5:6)+rise;
-    [z,hip,flags]=wbr14_j2_projection(base,map,p,true);
-    flags(3)=rise>0;
+    [z,hip,flags]=wbr14_j2_projection(raw,map,p,true);
 else
     [z,hip,flags]=wbr14_j2_allocate(raw,map,p,c.allocate);
 end

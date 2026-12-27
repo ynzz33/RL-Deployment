@@ -1,7 +1,7 @@
 function result=wbr14_j2_projection_test()
 % 只读 J1 增益和固定测量，所有 CSV 均写到阶段 03。无控制入口和设备依赖。
 [p,bank,folder,X,starts,keys]=wbr14_j2_data();
-out=fullfile(folder,'03_分配');
+out=fullfile(folder,'03_分配','D2','J2对照');
 if ~isfolder(out),mkdir(out);end
 assert(p.hipLimit==40 && size(X,2)==99250);
 synthetic(p,X,out);
@@ -120,22 +120,14 @@ for i=1:n
     map=reshape(X(36:47,h(i)),4,3);
     [a,ta,fa]=wbr14_j2_allocate(u,map,p,true);
     [b,tb,fb]=wbr14_j2_projection(u,map,p,true);
-    % 单独替换轮矩时先沿用原共模抬升，验证髋和轴力不受影响。
-    lifted=u;
-    lifted(5:6)=u(5:6)+max(0,-10-min(u(5:6)));
-    [w,tw,fw]=wbr14_j2_projection(lifted,map,p,true);
-    fw(3)=min(u(5:6))<-10;
-    assert(isequal(w,[b(1:2);a(3:6)]) && isequal(tw,ta) && isequal(fw,fa));
     [disabled,td,fd]=wbr14_j2_projection(u,map,p,false);
     [ref,tr,fr]=wbr14_j2_allocate(u,map,p,false);
     assert(isequal(disabled,ref) && isequal(td,tr) && isequal(fd,fr));
     if ~any(fa)
         assert(isequal(a,u) && isequal(b,u) && isequal(ta,tb));
     end
-    if min(u(5:6))>=-10
-        assert(isequal(a(3:6),b(3:6)) && isequal(ta,tb) && isequal(fa,fb));
-    end
-    % 交换左右腿。反号试验同时反转轴力映射与补偿的力矩坐标，轴力仍属单向下界。
+    assert(~fa(3) && isequal(a(3:6),b(3:6)) && isequal(ta,tb) && isequal(fa,fb));
+    % 交换左右腿。反号试验同时反转轴力映射与补偿的力矩坐标。
     for k=1:2
         if k==1
             fn=@wbr14_j2_allocate;z=a;t=ta;f=fa;
@@ -155,9 +147,9 @@ for i=1:n
     A(:,i)=a;B(:,i)=b;
 end
 wheelCheck(U(1:2,:),A(1:2,:),B(1:2,:),p);
-m=flags(3,:,1);
+m=any(U(5:6,:)<0,1);
 assert(nnz(~any(flags(:,:,1),1))>=500 && any(m) && all(any(flags(4,:,:),2),'all'));
-assert(all(B(5:6,:)<=A(5:6,:)+1e-9,'all'));
+assert(~any(flags(3,:,:),'all') && isequal(B(5:6,:),A(5:6,:)));
 summary=table();
 for k=1:2
     if k==1,z=A;name="base";else,z=B;name="candidate";end
@@ -166,8 +158,8 @@ for k=1:2
     row=table(name,seed,n,nnz(~any(flags(:,:,k),1)),nnz(m),nnz(flags(4,:,k)),max(peak(k,:)),max(err(k,:)),...
         nnz(excess>0),max([0 excess]),...
         mean(abs(common(dF))),mean(abs(differential(dF))),max(common(dF)),...
-        'VariableNames',{'scheme','seed','samples','feasible','floor','hipProjected','hipPeakNm',...
-        'maxOracleError','wheelOverCount','wheelOverMaxNm','floorCommonMAE_N','floorDiffMAE_N','floorMaxLift_N'});
+        'VariableNames',{'scheme','seed','samples','feasible','negativeRequested','hipProjected','hipPeakNm',...
+        'maxOracleError','wheelOverCount','wheelOverMaxNm','negativeCommonMAE_N','negativeDiffMAE_N','negativeMaxLift_N'});
     summary=[summary;row]; %#ok<AGROW>
 end
 disp(summary);
@@ -176,24 +168,23 @@ writetable(wheelRow("random","sat",U(1:2,flags(1,:,1)),A(1:2,flags(1,:,1)),...
     B(1:2,flags(1,:,1)),max(-p.wheelLimit,min(p.wheelLimit,U(1:2,flags(1,:,1))))),fullfile(out,'random-wheel.csv'));
 end
 
-function err=geometryCheck(u,map,p,z,t,f,liftBoth)
+function err=geometryCheck(u,map,p,z,t,f,base)
 % 用全部边界直线及目标等值线的交点独立复核，和原求解器消元顺序无关。
 T=p.hipLimit;
 assert(all(isfinite([z;t])) && all(abs(z(3:4))<=T));
-assert(all(abs(z(1:2))<=p.wheelLimit+liftBoth*eps(p.wheelLimit)));
-assert(all(z(5:6)>=-10) && all(abs(t)<=T));
-F=max(-10,u(5:6));
-if liftBoth,F=u(5:6)+max(0,-10-min(u(5:6)));end
+assert(all(abs(z(1:2))<=p.wheelLimit+base*eps(p.wheelLimit)));
+assert(all(abs(t)<=T));
+F=u(5:6);
 v=map(:,1).*F([1 1 2 2])-map(:,2).*max(-T,min(T,u([3 3 4 4])))+map(:,3);
 assert(isequal(f,[any(abs(u(1:2))>p.wheelLimit);any(abs(v)>T)||any(abs(u(3:4))>T);...
-    min(u(5:6))<-10;any(abs(v)>T)]));
+    false;any(abs(v)>T)]));
 err=0;
 for j=1:2
     ix=2*j-1:2*j;
     H=[map(ix,1),-map(ix,2)];bias=map(ix,3);
     q=z([4+j 2+j]);
     assert(max(abs(H*q+bias-t(ix)))<1e-9);
-    R=[H;-H;-1 0;0 1;0 -1];d=[T-bias;T+bias;10;T;T];
+    R=[H;-H;0 1;0 -1];d=[T-bias;T+bias;T;T];
     goal=[F(j);u(2+j)];
     if all(R*goal<=d)
         optimum=goal;
@@ -207,7 +198,7 @@ end
 
 function best=vertices(R,d,goal)
 persistent pairs
-if isempty(pairs),pairs=nchoosek(1:9,2);end
+if isempty(pairs),pairs=nchoosek(1:8,2);end
 P=[R;eye(2)];b=[d;goal];
 i=pairs(:,1);j=pairs(:,2);
 det=P(i,1).*P(j,2)-P(i,2).*P(j,1);
@@ -230,11 +221,11 @@ W=p.wheelLimit;
 cases=[1 .3 0 0 80 80;1.5 0 0 0 80 80;1.5 2/3 0 0 80 80;...
     1.5 1.5 0 0 80 80;1.5 -1.5 0 0 80 80;1.5 .5 0 0 80 80;...
     0 0 40 0 80 80;0 0 20 0 240 80;0 0 20 0 320 80;...
-    0 0 20 0 -10 80;0 0 0 0 -20 -20;0 0 0 0 -20 310]';
+    0 0 20 0 -10 80;0 0 0 0 -150 -150;0 0 0 0 -320 310]';
 cases(1:2,:)=cases(1:2,:)*W;
 col=[1 2 2 1 1 2 3 5 5 5 5 5];
 labels=["wheel","weakZero","weakLimit","tieSame","tieOpposite","commonLimit",...
-    "TB","hip","forceVertex","floor","floorTie","floorAndHip"];
+    "TB","hip","forceVertex","minus10","minus150","negativeVertex"];
 report=table();
 for k=1:2
     if k==1,fn=@wbr14_j2_allocate;name="base";else,fn=@wbr14_j2_projection;name="candidate";end
@@ -284,9 +275,9 @@ for k=1:2
         Z(:,j)=z;
     end
     if k==1
-        assert(norm(Z(1:2,1)/W-[-1;-.25])<1e-12 && isequal(Z(5:6,1),[-10;120]));
+        assert(norm(Z(1:2,1)/W-[-1;-.25])<1e-12 && isequal(Z(5:6,1),[-30;100]));
     else
-        assert(norm(Z(1:2,1)/W-[-1;1/6])<1e-12 && isequal(Z(5:6,1),[-10;100]));
+        assert(norm(Z(1:2,1)/W-[-1;1/6])<1e-12 && isequal(Z(5:6,1),[-30;100]));
     end
     writetable(array2table([U([1 2 5 6],:);Z([1 2 5 6],:);common(Z);differential(Z)]',...
         'VariableNames',{'TwL','TwR','FL','FR','outL','outR','outFL','outFR','common','halfDiff'}),...

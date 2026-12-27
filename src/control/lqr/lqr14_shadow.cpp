@@ -112,6 +112,14 @@ const Bank& Bank::requireJoint() const {
     return *this;
 }
 
+double Bank::wheelLimit() const noexcept {
+    return data_[WheelLimit];
+}
+
+double Bank::hipLimit() const noexcept {
+    return data_[HipLimit];
+}
+
 const Bank& Bank::installed() {
     static const Bank table = [] {
 #ifdef DIRECT_JOINT14_BANK_PATH
@@ -373,13 +381,11 @@ Prediction Shadow::step(const Input& in) noexcept {
 
 Prediction Shadow::finish(const Input& in, Prediction y) noexcept {
     const auto* p = bank_.data_.data();
-    // 力域下界只抬升共模，Tp = -TB。只读本拍缓存，绝不调用原机的状态更新或提交函数。
-    const double shift = std::max(0., -10. - std::min(y.raw[4], y.raw[5]));
-    y.floor = shift > 0;
+    // F 不设固定上下界，也不为一腿改变另一腿的请求。沿用 Tp = -TB 和同拍补偿。
     for (unsigned i = 0; i < 2; ++i) {
         y.wheels[i] = clip(y.raw[i], p[WheelLimit]);
         y.wheelLimited |= y.wheels[i] != y.raw[i];
-        y.axial[i] = y.raw[4 + i] + shift;
+        y.axial[i] = y.raw[4 + i];
         y.swing[i] = -clip(y.raw[2 + i], p[HipLimit]);
         y.hipLimited |= -y.swing[i] != y.raw[2 + i];
     }

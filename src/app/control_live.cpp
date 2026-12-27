@@ -832,7 +832,7 @@ static int run_entry(int argc, char** argv) {
         // 未指定文件时也加载同一张联合表。R3 仅能旁路记录，不能接管输出。
         const bool record_joint = shadow && (normal14 || shadow->bank().joint());
         const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
-        std::cout << "LQR14 NORMAL ACTIVE joint14-J1 CRC32=DB35614C, direct NORMAL, in-place hold"
+        std::cout << "LQR14 NORMAL ACTIVE joint14-J1 CRC32=DB35614C, direct NORMAL, in-place hold, D2 allocation, no axial floor"
                   << std::endl;
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN

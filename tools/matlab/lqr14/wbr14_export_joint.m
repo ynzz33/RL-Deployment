@@ -46,7 +46,7 @@ for j=1:2
         e(3)=phi*scale;e(4)=x(4,k)-scale*ref(4,k);
         raw(:,k)=[zeros(4,1);feed(:,k)]-K*e;
     end
-    F=raw(5:6,:)+max(0,-10-min(raw(5:6,:),[],1));
+    F=raw(5:6,:);
     B=min(p.hipLimit,max(-p.hipLimit,raw(3:4,:)));
     map=t{:,{'force_map0','force_map1','force_map2','force_map3','torque_map0','torque_map1','torque_map2','torque_map3', ...
         'spring0','spring1','spring2','spring3','gravity0','gravity1','gravity2','gravity3'}}';

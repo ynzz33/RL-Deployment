@@ -61,7 +61,6 @@ for i=1:n
     assert(max(abs(u-row(49:54)))<1e-4);
     u(1:2)=min(p.wheelLimit,max(-p.wheelLimit,u(1:2)));
     u(3:4)=min(40,max(-40,u(3:4)));
-    u(5:6)=u(5:6)+max(0,-10-min(u(5:6)));
     t.U(:,i)=u;
     if mod(i-1,step)==0
         j=j+1;

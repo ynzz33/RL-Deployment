@@ -285,6 +285,7 @@ struct BoardController::Impl {
         const auto start = std::chrono::steady_clock::now();
         parking.prepare(input);
         normal14.command = feedback14.step(input);
+        normal14.allocation = {};
         normal14.compute_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now() - start).count();
         const auto& y = normal14.command;
@@ -292,6 +293,12 @@ struct BoardController::Impl {
             return;
 
         s.x[LQR_X_S] = static_cast<float>(input.x[0]);
+        write_normal14(torque);
+    }
+
+    void write_normal14(torque_output_t& torque) {
+        const auto& y = normal14.command;
+        auto& leg = leg_balance;
         for (unsigned i = 0; i < 2; ++i) {
             leg.F[i] = static_cast<float>(y.axial[i]);
             leg.Tp[i] = static_cast<float>(y.swing[i]);
@@ -637,6 +644,17 @@ struct BoardController::Impl {
         }
         if (diagnostic.route == BoardRoute::Normal && !control_condition.valid)
             diagnostic.route = BoardRoute::Observe;
+        // 动作归属确定后才分配。跳跃、台阶、空中和自起不借用 D2；驻车状态不重复推进。
+        auto& y = normal14.command;
+        if (diagnostic.route == BoardRoute::Normal && torque.valid && y.phase != lqr14::Phase::Invalid &&
+            (y.wheelLimited || y.hipLimited)) {
+            const auto start = std::chrono::steady_clock::now();
+            normal14.allocation = lqr14::allocateD2(normal14.input, bank.wheelLimit(), bank.hipLimit(), y);
+            if (normal14.allocation.status == lqr14::D2Result::Status::Allocated)
+                write_normal14(torque);
+            normal14.compute_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now() - start).count();
+        }
         // 3. 发布过程诊断并返回本拍关节力矩。
         publish();
         if (!torque.valid || diagnostic.route != BoardRoute::Normal) {

@@ -1,7 +1,8 @@
-function result=wbr14_j2_stress(modes)
+function result=wbr14_j2_stress(modes,outputDir)
 % 确定性合成压力输入。只检查算式、约束和历史，不代表姿态或可达动作。
 if nargin<1,modes=["MergedA","MergedP"];end
 [p,bank,folder]=wbr14_j2_data();
+if nargin>=2,folder=outputDir;end
 N=4096;
 X=zeros(62,N);G=zeros(6,14,N);Ltab=[.14 .235 .33 .35];
 for i=1:N
@@ -33,7 +34,7 @@ for im=1:length(modes)
         [u,z,tau,s,d]=wbr14_j2_handoff(X(:,i),G(:,:,i),c,s,p,route);
         V(:,i)=[u;z;tau;d];
         assert(max(abs(z(1:2)))<=p.wheelLimit+1e-12 && max(abs(tau))<=p.hipLimit && ...
-            max(abs(z(3:4)))<=p.hipLimit+1e-8 && min(z(5:6))>=-10-1e-9);
+            max(abs(z(3:4)))<=p.hipLimit+1e-8 && d(10)==0);
         map=reshape(X(36:47,i),4,3);
         check=map(:,1).*z([5 5 6 6])-map(:,2).*z([3 3 4 4])+map(:,3);
         assert(max(abs(check-tau))<1e-8);

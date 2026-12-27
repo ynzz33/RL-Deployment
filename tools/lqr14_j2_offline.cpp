@@ -188,7 +188,7 @@ void project(const Input& x, unsigned side, double& f, double& b) {
         d[j] = hipLimit - comp; d[j + 2] = hipLimit + comp;
     }
     v[4] = 1.; v[5] = -1.; d[4] = d[5] = hipLimit;
-    Interval force{-10., std::numeric_limits<double>::infinity()};
+    Interval force{-std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
     for (unsigned i = 0; i < 6; ++i) {
         if (v[i] == 0.)
             force.add(a[i], d[i]);

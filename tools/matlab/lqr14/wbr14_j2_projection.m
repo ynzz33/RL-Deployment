@@ -1,18 +1,9 @@
 function [z,tau,flags]=wbr14_j2_projection(u,map,p,enabled)
 % J2 离线候选。输入列 [TwL TwR TBL TBR FL FR]'，单位 N·m、N。
 % map 按 LF LB RF RB 排列，每行 [F系数 Tp系数 补偿矩]，Tp=-TB。
-% flags 依次表示轮矩越界、TB或髋冲突、触及轴力下界、执行髋投影。
-if ~enabled
-    [z,tau,flags]=wbr14_j2_allocate(u,map,p,false);
-    return
-end
-
-% 单腿就地抬至原下界，避免另一腿被同步抬升。仍由原几何投影优先保轴力。
-v=u;
-v(5:6)=max(-10,u(5:6));
-[z,tau,flags]=wbr14_j2_allocate(v,map,p,true);
-flags(3)=any(u(5:6)<-10);
-if ~flags(1)
+% flags 第三项留作格式兼容，轴力不设固定上下界。
+[z,tau,flags]=wbr14_j2_allocate(u,map,p,enabled);
+if ~enabled || ~flags(1)
     return
 end
 

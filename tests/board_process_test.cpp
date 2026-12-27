@@ -244,7 +244,7 @@ void normal14_test(const char* path) {
     lqr14::Shadow reference(bank);
     auto request14 = request();
     float length = .119f, angle = -1.19f;
-    int prepared = 0, driven = 0;
+    int prepared = 0, driven = 0, allocated = 0, changed = 0;
     bool cross_to_legs = false, cross_to_balance = false;
     unsigned tick = 0;
     auto compare = [&](FeedbackFrame f) {
@@ -259,7 +259,17 @@ void normal14_test(const char* path) {
         if (result.candidate.valid && result.process.route == BoardRoute::Normal) {
             lqr14::Input in;
             check(now.read_shadow_input(f.now_ns,in),"missing NORMAL input");
-            const auto expected = reference.step(in);
+            auto expected = reference.step(in);
+            const auto independent = expected;
+            const auto solution = lqr14::allocateD2(in, bank.wheelLimit(), bank.hipLimit(), expected);
+            check(solution.status != lqr14::D2Result::Status::Fallback &&
+                      now.normal14()->allocation.status == solution.status &&
+                      now.normal14()->allocation.iterations == solution.iterations &&
+                      !now.normal14()->command.floor, "NORMAL missing D2 or axial floor active");
+            if (independent.hipLimited || independent.wheelLimited) {
+                ++allocated;
+                changed += independent.hips != expected.hips || independent.wheels != expected.wheels;
+            }
             // 误差为零时只能留下物理支撑，独立激励上下两组以验证闭环实际使用双向耦合。
             auto probe = in;
             probe.guardActive = false;
@@ -326,6 +336,8 @@ void normal14_test(const char* path) {
         }
     }
     check(cross_to_legs && cross_to_balance, "missing J1 bidirectional feedback");
+    check(allocated > 0 && changed > 0, "no D2 conflict exercised");
+    std::cout << "D2 allocations=" << allocated << ", changed=" << changed << '\n';
     auto bad=feedback(tick++);
     bad.motor_received_ns[2]-=120000000;
     auto trip=compare(bad);

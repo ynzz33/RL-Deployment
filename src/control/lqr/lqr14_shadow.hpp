@@ -41,6 +41,7 @@ struct Input {
 
 struct Prediction {
     Phase phase = Phase::Invalid;
+    // floor 保留旧 CSV 的列序，新计算没有固定轴力下界。
     bool outsideGrid = false, floor = false, wheelLimited = false, hipLimited = false;
     std::array<double, 6> raw{}; // TwL, TwR, TBL, TBR, FL, FR，限幅前，Tp = -TB
     Pair wheels{}, axial{}, swing{};
@@ -64,6 +65,9 @@ public:
     // 仅在构造阶段加载。默认实例和显式指定文件的实例使用相同的联合表校验。
     static const Bank& installed();
     const Bank& requireJoint() const;
+    // 使用与原始请求裁剪相同的表内限矩，单位 N·m。
+    double wheelLimit() const noexcept;
+    double hipLimit() const noexcept;
     // 腾空仅取联合表对应的腿摆子矩阵，返回限幅后的两侧 Tp，单位 N·m。
     bool airSwing(const Input& in, double limit, float tp[2]) const noexcept;
 

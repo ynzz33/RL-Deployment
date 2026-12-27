@@ -379,6 +379,24 @@ void air_swing(const lqr14::Bank& bank) {
     }
 }
 
+// 无反馈误差时两侧原始轴力必须独立通过，髋电机限矩仍然有效。
+void axial_range(const lqr14::Bank& bank) {
+    lqr14::Shadow controller(bank);
+    lqr14::Input in{};
+    in.phase = lqr14::Phase::Hold;
+    in.length = {.345, .24};
+    in.forceMap = {-.12, .12, -.13, .13};
+    in.torqueMap.fill(-.5);
+    for (double force : {-350., -180., -10.01, -10., -9.99, 0., 180., 350.}) {
+        in.support = {force, 100.};
+        const auto y = controller.step(in);
+        check(y.phase == in.phase && y.outsideGrid && !y.floor, "joint axial flags");
+        check(y.axial == in.support && y.hips[2] == -13. && y.hips[3] == 13., "axial cross-talk");
+        check(y.hips[0] == std::clamp(-.12 * force, -40., 40.) && y.hips[1] == -y.hips[0] &&
+                  y.hipLimited == (std::abs(.12 * force) > 40.), "independent hip limit");
+    }
+}
+
 // 用虚拟发送端核对实际 NORMAL 输出、退出和 CSV。检查两次驻车互不继承历史。
 void joint(const std::string& path) {
     using lqr14::Phase;
@@ -386,6 +404,7 @@ void joint(const std::string& path) {
     NewFile log("_joint.csv");
     lqr14::Recorder recorder(path, log.path);
     parking_heading(recorder.bank());
+    axial_range(recorder.bank());
     air_swing(recorder.bank());
     ChassisConfig cfg;
     ChassisControl core(cfg, recorder.bank());
@@ -480,6 +499,9 @@ void joint(const std::string& path) {
     const auto target = index("yaw_ref"), rateWeight = index("yaw_rate_weight"), scale = index("yaw_scale");
     const auto yawErr = index("yaw_error"), rateErr = index("yaw_rate_error"), lock = index("yaw_captured");
     const auto anchor = index("yaw_anchor"), limit = index("yaw_limit"), correction = index("yaw_return_rate");
+    const auto d2 = index("d2_status"), iterations = index("d2_iterations"), floor = index("force_floor");
+    const auto txBegin = index("hip0_tx_begin_ns"), txEnd = index("hip0_tx_end_ns");
+    check(header.size() == 130 && d2 == 120 && txBegin == 122 && txEnd == 126, "joint header changed");
     unsigned rows = 0, captured = 0, brake = 0, corrected = 0;
     while (std::getline(csv, line)) {
         const auto row = split(line);
@@ -488,6 +510,11 @@ void joint(const std::string& path) {
                   std::abs((std::stod(row[v]) - std::stod(row[cmd])) * std::stod(row[weight]) -
                            std::stod(row[err])) < 1e-10, "misaligned joint CSV");
         const auto number = [&](size_t i) { return std::stod(row[i]); };
+        check(number(floor) == 0. && (number(d2) == 0. || number(d2) == 1.) &&
+                  (number(d2) == 1.) == (number(iterations) > 0.), "invalid D2 trace");
+        for (unsigned j = 0; j < 4; ++j)
+            check(number(txBegin + j) > 0. && number(txEnd + j) >= number(txBegin + j) &&
+                      (!j || number(txBegin + j) >= number(txEnd + j - 1)), "misaligned hip submission time");
         const double angle = number(yaw) - number(target);
         const double ref = number(yawCmd) + number(correction);
         const double rateError = number(rate) * number(rateWeight) - number(scale) * ref;

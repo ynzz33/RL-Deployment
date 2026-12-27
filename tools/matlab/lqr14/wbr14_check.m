@@ -69,7 +69,11 @@ massRoll=sum([p.mb p.mw p.mw p.ml p.ml].*sum(vRoll.^2,1));
 assert(abs(m.M(6,6)-p.roll-massRoll)<3e-4);
 assert(norm(m.A(1:10,11:14),'fro')<1e-7 && norm(m.B(11:14,1:4),'fro')<1e-7);
 [~,d] = wbr14_actuation([9;-8;41;-50;700;-20],[.24;.22],[0;0],p);
-assert(d.hipSat && d.wheelSat && d.legFloor && max(abs(d.hip))<=40);
+assert(d.hipSat && d.wheelSat && ~d.legFloor && max(abs(d.hip))<=40);
+% 负轴力只受真实映射后的关节限矩约束，两侧互不抬升。
+req=[0;0;0;0;-180;80];
+[u,d]=wbr14_actuation(req,[.24;.22],[0;0],p);
+assert(~d.hipSat && ~d.legFloor && max(abs(u-req))<1e-10);
 [x,u] = wbr14_point([.34;.34],[0;0],p);
 [~,g] = wbr14_plant(x,u,p);
 assert(all(g.L>.33),'误把控制目标上限当作几何上限');

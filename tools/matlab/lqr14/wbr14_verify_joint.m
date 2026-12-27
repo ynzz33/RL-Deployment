@@ -89,7 +89,7 @@ end
 function rows=compare(p,t,r)
     [q,a]=wbr14_sim(p,r.bank,t,"Joint14",2);
     id=find(isfinite(a.state(1,:))); last=id(max(1,end-199):end);
-    F=a.req(5:6,id);F=F+max(0,-10-min(F,[],1));
+    F=a.req(5:6,id);
     H=a.hip(:,id);
     rows={table("Joint14",t.name,t.command(end),q.status,q.seconds,p.roll,p.delay,q.rollPeakdeg,...
         max(abs(H),[],'all'),max(abs(F),[],'all'),nnz(any(abs(H)>=40,1)),q.floorMs,q.wheelSatMs, ...

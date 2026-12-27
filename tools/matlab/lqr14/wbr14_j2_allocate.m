@@ -1,10 +1,8 @@
 function [z,tau,flags]=wbr14_j2_allocate(u,map,p,enabled)
 % 输入与 J1 一致 [TwL TwR TBL TBR FL FR]，力矩 N·m，轴力 N。
 % map 每行 [F系数 Tp系数 补偿矩]，顺序 LF LB RF RB，Tp = -TB。
-% 只复用现有 ±40、轮矩上限和单腿 -10 N。先保轮矩均值，再用剩余量转向。
+% 只复用髋、摆矩和轮矩上限。轴力区间完全由本拍映射和补偿确定。
 z=u;W=p.wheelLimit;T=p.hipLimit;
-shift=max(0,-10-min(u(5:6)));
-z(5:6)=u(5:6)+shift;
 if enabled && any(abs(u(1:2))>W)
     common=min(W,max(-W,.5*(u(1)+u(2))));
     left=W-abs(common);
@@ -24,20 +22,20 @@ if enabled && conflict
         % 再选与目标最接近的 B。单独处理约束互不相容，不能对奇异映射硬求逆。
         a=map(rows,1);b=-map(rows,2);bias=map(rows,3);
         [F,B,ok]=project(a,b,bias,z(4+i),u(2+i),T);
-        assert(ok,'本拍不存在同时满足原轴力下界和关节限幅的解');
+        assert(ok,'本拍不存在满足关节与摆矩限幅的解');
         z(4+i)=F;z(2+i)=B;
         tau(rows)=a*F+b*B+bias;
     end
     assert(max(abs(tau))<=T+1e-8);
 end
 tau=min(T,max(-T,tau));
-flags=[any(abs(u(1:2))>W);conflict||any(abs(u(3:4))>T);shift>0;enabled&&conflict];
+flags=[any(abs(u(1:2))>W);conflict||any(abs(u(3:4))>T);false;enabled&&conflict];
 end
 
 function [F,B,ok]=project(a,b,c,F,B,T)
 % aF + bB <= d。消去 B 后逐对求 F 的一维上下界。
 a=[a;-a;0;0];b=[b;-b;1;-1];d=[T-c;T+c;T;T];
-lo=-10;hi=inf;ok=true;
+lo=-inf;hi=inf;ok=true;
 for j=1:6
     if b(j)==0
         [lo,hi]=intersect1(lo,hi,a(j),d(j));
@@ -59,5 +57,5 @@ if lb>ub+1e-8,ok=false;return;end
 B=max(lb,min(ub,B));
 end
 function [lo,hi]=intersect1(lo,hi,a,d)
-if a>0,hi=min(hi,d/a);elseif a<0,lo=max(lo,d/a);elseif d<0,hi=-inf;end
+if a>0,hi=min(hi,d/a);elseif a<0,lo=max(lo,d/a);elseif d<0,lo=inf;hi=-inf;end
 end

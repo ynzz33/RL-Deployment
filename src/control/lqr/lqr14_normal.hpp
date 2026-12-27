@@ -1,5 +1,5 @@
 #pragma once
-#include "lqr14_shadow.hpp"
+#include "lqr14_d2.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -145,6 +145,7 @@ private:
 struct NormalFrame {
     Input input{};
     Prediction command{};
+    D2Result allocation{};
     int64_t compute_ns = 0;
 };
 } // namespace direct::control::lqr14
