@@ -3,6 +3,7 @@
 #include "runtime/live_input.hpp"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <stdexcept>
 #include <string>
 
@@ -33,9 +34,10 @@ inline ControlRequest request() {
 }
 
 // 三模型同时加载时，检查切档、回切和新推杆沿，使用正常反馈路径，不接发送器。
-template<class Infer> void exercise_combined(Infer infer) {
+template<class Infer> void exercise_combined(Infer infer, std::function<WalkMemory()> recurrent = {}) {
     ChassisConfig cfg;
     cfg.rl.step_model_available = cfg.rl.jump_model_available = true;
+    cfg.rl.recurrent_walk = bool(recurrent);
     LiveInput input(cfg);
     ChassisControl core(cfg);
     PolicyResult response{};
@@ -119,7 +121,18 @@ template<class Infer> void exercise_combined(Infer infer) {
                       std::abs(tick.policy.observation[8]/5.f - .26f) < 1.e-5f,
                       "centered stick lost the pending jump or height");
             response.input = tick.policy;
+            if (recurrent) {
+                const bool is_walk = tick.policy.profile == PolicyProfile::Walk;
+                check(tick.policy.walk_memory.has_value() == is_walk, "wrong memory routing");
+                if (is_walk) {
+                    const auto prev = response.walk_next.value_or(WalkMemory{});
+                    check(*tick.policy.walk_memory == prev, "stale state at Walk handoff");
+                }
+            }
             response.action = infer(tick.policy);
+            response.walk_next.reset();
+            if (tick.policy.walk_memory)
+                response.walk_next = recurrent();
             response.valid = true;
             check(std::all_of(response.action.begin(), response.action.end(),
                               [](float x) { return std::isfinite(x); }), "nonfinite combined action");

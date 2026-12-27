@@ -14,6 +14,7 @@ struct PolicyRouter {
     std::array<float, action_size> operator()(const PolicyInput& input) const {
         switch (input.profile) {
         case PolicyProfile::Walk:
+        case PolicyProfile::SuperMimicJump:
             return walk.run(input);
         case PolicyProfile::WalkAlt:
             if (alt_walk)

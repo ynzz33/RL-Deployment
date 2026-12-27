@@ -6,8 +6,9 @@
 #include <chrono>
 
 namespace direct::control {
-PolicyWorker::PolicyWorker(Inference inference, DepthReader depth_reader)
-    : inference_(std::move(inference)), depth_reader_(std::move(depth_reader)) {
+PolicyWorker::PolicyWorker(Inference inference, DepthReader depth_reader, WalkOutput walk_output)
+    : inference_(std::move(inference)), depth_reader_(std::move(depth_reader)),
+      walk_output_(std::move(walk_output)) {
     if (!inference_)
         throw std::invalid_argument("A configured policy is required");
     thread_ = std::thread(&PolicyWorker::run, this);
@@ -69,6 +70,10 @@ void PolicyWorker::run() {
         try {
             result.action = inference_(input); // 推理时不持有队列或控制互斥锁。
             result.valid = finite(result.action);
+            if (input.walk_memory) {
+                result.walk_next = walk_output_();
+                result.valid = result.valid && finite(*result.walk_next);
+            }
         } catch (...) {
             result.valid = false;
         }

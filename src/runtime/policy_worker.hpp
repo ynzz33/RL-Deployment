@@ -11,7 +11,8 @@ class PolicyWorker {
 public:
     using Inference = std::function<std::array<float, action_size>(const PolicyInput&)>;
     using DepthReader = std::function<StepDepthSample()>;
-    explicit PolicyWorker(Inference inference, DepthReader depth_reader = {});
+    using WalkOutput = std::function<WalkMemory()>;
+    explicit PolicyWorker(Inference inference, DepthReader depth_reader = {}, WalkOutput walk_output = {});
     ~PolicyWorker();
     PolicyWorker(const PolicyWorker&) = delete;
     PolicyWorker& operator=(const PolicyWorker&) = delete;
@@ -26,6 +27,7 @@ private:
     void run();
     Inference inference_;
     DepthReader depth_reader_;
+    WalkOutput walk_output_;
     std::mutex mutex_;
     std::condition_variable ready_;
     std::optional<PolicyInput> pending_;

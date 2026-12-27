@@ -20,7 +20,7 @@ uint16_t torque_code(float value, PolicyProfile profile) {
     // Jump 的倍率已在 PD 后应用。此处仅把正负端点向限幅内量化。
     constexpr auto normal_upper = mit_code(hip_limit);
     constexpr auto jump_upper = mit_code(hip_limit * JumpPolicyConfig::output_scale);
-    const auto upper = profile == PolicyProfile::Jump ? jump_upper : normal_upper;
+    const auto upper = jump_output(profile) ? jump_upper : normal_upper;
     return std::clamp(mit_code(clip(value, hip_limit)), uint16_t(4095 - upper), upper);
 }
 

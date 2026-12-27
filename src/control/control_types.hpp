@@ -83,8 +83,17 @@ enum class PolicyProfile {
     Jump = 1,
     Down = 2,
     Step = 3,
-    WalkAlt = 4
+    WalkAlt = 4,
+    SuperMimicJump = 5 // 仍由 Walk 4500 推理，采用跳跃的输出倍率。
 };
+
+inline bool jump_output(PolicyProfile profile) {
+    return profile == PolicyProfile::Jump || profile == PolicyProfile::SuperMimicJump;
+}
+
+inline bool uses_walk_memory(PolicyProfile profile) {
+    return profile == PolicyProfile::Walk || profile == PolicyProfile::SuperMimicJump;
+}
 
 // 遥控映射和本拍策略请求共用同一选择，不能用拨杆位置替代模型。
 inline PolicyProfile walk_step_profile(const ControlRequest& cmd) {
@@ -92,6 +101,8 @@ inline PolicyProfile walk_step_profile(const ControlRequest& cmd) {
         return PolicyProfile::Step;
     return cmd.alt_walk ? PolicyProfile::WalkAlt : PolicyProfile::Walk;
 }
+
+using WalkMemory = std::array<float, 139>;
 
 struct PolicyInput {
     std::array<float, observation_size> observation{};
@@ -103,6 +114,7 @@ struct PolicyInput {
     int64_t step_prepare_ns = 0; // 本代次原始双上档沿，视觉首帧必须晚于此时间。
     bool mask_step_depth = false;
     bool step_standby = false;
+    std::optional<WalkMemory> walk_memory;
 };
 
 struct PolicyResult {
@@ -111,6 +123,7 @@ struct PolicyResult {
     bool valid = false;
     int64_t inference_begin_ns = 0, inference_end_ns = 0;
     StepDepthSample step_depth{};
+    std::optional<WalkMemory> walk_next;
 };
 
 // 仅供异步日志：真实返回、采用动作和PD快照，不参与许可或控制计算。

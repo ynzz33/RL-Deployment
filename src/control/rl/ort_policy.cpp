@@ -58,24 +58,56 @@ struct Model {
 };
 }
 struct TensorRtPolicy::Impl : cpu::Model {
+    static constexpr const char* sm4500 =
+        "95216e125954c3c897c856f21d1895fe16e80b852c6ceb7b97f01bb700422f86";
+    bool recurrent;
     Impl(const std::string& path,const std::string& sha)
-        : Model(path,sha,2,{{"obs",{1,25}},{"obs_history",{1,125}},{"actions",{1,6}}}) {}
+        : Model(path, sha, 2, sha == sm4500
+              ? std::initializer_list<cpu::Port>{{"obs",{1,25}},{"memory_in",{1,139}},
+                                                 {"actions",{1,6}},{"memory_out",{1,139}}}
+              : std::initializer_list<cpu::Port>{{"obs",{1,25}},{"obs_history",{1,125}},{"actions",{1,6}}}),
+          recurrent(sha == sm4500) {}
 };
 TensorRtPolicy::TensorRtPolicy(const std::string& path,const std::string& sha)
     : impl_(std::make_unique<Impl>(path,sha)) {
     PolicyInput zero{};
+    if (recurrent_walk())
+        zero.walk_memory.emplace();
     for (unsigned i=0;i<23;++i) run(zero);
 }
 TensorRtPolicy::~TensorRtPolicy() = default;
+bool TensorRtPolicy::recurrent_walk() const {
+    return impl_->recurrent;
+}
+WalkMemory TensorRtPolicy::walk_output() const {
+    if (!recurrent_walk())
+        throw std::logic_error("Walk memory unavailable");
+    WalkMemory output{};
+    impl_->get(3, output);
+    if (!finite(output) || output[132] != 1.f)
+        throw std::runtime_error("Invalid SuperMimic state");
+    return output;
+}
 std::array<float,action_size> TensorRtPolicy::run(const PolicyInput& input) {
-    if (!finite(input.observation) || !finite(input.history))
+    if (recurrent_walk() != input.walk_memory.has_value() ||
+        (recurrent_walk() && !uses_walk_memory(input.profile)))
+        throw std::runtime_error("Unexpected Walk memory binding");
+    if (!finite(input.observation) || (recurrent_walk() ? !finite(*input.walk_memory) : !finite(input.history)))
         throw std::runtime_error("Non-finite policy input");
     impl_->put(0,input.observation);
-    impl_->put(1,input.history);
+    if (recurrent_walk())
+        impl_->put(1, *input.walk_memory);
+    else
+        impl_->put(1,input.history);
     impl_->infer();
     std::array<float,action_size> action{};
     impl_->get(2,action);
     if (!finite(action)) throw std::runtime_error("Non-finite policy output");
+    if (recurrent_walk()) {
+        for (size_t i = 0; i < action.size(); ++i)
+            if (std::abs(action[i]) > (i % 3 == 2 ? 15.f : 6.f))
+                throw std::runtime_error("SuperMimic action outside model contract");
+    }
     return action;
 }
 namespace exp02 {

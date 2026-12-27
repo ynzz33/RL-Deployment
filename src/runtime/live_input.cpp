@@ -239,7 +239,8 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.mode = Mode::Rl;
         command.operator_enabled = true;
         // 双上档只选择视觉待定；非视觉旧引擎仍直接选择 Step。
-        const bool step_jump = config_.rl.step_model_available && config_.rl.jump_model_available;
+        const bool step_jump = config_.rl.step_model_available &&
+                               (config_.rl.jump_model_available || config_.rl.supermimic_jump);
         command.alt_walk = rc.s2 == 2 && config_.rl.alt_walk_model_available;
         command.spin = rc.s2 == 2 && !step_jump && !command.alt_walk;
         command.down_observe = rc.s2 == 1 && config_.down_observe;
@@ -256,8 +257,12 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     command.jump = left_forward && (command.jump_policy_standby || lqr_gesture);
     command.output_permitted = transport_valid_ && command.operator_enabled;
     const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
-    command.velocity = vx * (vx >= 0 ? config_.rc.vel_max : config_.rc.vel_max_rev);
-    command.yaw_rate = -axis(rc.channels[2], config_.rc.deadband_yaw) * config_.rc.yaw_max;
+    // 只改左上右中的普通行走。待定、蓄力、视觉回切沿用专用参数。
+    const bool manual_walk = config_.rl.recurrent_walk && command.mode == Mode::Rl && rc.s2 == 3 &&
+                             !config_.static_height_capture;
+    const float vmax = vx >= 0 ? config_.rc.vel_max : config_.rc.vel_max_rev;
+    command.velocity = vx * (manual_walk ? 2.5f : vmax);
+    command.yaw_rate = -axis(rc.channels[2], config_.rc.deadband_yaw) * (manual_walk ? 1.5f : config_.rc.yaw_max);
     command.operator_vx_unclipped = command.velocity;
     command.operator_yaw_unclipped = command.yaw_rate;
     command.forward_stick = vx;
@@ -280,6 +285,11 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     // 根据确认后的档位映射到当前模式的可达腿长（m）。
     leg_length_ = command.operator_enabled ? ch5_leg_length(ch5_level_, command.mode, config_)
                                           : config_.rc.len_init;
+    if (manual_walk) {
+        // CH5 中档为 30 cm，不是两端的平均值。
+        const float height = ch5_level_ < 0 ? .26f : ch5_level_ > 0 ? .35f : .30f;
+        leg_length_ = height - MACHINE_RL_LEG_TO_HEIGHT;
+    }
     command.leg_length = leg_length_;
     if (command.down_observe) {
         // 只限制前进目标，保留原始摇杆值。指令就绪不依赖实测轮速或实测腿长。

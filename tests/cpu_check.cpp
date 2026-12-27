@@ -29,10 +29,13 @@ int main(int argc,char** argv) try {
     v::Engine step(argv[3],argv[4]);
     for(int i=0;i<5;++i) step.run({}, {}, {});
     PolicyRouter legacy{walk,compare ? nullptr : &second,nullptr,nullptr,compare ? &second : nullptr};
-    vectors(legacy,PolicyProfile::Walk,argv[7]);
+    const bool recurrent = walk.recurrent_walk();
+    if (!recurrent)
+        vectors(legacy,PolicyProfile::Walk,argv[7]);
     vectors(legacy,compare ? PolicyProfile::WalkAlt : PolicyProfile::Jump,argv[8]);
     v::Live<PolicyRouter,v::Engine> live(legacy,step,100000000);
     ChassisConfig cfg;
+    cfg.rl.recurrent_walk = recurrent;
     cfg.rl.step_model_available=cfg.rl.aa_v20_direct=true;
     cfg.rl.jump_model_available=!compare;
     cfg.rl.alt_walk_model_available=compare;
@@ -66,6 +69,8 @@ int main(int argc,char** argv) try {
         auto& p=t.policy;
         result.input=p;
         result.action=live.infer(p,[&]{return packet;},[&]{return f.now_ns;});
+        if (p.walk_memory)
+            result.walk_next = walk.walk_output();
         result.valid=true;
         if(packet.number) result.step_depth=inspect_step_depth(packet.depth,packet.number,packet.capture_ns,aa_step_rule);
         if(p.profile==PolicyProfile::Step) ++steps;
@@ -123,6 +128,9 @@ int main(int argc,char** argv) try {
     v::Frames frames;
     v::Router<PolicyRouter,v::Engine> route(legacy,step,frames,100000000);
     bool selected=false;
+    std::function<WalkMemory()> read_state;
+    if (recurrent)
+        read_state = [&] { return walk.walk_output(); };
     exercise_combined([&](const PolicyInput& p){
         if(p.profile==PolicyProfile::Jump) ++jumps;
         if(p.profile==PolicyProfile::Step){
@@ -131,7 +139,7 @@ int main(int argc,char** argv) try {
         }
         selected=p.profile==PolicyProfile::Step;
         return route(p);
-    });
+    }, read_state);
     check(jumps>0,"no Jump");
     std::cout<<"PASS combined selector 901 ticks jump="<<jumps<<" device_io=none\n";
     return 0;

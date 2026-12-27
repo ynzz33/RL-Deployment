@@ -27,16 +27,14 @@ done
 if pgrep -f '^([^ ]*/)?(jetson_control_socketcan|prearm_once|off_check)( |$)' >/dev/null;then exit 2;fi
 program="$PWD/build/jetson_control_socketcan"
 models="$PWD/rl-deployment/models"
-walk=1b102ae3130dec6d07d9f71545416b748158f922f42559d221b541eaff19151f
+walk=95216e125954c3c897c856f21d1895fe16e80b852c6ceb7b97f01bb700422f86
 step=4fa0e229934d951b1fe920cb73ad1a810a28f82463979c2836f392effcc20ba9
-jump=e8238486635a4ca61f51fe1c9902c241a957108977ff653f3c484209335b096e
 program_sha256=$(<platform/controller.sha256)
 [[ $program_sha256 =~ ^[0-9a-f]{64}$ ]]
 sha256sum -c <<EOF
 $program_sha256  $program
-$walk  $models/walk/policy.onnx
+$walk  $models/SM4500_AUTO_Jetson_FP32/policy.onnx
 $step  $models/step/policy.onnx
-$jump  $models/jump/policy.onnx
 EOF
 session="$PWD/results/session-${INVOCATION_ID:?}"
 mkdir "$session" "$session/d430"
@@ -64,10 +62,10 @@ kill -0 "$camera"
 test -s "$tmp/latest"
 echo 'RC verified double DOWN'
 exec "$program" --run --rc-verified --auto-usb --can-serial "$serial" --hip-dev-id 0 --configure-can --cpu 4 --fifo-priority 10 \
-    --engine "$models/walk/policy.onnx" --engine-sha256 "$walk" \
+    --engine "$models/SM4500_AUTO_Jetson_FP32/policy.onnx" --engine-sha256 "$walk" \
     --step-engine "$models/step/policy.onnx" --step-engine-sha256 "$step" \
     --aa-v20-depth "$tmp/latest" --exp02-age-ms 100 \
-    --jump-engine "$models/jump/policy.onnx" --jump-engine-sha256 "$jump" \
+    --sm4500-jump --walk-roll-hip-notch \
     --log "$session/control.csv" \
     --lqr14-normal --lqr14-shadow-bank "$PWD/rl-deployment/out/lqr14/joint/joint14.bin" \
     --lqr14-shadow-log "$session/lqr14-joint.csv"

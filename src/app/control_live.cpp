@@ -70,6 +70,11 @@ void usage() {
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
         << "  [--lqr14-normal] NORMAL always uses joint14-J1 DB35614C\n"
         << "  [--lqr14-shadow-bank joint14.bin --lqr14-shadow-log new.csv] explicit table and trace\n"
+#ifdef DIRECT_ORT_CPU
+        << "  [--walk-roll-notch] manual SuperMimic Walk only, gyro X 9.5 Hz Q5 full depth\n"
+        << "  [--walk-roll-hip-notch] same, plus four hip velocities (exclusive with --walk-roll-notch)\n"
+        << "  [--sm4500-jump] right-down standby, SuperMimic 4500 internal jump\n"
+#endif
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
         << "  [--alt-walk-engine Walk2.engine --alt-walk-engine-sha256 SHA256] right-down Walk instead of Jump\n"
         << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
@@ -388,7 +393,10 @@ static int run_entry(int argc, char** argv) {
         std::map<std::string, std::string> args;
         bool run = false, check = false, recover_usb = false, rc_verified = false, normal = false;
         bool auto_usb = false, static_capture = false, down_observe = false;
-        bool normal14 = false;
+        bool normal14 = false, sm_jump = false;
+#ifdef DIRECT_ORT_CPU
+        WalkNotch roll_notch = WalkNotch::Off;
+#endif
         LiveDeviceConfig devices_config;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
@@ -396,6 +404,16 @@ static int run_entry(int argc, char** argv) {
                 if (run)
                     throw std::invalid_argument("Duplicate --run");
                 run = true;
+#ifdef DIRECT_ORT_CPU
+            } else if (option == "--sm4500-jump") {
+                if (sm_jump)
+                    throw std::invalid_argument("Duplicate --sm4500-jump");
+                sm_jump = true;
+            } else if (option == "--walk-roll-notch" || option == "--walk-roll-hip-notch") {
+                if (roll_notch != WalkNotch::Off)
+                    throw std::invalid_argument("Duplicate or conflicting Walk notch options");
+                roll_notch = option == "--walk-roll-notch" ? WalkNotch::Gyro : WalkNotch::GyroAndHips;
+#endif
             } else if (option == "--lqr14-normal") {
                 if (normal14)
                     throw std::invalid_argument("Duplicate --lqr14-normal");
@@ -473,6 +491,13 @@ static int run_entry(int argc, char** argv) {
             (args.count("--step-engine") && (!run || static_capture || down_observe)))
             throw std::invalid_argument("Step requires a dedicated paired engine without Down or height capture");
         const bool alt_walk = args.count("--alt-walk-engine");
+        if (sm_jump && (!run || !args.count("--step-engine") || alt_walk || args.count("--jump-engine") ||
+                        args.count("--jump-engine-sha256") || down_observe || static_capture))
+            throw std::invalid_argument("SuperMimic jump requires Step, without a separate Jump or alternate Walk");
+#ifdef DIRECT_ORT_CPU
+        if (roll_notch != WalkNotch::Off && (!run || !args.count("--step-engine") || static_capture || alt_walk))
+            throw std::invalid_argument("Walk roll notch requires standard manual Walk mapping");
+#endif
         if (alt_walk != bool(args.count("--alt-walk-engine-sha256")) ||
             (alt_walk && (!args.count("--step-engine") || args.count("--jump-engine"))))
             throw std::invalid_argument("Alternate Walk requires a paired engine and Step, without Jump");
@@ -485,7 +510,7 @@ static int run_entry(int argc, char** argv) {
         }
         const bool visual = args.count("--exp02-depth");
         if (visual != bool(args.count("--exp02-age-ms")) ||
-            (visual && (!args.count("--step-engine") || (!args.count("--jump-engine") && !alt_walk) ||
+            (visual && (!args.count("--step-engine") || (!args.count("--jump-engine") && !alt_walk && !sm_jump) ||
                         args.at("--exp02-depth").rfind("/dev/shm/", 0) != 0)))
             throw std::invalid_argument("exp02 requires Step, Jump or alternate Walk, tmpfs frame and age limit");
         const int64_t age_ns = visual ? int64_t(integer(args.at("--exp02-age-ms"), 1, 100)) * 1000000 : 0;
@@ -662,6 +687,29 @@ static int run_entry(int argc, char** argv) {
             std::cout << "Jump profile=1 ready: " << required("--jump-engine") << std::endl;
         }
         ChassisConfig chassis_config;
+        PolicyWorker::WalkOutput walk_output;
+#ifdef DIRECT_ORT_CPU
+        if (network.recurrent_walk()) {
+            chassis_config.rl.recurrent_walk = true;
+            walk_output = [&network] { return network.walk_output(); };
+            std::cout << "Walk profile=0 SuperMimic 4500 AUTO FP32 memory=139 ready" << std::endl;
+        }
+        if (sm_jump) {
+            if (!network.recurrent_walk())
+                throw std::invalid_argument("Internal jump requires SuperMimic 4500 AUTO");
+            chassis_config.rl.supermimic_jump = true;
+            std::cout << "SuperMimic 4500 AUTO jump profile=5 scale=" << JumpPolicyConfig::output_scale
+                      << " internal preload, no separate Jump engine" << std::endl;
+        }
+        if (roll_notch != WalkNotch::Off) {
+            if (!network.recurrent_walk())
+                throw std::invalid_argument("Walk roll notch requires SuperMimic 4500 AUTO");
+            chassis_config.rl.walk_roll_notch = roll_notch;
+            std::cout << "Manual Walk roll gyro X"
+                      << (roll_notch == WalkNotch::GyroAndHips ? " + four hip velocities" : "")
+                      << " notch 9.5 Hz Q=5 full depth rate=100 Hz" << std::endl;
+        }
+#endif
         chassis_config.static_height_capture = static_capture;
         chassis_config.down_observe = down_observe;
         chassis_config.rl.jump_model_available = bool(jump_network);
@@ -694,9 +742,9 @@ static int run_entry(int argc, char** argv) {
                 packet.arrival_ns > exp02::clock_ns())
                 return {};
             return inspect_step_depth(packet.depth, packet.number, packet.capture_ns, step_rule);
-        });
+        }, walk_output);
 #else
-        PolicyWorker inference(legacy);
+        PolicyWorker inference(legacy, {}, walk_output);
 #endif
         // 只保留待用路径。首次 RL 记录到达后，由后台写线程建目录和文件。
         std::filesystem::path session_folder;

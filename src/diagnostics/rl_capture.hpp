@@ -114,6 +114,8 @@ public:
         array_header(policy_, "obs", 25);
         array_header(policy_, "history", 125);
         array_header(policy_, "actions", 6);
+        array_header(policy_, "walk_memory", 139);
+        std::fputs(",recurrent_walk", policy_);
         std::fputc('\n', policy_);
         FILE* meta = std::fopen((control_path + ".capture.meta.json").c_str(), "wx");
         if (!meta) {
@@ -261,6 +263,15 @@ private:
         array(policy_, input.observation);
         array(policy_, input.history);
         array(policy_, actions);
+        // request 记录 memory_in，return 记录候选 memory_out，是否采用看 accepted。
+        const auto& memory = end ? c.returned.walk_next : input.walk_memory;
+        if (memory)
+            array(policy_, *memory);
+        else {
+            static const std::string empty(139, ',');
+            std::fputs(empty.c_str(), policy_);
+        }
+        std::fprintf(policy_, ",%u", unsigned(memory.has_value()));
         std::fputc('\n', policy_);
     }
 

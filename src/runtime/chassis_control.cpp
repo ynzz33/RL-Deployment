@@ -8,6 +8,9 @@ namespace direct::control {
 ChassisControl::ChassisControl(const ChassisConfig& config, const lqr14::Bank& bank)
     : config_(config), estimator_(config), lqr_(config, bank), rl_(config), jump_switch_(config.rl.jump_policy),
       safety_(config) {
+    if (config.rl.supermimic_jump && (!config.rl.recurrent_walk || !config.rl.step_model_available ||
+        config.rl.jump_model_available || config.rl.alt_walk_model_available || config.rl.down_model_available))
+        throw std::invalid_argument("Incompatible SuperMimic jump configuration");
     if (config.upper_length <= 0 || config.lower_length <= 0 || config.wheel_reduction <= 0 ||
         config.min_leg_length <= 0 || config.max_leg_length < config.min_leg_length ||
         config.rl.action_timeout_ns <= 0 || config.serial_timeout_ns <= 0 ||
@@ -27,6 +30,7 @@ void ChassisControl::clear_session() {
     active_ = Mode::Idle;
     lqr_.reset();
     rl_.reset();
+    roll_notch_ = {};
     down_ramp_ = {};
     step_.interrupt();
     step_prepare_ns_ = 0;
@@ -38,6 +42,7 @@ void ChassisControl::clear_session() {
     action_profile_ = PolicyProfile::Walk;
     pending_ = action_ready_ = action_unused_ = rl_failed_ = false;
     jump_switch_ = JumpPolicySwitch(config_.rl.jump_policy);
+    sm_jump_.reset();
 }
 
 void ChassisControl::reset() {
@@ -78,6 +83,15 @@ bool ChassisControl::accept_policy(const PolicyResult& result, int64_t now) {
         return false;
     }
     pending_ = false;
+    // 仅接受本代次、本序号在一个策略周期内返回的完整动作和记忆。
+    if (pending_input_.walk_memory &&
+        (!result.valid || !finite(result.action) || !result.walk_next || !finite(*result.walk_next) ||
+         (config_.rl.supermimic_jump && !SuperMimicJump::valid_phase(pending_input_, *result.walk_next)) ||
+         now - input.requested_ns >= 10000000)) {
+        ++rejected_results_;
+        rl_failed_ = true;
+        return false;
+    }
     if (!result.valid || !finite(result.action)) {
         ++rejected_results_;
         // 推理失败不发布动作，撤销已持有候选，再按独立的持续不可用期限处理。
@@ -110,6 +124,10 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         rl_failed_ |= in.now_ns - fallen_since_ns_ >= config_.rl.terminal_timeout_ns;
     } else
         fallen_since_ns_ = -1;
+    const bool policy_due = tick_ % ChassisConfig::policy_divisor == 0;
+    if (pending_ && pending_input_.walk_memory &&
+        (policy_due || in.now_ns - pending_input_.requested_ns >= 10000000))
+        rl_failed_ = true;
     if (rl_failed_) {
         held_ = {};
         pending_ = action_ready_ = false;
@@ -118,7 +136,6 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
         return;
     }
     const bool pd_due = tick_ % ChassisConfig::rl_divisor == 0;
-    const bool policy_due = tick_ % ChassisConfig::policy_divisor == 0;
     if (pending_ && in.now_ns - pending_input_.requested_ns >= config_.rl.action_timeout_ns)
         pending_ = false;
     if (pd_due && !rl_.sample(in, state)) {
@@ -129,8 +146,17 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
     }
     // 2. 使用连续历史选择策略，发布异步推理请求。
     const bool request_due = policy_due && !pending_ && (!rl_.warmup_started() || rl_.warmed());
+    const bool manual_notch = config_.rl.walk_roll_notch != WalkNotch::Off && config_.rl.recurrent_walk &&
+                              request.step_walk_switch && !request.alt_walk && !out.step_handback &&
+                              !request.step_standby && !request.step_selected && !request.jump_policy_standby &&
+                              !request.down_observe && !request.height_capture.active;
+    if (!manual_notch)
+        roll_notch_ = {};
+    const bool embedded = config_.rl.supermimic_jump;
+    if (!request.jump_policy_standby)
+        sm_jump_.reset();
     bool jumping = false;
-    if (request_due) {
+    if (request_due && !embedded) {
         const auto& process = lqr_.diagnostics();
         const float force = 0.5f * (process.support_force[0] + process.support_force[1]);
         const uint32_t flags = (request.jump_policy_standby ? 1u : 0u) | (request.jump ? 2u : 0u) |
@@ -145,7 +171,7 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
             uint64_t(in.now_ns / 1000), force, legs_ready, config_.rl.step_model_available);
     }
     // 只在蓄力期间覆盖 CH5，保证 Walk 当前帧、历史和中间 PD 拍记录一致。
-    if (request.jump_policy_standby && jump_switch_.phase == JumpPolicySwitch::Crouch) {
+    if (!embedded && request.jump_policy_standby && jump_switch_.phase == JumpPolicySwitch::Crouch) {
         out.command.jump_crouching = true;
         out.command.leg_length = config_.walk_leg_min();
     }
@@ -157,11 +183,13 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
             out.status = Status::CalculationFailed;
             return;
         }
-        JumpPolicyInput flat{};
-        std::copy(pending_input_.observation.begin(), pending_input_.observation.end(), flat.begin());
-        std::copy(
-            pending_input_.history.begin(), pending_input_.history.end(), flat.begin() + observation_size);
-        const auto jump_input = jump_switch_.input(flat);
+        JumpPolicyInput jump_input{};
+        if (!embedded) {
+            JumpPolicyInput flat{};
+            std::copy(pending_input_.observation.begin(), pending_input_.observation.end(), flat.begin());
+            std::copy(pending_input_.history.begin(), pending_input_.history.end(), flat.begin() + observation_size);
+            jump_input = jump_switch_.input(flat);
+        }
         // 到达接近指令后锁定 Down。降速、摇杆回中和中间落地都不切换模型。
         if (config_.rl.down_model_available && request.down_observe && request.down_target_ready &&
             !jumping && !warmup)
@@ -186,12 +214,46 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
             std::copy_n(jump_input.begin(), observation_size, pending_input_.observation.begin());
             std::copy_n(jump_input.begin() + observation_size, history_size, pending_input_.history.begin());
         }
+        pending_input_.walk_memory.reset();
+        if (config_.rl.recurrent_walk && pending_input_.profile == PolicyProfile::Walk) {
+            // 同一 Walk 内跨档延续。首拍、跨代及从其他模型返回均从全零开始。
+            auto& memory = pending_input_.walk_memory.emplace();
+            const auto& last = accepted_policy_;
+            if (last.valid && last.input.generation == generation_ && last.input.sequence == sequence_ &&
+                uses_walk_memory(last.input.profile) && last.walk_next)
+                memory = *last.walk_next;
+            if (embedded && !warmup) {
+                const auto& process = lqr_.diagnostics();
+                const float force = .5f * (process.support_force[0] + process.support_force[1]);
+                if (!sm_jump_.prepare(pending_input_, request, process.air_valid && std::isfinite(force),
+                                      force > config_.rl.jump_policy.force_threshold)) {
+                    out.status = Status::RlFailed;
+                    held_ = {};
+                    out.dispatch = true;
+                    return;
+                }
+                out.command.jump_crouching = pending_input_.profile == PolicyProfile::SuperMimicJump &&
+                                             memory[SuperMimicJump::phase_index] < SuperMimicJump::preload_end;
+            }
+        }
         if (warmup) {
             action_ = {};
             rl_.action_adopted(action_);
             action_ns_ = in.now_ns;
             action_ready_ = true;
         } else {
+            // 只改模型当前观测。history 末帧、保护和实体 PD 保留原值；15、18 是轮速。
+            if (manual_notch && pending_input_.profile == PolicyProfile::Walk) {
+                static_assert(ChassisConfig::policy_divisor == 10 && ChassisConfig::dt == .001f);
+                constexpr std::array<unsigned, 5> channels{0, 13, 14, 16, 17};
+                const auto count = config_.rl.walk_roll_notch == WalkNotch::GyroAndHips ? channels.size() : 1u;
+                for (unsigned i = 0; i < count; ++i) {
+                    auto& value = pending_input_.observation[channels[i]];
+                    value = roll_notch_[i].step(value);
+                }
+            } else {
+                roll_notch_ = {};
+            }
             pending_input_.generation = generation_;
             pending_input_.sequence = ++sequence_;
             pending_input_.requested_ns = in.now_ns;

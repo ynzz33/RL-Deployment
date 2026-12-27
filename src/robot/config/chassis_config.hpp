@@ -20,19 +20,24 @@ inline constexpr unsigned history_size = observation_size * history_frames;
 // 老车跳跃配置。高度单位 m，支持力单位 N，计时单位 us。
 struct JumpPolicyConfig {
     float force_threshold = 35.0f, velocity_scale_ratio = 1.5f, height_target = 0.26f, height_scale = 5.0f;
-    // Jump 保留限幅后的原始输出，单髋上限 40 N·m。
-    static constexpr float output_scale = 1.0f;
+    // 仅实际采用 Jump 时，在 PD 限幅后缩放一次。单髋 20 N·m，单轮 1.95 N·m。
+    static constexpr float output_scale = 0.5f;
     static constexpr float crouch_tolerance_m = 0.02f; // 左右腿分别与最低目标比较
     static_assert(output_scale > 0 && output_scale <= 1.f);
     uint64_t feedback_gap_us = 100000, takeoff_confirm_us = 30000, landing_confirm_us = 50000,
              landing_buffer_us = 200000, total_timeout_us = 5000000;
 };
 
+enum class WalkNotch { Off, Gyro, GyroAndHips };
+
 struct RlConfig {
     RlConfig();
     JumpPolicyConfig jump_policy{};
     bool jump_model_available = false;
+    bool supermimic_jump = false; // 右下使用 4500 的内置动作，与独立 Jump 引擎互斥。
     bool alt_walk_model_available = false; // 对比配置用第二套 Walk 代替右下档 Jump。
+    bool recurrent_walk = false; // Walk 由模型维护记忆，其他策略仍用各自的历史。
+    WalkNotch walk_roll_notch = WalkNotch::Off; // 普通 Walk 的 9.5 Hz 观测陷波。
     bool down_model_available = false;
     bool step_model_available = false; // 未加载 Step 时保留原遥控档位。
     bool aa_v20_direct = false; // A-A v20 停车遮挡深度，不决定切入时机。

@@ -1,7 +1,9 @@
 #pragma once
 #include "control/process/board_controller.hpp"
 #include "control/rl/rl_controller.hpp"
+#include "control/rl/roll_notch.hpp"
 #include "control/rl/jump_policy_switch.hpp"
+#include "control/rl/supermimic_jump.hpp"
 #include "control/rl/down_ramp.hpp"
 #include "control/rl/step_handoff.hpp"
 #include "safety_supervisor.hpp"
@@ -56,11 +58,13 @@ private:
     FeedbackEstimator estimator_;
     BoardController lqr_;
     RlController rl_;
+    std::array<RollNotch, 5> roll_notch_{}; // 车体横滚、左前、左后、右前、右后。
     DownRamp down_ramp_{};
     StepHandoff step_{};
     int64_t step_prepare_ns_ = 0;
     bool down_selected_ = false, walk_wait_center_ = false;
     JumpPolicySwitch jump_switch_;
+    SuperMimicJump sm_jump_;
     SafetySupervisor safety_;
     Mode active_ = Mode::Idle;
     PolicyProfile action_profile_ = PolicyProfile::Walk;

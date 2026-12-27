@@ -13,6 +13,9 @@ public:
     TensorRtPolicy& operator=(const TensorRtPolicy&) = delete;
     // input 为训练契约定义的观测，返回模型顺序的动作。
     std::array<float, action_size> run(const PolicyInput& input);
+    bool recurrent_walk() const;
+    // 同一推理线程在 run 成功后读取本拍候选。只有主控验收后才允许回写。
+    WalkMemory walk_output() const;
 
 private:
     struct Impl;
