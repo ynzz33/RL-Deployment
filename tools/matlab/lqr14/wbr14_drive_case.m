@@ -1,0 +1,9 @@
+function t = wbr14_drive_case(p,level,speed,duration,stopTime)
+% 持续恒速后撤杆。角度偏移、竖向外载可对每个对象分别设置。
+time=(0:round((.4+duration+stopTime)/p.dt)-1)*p.dt;
+n=numel(time);
+t=struct('name',"constant",'x',wbr14_trim(level,p),'time',time, ...
+    'speed',double(time>=.4 & time<.4+duration)*speed,'yaw',zeros(1,n), ...
+    'command',level*ones(1,n),'height',[level*ones(1,n);zeros(1,n)], ...
+    'load',zeros(7,n));
+end

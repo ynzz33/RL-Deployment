@@ -1,5 +1,6 @@
 // 适配板端过程算法，并隔离不同控制器实例的状态。
 #include "board_controller.hpp"
+#include "control/lqr/lqr14_shadow.hpp"
 #include "runtime/motor_output.hpp"
 #include "runtime/feedback_deadlines.hpp"
 #include "control/portable_board/air_detection.hpp"
@@ -619,6 +620,50 @@ TorqueCommand BoardController::step_manual_bench(const FeedbackFrame& f,
 
 const LqrState& BoardController::state() const {
     return impl_->exported;
+}
+
+bool BoardController::read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept {
+    const auto& b = *impl_;
+    const auto& s = b.lqr_state;
+    const auto& leg = b.leg_balance;
+    const auto& rh = leg.roll_height;
+    // 不再进入 ModelScope 或执行观测器。RL、腾空、接管、未产生正常输出的拍不可借用旧值。
+    if (b.observed_ns != now_ns || !b.exported.valid || b.diagnostic.route != BoardRoute::Normal ||
+        !s.valid || !s.gain_valid || s.air_control || s.air_release ||
+        !rh.valid || !rh.sampled || !leg.length_ref_ready || !leg.cmd.valid)
+        return false;
+
+    input = {};
+    // J1 从本拍测量和参考构造完整 14 态向量。原增益、四态输出和偏航缩放系数不参与。
+    std::copy_n(s.x, 10, input.x.begin());
+    std::copy_n(rh.x, 4, input.x.begin() + 10);
+    std::copy_n(s.target, 10, input.target.begin());
+    std::copy_n(rh.target, 4, input.target.begin() + 10);
+    std::copy_n(rh.lqr.base_force, 2, input.support.begin());
+    input.guardActive = b.globals.guard.valid;
+    input.yawLimit = b.globals.guard.yaw_limit;
+    input.speed = s.target[LQR_X_DS];
+    input.yawRate = s.target[LQR_X_DPHI];
+    input.lengthCommand = std::max(s.leg_length_target[0], s.leg_length_target[1]);
+    const auto& comp = b.frame.compensation;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto& measured = (i ? b.frame.right : b.frame.left).output;
+        if (!measured.force_valid)
+            return false;
+        input.length[i] = measured.virtual_leg_length;
+        input.reference[i] = leg.length_ramp[i].out;
+        input.rate[i] = leg.length_ref_rate[i];
+        for (unsigned j = 0; j < 2; ++j) {
+            const auto hip = 2 * i + j;
+            input.forceMap[hip] = measured.force_map[j][0];
+            input.torqueMap[hip] = measured.force_map[j][1];
+            if (GAS_SPRING_COMP_ENABLE && b.model.compensation.spring)
+                input.spring[hip] = comp.spring.delta_dm[hip];
+            if (b.model.compensation.gravity)
+                input.gravity[hip] = comp.gravity.delta_dm[hip];
+        }
+    }
+    return true;
 }
 
 const BoardDiagnostics& BoardController::diagnostics() const {

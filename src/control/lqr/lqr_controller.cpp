@@ -103,6 +103,10 @@ const LqrState& LqrController::state() const {
     return implementation_->state();
 }
 
+bool LqrController::read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept {
+    return implementation_->read_shadow_input(now_ns, input);
+}
+
 const BoardDiagnostics& LqrController::diagnostics() const {
     return implementation_->diagnostics();
 }

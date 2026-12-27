@@ -1,5 +1,6 @@
 // 按周期串联输入、控制、发送和日志，并在退出时撤出。
 #include "control_loop.hpp"
+#include "diagnostics/lqr14_recorder.hpp"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
@@ -84,7 +85,8 @@ LoopStats ControlLoop::run(FeedbackProvider& source,
                            std::atomic<bool>& stop,
                            PolicyWorker* policy,
                            const RecordSink& record,
-                           LoopScheduling scheduling) {
+                           LoopScheduling scheduling,
+                           lqr14::Recorder* shadow) {
     // 1. 准备调度、统计及统一撤出路径。
     SchedulingScope scope(scheduling);
     core_.reset();
@@ -152,6 +154,9 @@ LoopStats ControlLoop::run(FeedbackProvider& source,
                 core_.notify_stop();
             if (result.policy_requested && policy && !stop.load(std::memory_order_acquire))
                 policy->submit(result.policy);
+            // 旁路只读已完成的控制拍。计算、比较和写盘均在独立消费者中进行。
+            if (shadow)
+                shadow->observe(core_, input.feedback, result, output, stats.iterations + stats.missed_slots);
             if (record) {
                 ControlRecord audit{input.feedback, result, output};
                 audit.timing.valid = true;

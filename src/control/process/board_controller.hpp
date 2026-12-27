@@ -23,6 +23,8 @@ public:
                                     const ControlRequest&,
                                     const ManualBenchPermit&);
     const LqrState& state() const;
+    // 时间戳必须与已完成的正常平衡拍相符。只在原输出处理之后使用。
+    bool read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept;
     const BoardDiagnostics& diagnostics() const;
     bool waiting() const;
     // 消费实际发送记录，确认过程输出的提交结果。

@@ -7,6 +7,7 @@
 #include "control/portable_board/fallen_process.hpp"
 #include "control/portable_board/stair_process.hpp"
 #include <iostream>
+#include <fstream>
 #include <set>
 #include <stdexcept>
 using namespace direct::control;
@@ -233,6 +234,97 @@ void rl_lqr_handover() {
         check(out.permit && out.candidate.valid && out.process.route == BoardRoute::Fallen,
               "cold entry or restart skipped low contact detection");
     }
+}
+
+// 原始起身与 14 态逐拍使用同一个输入。交接后让三档和行驶指令共用原来的状态机。
+void normal14_test(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    lqr14::Bank bank(file);
+    ChassisControl old, now({}, &bank);
+    lqr14::Shadow reference(bank);
+    auto request14 = request();
+    float length = .119f, angle = -1.19f;
+    int prepared = 0, driven = 0;
+    bool cross_to_legs = false, cross_to_balance = false;
+    unsigned tick = 0;
+    auto compare = [&](FeedbackFrame f) {
+        auto baseline = old.tick(f, request14);
+        auto result = now.tick(f, request14);
+        check(result.process.route == baseline.process.route && result.status == baseline.status &&
+                  result.permit == baseline.permit && result.candidate.valid == baseline.candidate.valid &&
+                  result.disable_requested == baseline.disable_requested &&
+                  result.enable_requested == baseline.enable_requested &&
+                  result.process.recovery_phase == baseline.process.recovery_phase,
+              "original routing changed");
+        if (result.candidate.valid && result.process.route == BoardRoute::Normal) {
+            lqr14::Input in;
+            check(now.read_shadow_input(f.now_ns,in),"missing NORMAL input");
+            const auto expected = reference.step(in);
+            if (bank.joint()) {
+                // 误差为零时只能留下物理支撑，独立激励上下两组以验证闭环实际使用双向耦合。
+                auto probe = in;
+                probe.guardActive = false;
+                probe.target = probe.x;
+                const auto zero = reference.step(probe);
+                check(zero.raw == std::array<double, 6>{0, 0, 0, 0, in.support[0], in.support[1]},
+                      "J1 zero error must only leave physical support");
+                probe.target[12] += .01;
+                const auto lift = reference.step(probe);
+                for (unsigned j = 0; j < 4; ++j)
+                    cross_to_balance |= std::abs(lift.raw[j]) > 1e-7;
+                probe.target = probe.x;
+                probe.target[4] += .02;
+                const auto swing = reference.step(probe);
+                for (unsigned j = 0; j < 2; ++j)
+                    cross_to_legs |= std::abs(swing.raw[4+j] - in.support[j]) > 1e-7;
+                check(expected.blend == 0 && expected.integral == 0, "R3 brake or parking active");
+            }
+            check(now.normal14() && now.normal14()->comparison.hips == baseline.candidate.hips &&
+                      now.normal14()->comparison.wheels == baseline.candidate.wheels,"stock comparison lost");
+            for (unsigned i=0;i<4;++i)
+                check(result.candidate.hips[i]==float(expected.hips[i]),"wrong NORMAL hip");
+            for (unsigned i=0;i<2;++i)
+                check(result.candidate.wheels[i]==float(expected.wheels[i]),"wrong NORMAL wheel");
+            ++driven;
+        } else {
+            reference.reset();
+            check(result.candidate.wheels == baseline.candidate.wheels &&
+                      result.candidate.hips == baseline.candidate.hips,"non-NORMAL output changed");
+            if(result.process.route==BoardRoute::Fallen && result.candidate.valid)
+                ++prepared;
+        }
+        return result;
+    };
+    for(;tick<5000 && !driven;) {
+        // 重现机身由触地到摆正，交接仍有约 19.5 度俯仰。
+        const float pitch = std::clamp(.34f*(1.f+angle/1.19f),0.f,.34f);
+        const auto out = compare(feedback(tick++,length,angle,pitch));
+        if (out.process.route==BoardRoute::Fallen && out.process.length_target[0]>.01f) {
+            length=out.process.length_target[0];
+            angle=out.process.angle_target[0];
+        }
+    }
+    check(prepared>0 && driven==1,"ground recovery did not hand off to NORMAL 14");
+    check(now.normal14()->command.phase!=lqr14::Phase::Invalid,"first frame dropped");
+    std::cout<<"recovery frames="<<prepared<<" first NORMAL pitch="<<now.lqr_state().state[8]
+             <<" first14 wheel="<<now.normal14()->command.wheels[0]<<'\n';
+    for (float h:{.14f,.235f,.33f}) {
+        request14.leg_length=h;
+        for(int i=0;i<4500;++i) {
+            request14.velocity=i<300?.4f:0;
+            request14.yaw_rate=(i>=400 && i<800)?.5f:0;
+            const auto out=compare(feedback(tick++,length));
+            check(out.candidate.valid && out.process.route==BoardRoute::Normal,"NORMAL interrupted");
+            length=out.process.length_target[0];
+        }
+    }
+    if (bank.joint())
+        check(cross_to_legs && cross_to_balance, "missing J1 bidirectional feedback");
+    auto bad=feedback(tick++);
+    bad.motor_received_ns[2]-=120000000;
+    auto trip=compare(bad);
+    check(!trip.permit && trip.disable_requested && trip.fault_latched,"feedback withdrawal lost");
+    std::cout<<"PASS normal14 ticks="<<driven<<", original recovery, modes, three heights, motion, fault\n";
 }
 
 void recovery(bool inverted) {
@@ -633,6 +725,10 @@ void process_cancel_and_held_jump() {
 int main(int argc, char** argv) {
     try {
         const std::string selected = argc > 1 ? argv[1] : "all";
+        if (selected=="normal14" && argc==3) {
+            normal14_test(argv[2]);
+            return 0;
+        }
         if (selected == "rl-lqr" || selected == "all")
             rl_lqr_handover();
         if (selected == "reentry" || selected == "all")

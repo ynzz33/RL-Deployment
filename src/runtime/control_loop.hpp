@@ -7,6 +7,9 @@
 #include <functional>
 
 namespace direct::control {
+namespace lqr14 {
+class Recorder;
+}
 struct ControlInput {
     FeedbackFrame feedback{};
     ControlRequest request{};
@@ -64,7 +67,8 @@ class ControlLoop {
 public:
     using RecordSink = std::function<void(const ControlRecord&)>;
 
-    explicit ControlLoop(const ChassisConfig& config = {}) : core_(config), motors_(config) {
+    explicit ControlLoop(const ChassisConfig& config = {}, const lqr14::Bank* bank = nullptr)
+        : core_(config, bank), motors_(config) {
     }
 
     // 仅由控制线程在 run 返回且故障原因解除后调用。
@@ -76,13 +80,14 @@ public:
         return motors_.fault_latched();
     }
 
-    // 串联 source 输入和 sender 输出，stop 请求结束；policy/record/scheduling 为可选推理、记录与调度。
+    // 串联输入、控制、输出与可选记录。shadow 默认空，只在本拍输出处理后取样。
     LoopStats run(FeedbackProvider&,
                   MotorSender&,
                   std::atomic<bool>& stop,
                   PolicyWorker* policy = nullptr,
                   const RecordSink& record = {},
-                  LoopScheduling scheduling = {});
+                  LoopScheduling scheduling = {},
+                  lqr14::Recorder* shadow = nullptr);
 
 private:
     ChassisControl core_;

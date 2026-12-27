@@ -31,6 +31,9 @@ private:
     std::array<std::array<float, 2>, 2> covariance_{};
     bool initialized_ = false;
 };
+namespace lqr14 {
+struct Input;
+}
 class BoardController;
 struct BoardDiagnostics;
 struct OutputRecord;
@@ -43,6 +46,8 @@ public:
     TorqueCommand step(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&);
     void reset();
     const LqrState& state() const;
+    // 只复制本拍 NORMAL 所用的测量、斜坡和力映射，不推进控制状态。
+    bool read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept;
     const BoardDiagnostics& diagnostics() const;
     bool waiting() const;
     // 更新过程观测。rl_handover 仅在连续出力的 RL 直接切入 LQR 首拍有效。

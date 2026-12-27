@@ -1,5 +1,6 @@
 #pragma once
 #include "control/lqr/lqr_controller.hpp"
+#include "control/lqr/lqr14_shadow.hpp"
 #include "control/rl/rl_controller.hpp"
 #include "control/rl/jump_policy_switch.hpp"
 #include "control/rl/down_ramp.hpp"
@@ -10,7 +11,17 @@ namespace direct::control {
 // 每个实例由单一线程管理，历史状态互不共享。
 class ChassisControl {
 public:
-    explicit ChassisControl(const ChassisConfig& config = {});
+    explicit ChassisControl(const ChassisConfig& config = {}, const lqr14::Bank* bank = nullptr);
+
+    // NORMAL 同一拍的原反馈对照与 14 态实发候选。返回空表示未选择 14 态。
+    struct Normal14 {
+        TorqueCommand comparison{};
+        lqr14::Prediction command{};
+        int64_t compute_ns = 0;
+    };
+    const Normal14* normal14() const noexcept {
+        return feedback14_ ? &normal14_ : nullptr;
+    }
     // feedback 为本拍反馈、request 为操作目标；返回本拍状态、力矩和推理请求。
     TickResult tick(const FeedbackFrame& feedback, const ControlRequest& request);
     // 接收异步推理结果；now_ns 为当前单调纳秒，拒绝代次不符或过期动作。
@@ -35,6 +46,10 @@ public:
         return lqr_.state();
     }
 
+    bool read_shadow_input(int64_t now_ns, lqr14::Input& input) const noexcept {
+        return active_ == Mode::Lqr && lqr_.read_shadow_input(now_ns, input);
+    }
+
     const RlPdState& rl_pd() const {
         return rl_.pd_state();
     }
@@ -52,6 +67,9 @@ private:
     unsigned capture_hold_stage_ = 0;
     void clear_session();
     void run_rl(const FeedbackFrame&, const EstimatedFeedback&, const ControlRequest&, TickResult&);
+    void calculate14(int64_t now_ns, BoardDiagnostics&);
+    std::optional<lqr14::Shadow> feedback14_;
+    Normal14 normal14_{};
     ChassisConfig config_;
     FeedbackEstimator estimator_;
     LqrController lqr_;

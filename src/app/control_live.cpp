@@ -12,6 +12,7 @@
 #include "control/rl/exp02_live.hpp"
 #endif
 #include "diagnostics/async_recorder.hpp"
+#include "diagnostics/lqr14_recorder.hpp"
 #include "diagnostics/log_session.hpp"
 #include "diagnostics/record_audit.hpp"
 #include "diagnostics/serial_audit.hpp"
@@ -67,6 +68,8 @@ void usage() {
         << entry_name << " --run --can-serial DUAL_SERIAL --imu /dev/serial/by-id/...\n"
         << "  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
+        << "  [--lqr14-shadow-bank gain.bin --lqr14-shadow-log new.csv] read-only by default\n"
+        << "  [--lqr14-normal] use joint14-J1 for NORMAL with existing process control\n"
         << "  [--jump-engine Jump.engine --jump-engine-sha256 SHA256] for existing RL jump selector\n"
         << "  [--alt-walk-engine Walk2.engine --alt-walk-engine-sha256 SHA256] right-down Walk instead of Jump\n"
         << "  [--down-engine Down.engine --down-engine-sha256 SHA256] left-up/right-up: Walk to Down\n"
@@ -385,6 +388,7 @@ static int run_entry(int argc, char** argv) {
         std::map<std::string, std::string> args;
         bool run = false, check = false, recover_usb = false, rc_verified = false, normal = false;
         bool auto_usb = false, static_capture = false, down_observe = false;
+        bool normal14 = false;
         LiveDeviceConfig devices_config;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
@@ -392,6 +396,10 @@ static int run_entry(int argc, char** argv) {
                 if (run)
                     throw std::invalid_argument("Duplicate --run");
                 run = true;
+            } else if (option == "--lqr14-normal") {
+                if (normal14)
+                    throw std::invalid_argument("Duplicate --lqr14-normal");
+                normal14 = true;
             } else if (option == "--check-communications") {
                 if (check)
                     throw std::invalid_argument("Duplicate --check-communications");
@@ -445,6 +453,8 @@ static int run_entry(int argc, char** argv) {
                                                         "--step-engine",
                                                         "--step-engine-sha256",
                                                         "--log",
+                                                        "--lqr14-shadow-bank",
+                                                        "--lqr14-shadow-log",
                                                         "--cpu",
                                                         "--fifo-priority",
                                                         "--duration-ms"};
@@ -533,6 +543,18 @@ static int run_entry(int argc, char** argv) {
         const auto engine = run ? required("--engine") : std::string{};
         const auto sha = run ? required("--engine-sha256") : std::string{};
         const auto log = run ? required("--log") : std::string{};
+        const bool shadow_requested = args.count("--lqr14-shadow-bank") != 0;
+        if (shadow_requested != (args.count("--lqr14-shadow-log") != 0) || (shadow_requested && !run))
+            throw std::invalid_argument("LQR14 shadow requires --run and paired bank/log options");
+        if (normal14 && !shadow_requested)
+            throw std::invalid_argument("LQR14 NORMAL needs a bank and a dedicated log");
+        if (shadow_requested) {
+            const auto canonical = [](const std::string& value) {
+                return std::filesystem::weakly_canonical(std::filesystem::absolute(value));
+            };
+            if (canonical(required("--lqr14-shadow-log")) == canonical(log))
+                throw std::invalid_argument("LQR14 shadow cannot use the control log");
+        }
         if (args.count("--jump-engine") != args.count("--jump-engine-sha256"))
             throw std::invalid_argument("Jump engine path and SHA-256 must be provided together");
         if (alt_walk && (required("--alt-walk-engine-sha256") == sha ||
@@ -721,6 +743,17 @@ static int run_entry(int argc, char** argv) {
             }
         });
         std::cout << "CAN serial=" << devices_config.can_serial << " hips=FD 1M/4M wheels=classic 1M\n";
+        // 不改变 RL 记录条件。默认不读表、不建文件、不启动旁路线程。
+        std::unique_ptr<lqr14::Recorder> shadow;
+        if (shadow_requested)
+            shadow = std::make_unique<lqr14::Recorder>(required("--lqr14-shadow-bank"),
+                                                       required("--lqr14-shadow-log"));
+        if (normal14) {
+            if (!shadow->bank().joint() || shadow->bank().id() != 0xdb35614cu)
+                throw std::invalid_argument("Unexpected LQR14 NORMAL bank");
+            std::cout << "LQR14 NORMAL ACTIVE joint14-J1 CRC32=DB35614C, original process routing"
+                      << std::endl;
+        }
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN
         devices_config.paced_trial = true;
@@ -737,7 +770,7 @@ static int run_entry(int argc, char** argv) {
 #endif
         RunSource source(devices, stop_requested, recorder);
         auto started = std::chrono::steady_clock::now();
-        ControlLoop loop(chassis_config);
+        ControlLoop loop(chassis_config, normal14 ? &shadow->bank() : nullptr);
         bool pause_pending = false;
         const auto stats = loop.run(
             source,
@@ -765,7 +798,8 @@ static int run_entry(int argc, char** argv) {
                     std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(duration))
                     stop_requested = true;
             },
-            scheduling);
+            scheduling,
+            shadow.get());
         // 控制循环先撤出电机输出，再等待可能较慢的推理线程结束。
         const bool serial_restart = devices.serial_restart_requested();
         bool verified_off = false;
@@ -777,6 +811,14 @@ static int run_entry(int argc, char** argv) {
         inference.stop();
         recording.store(false);
         recorder.stop();
+        if (shadow) {
+            const auto s = shadow->finish();
+            std::cout << (normal14 ? "LQR14 NORMAL CRC32=" : "LQR14 shadow CRC32=") << std::hex << s.bankId << std::dec
+                      << " attempted=" << s.attempted << " written=" << s.written
+                      << " dropped=" << s.dropped << " errors=" << s.writeErrors
+                      << " segments=" << s.segments << " invalid=" << s.invalid
+                      << " outside_grid=" << s.outsideGrid << " max_step_ns=" << s.maxStepNs << '\n';
+        }
 #ifdef DIRECT_NATIVE_SOCKETCAN
         power.reset();
         if (file)

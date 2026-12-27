@@ -68,4 +68,6 @@ exec "$program" --run --rc-verified --auto-usb --can-serial "$serial" --hip-dev-
     --step-engine "$models/step/policy.onnx" --step-engine-sha256 "$step" \
     --aa-v20-depth "$tmp/latest" --exp02-age-ms 100 \
     --jump-engine "$models/jump/policy.onnx" --jump-engine-sha256 "$jump" \
-    --log "$session/control.csv"
+    --log "$session/control.csv" \
+    --lqr14-normal --lqr14-shadow-bank "$PWD/rl-deployment/out/lqr14/joint/joint14.bin" \
+    --lqr14-shadow-log "$session/lqr14-joint.csv"
