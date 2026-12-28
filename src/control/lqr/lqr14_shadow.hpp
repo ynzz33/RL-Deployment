@@ -31,7 +31,10 @@ struct Input {
     Pair support{};
     double yawLimit = 0;
     bool guardActive = false;
-    // 原始速度命令和目标不变。历史回放默认原权重，实车 NORMAL 由纵向状态更新。
+    // speed 保留原始指令。speedPlan 是窗口目标，target[1] 是步进后真正进入 K 的参考。
+    double speedPlan = 0.;
+    // 仅低腿双支撑驻车启用。相对轮速为两轮平均线速度减融合速度，m/s。
+    double parkShare = 0., relativeWheelSpeed = 0.;
     double velocityWeight = 1.;
     Phase phase = Phase::Hold;
     // 驾驶基准 rad 与本拍过渡目标 target[2] 分开。锁后回正需求 rad/s 纳入原偏航预算。
@@ -49,6 +52,7 @@ struct Prediction {
     double positionError = 0, velocityError = 0, relative = 0, integral = 0;
     double yawError = 0, yawRateError = 0, yawScale = 1;
     double speedCap = 0, fraction = 1, blend = 0;
+    double parkWheel = 0.; // 分配前每轮同向驻车修正，N·m
 };
 
 class Bank {
@@ -65,6 +69,9 @@ public:
     // 仅在构造阶段加载。默认实例和显式指定文件的实例使用相同的联合表校验。
     static const Bank& installed();
     const Bank& requireJoint() const;
+    // 仅用于飞行摆腿及 J1 历史对照。和 NORMAL 的 C22 独立锁定版本。
+    static const Bank& installedAir();
+    const Bank& requireJ1() const;
     // 使用与原始请求裁剪相同的表内限矩，单位 N·m。
     double wheelLimit() const noexcept;
     double hipLimit() const noexcept;

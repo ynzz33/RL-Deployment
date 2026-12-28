@@ -170,12 +170,13 @@ struct BoardController::Impl {
 
     motion_guard_t motion_guard{};
     const lqr14::Bank& bank;
+    const lqr14::Bank& air_bank;
     lqr14::Shadow feedback14;
     lqr14::NormalFrame normal14{};
     lqr14::Parking parking;
 
     explicit Impl(const ChassisConfig& cfg, const lqr14::Bank& gains)
-        : config(cfg), bank(gains.requireJoint()), feedback14(bank) {
+        : config(cfg), bank(gains.requireJoint()), air_bank(lqr14::Bank::installedAir()), feedback14(bank) {
         model.lqr = cfg.lqr;
         model.rc = cfg.rc;
         model.stair = cfg.stair;
@@ -284,6 +285,15 @@ struct BoardController::Impl {
             return;
         const auto start = std::chrono::steady_clock::now();
         parking.prepare(input);
+        // 与 LQR_State_Update 相同的轮速修正。只在已锁点、两腿均有支撑时补低腿阻尼。
+        if (input.phase == lqr14::Phase::Hold && air_detection.valid && !air_detection.flight &&
+            air_detection.leg[0].force > air_param.force_off && air_detection.leg[1].force > air_param.force_off) {
+            const double length = .5 * (input.length[0] + input.length[1]);
+            const double wheel = .5 * model.wheel.wheel_r *
+                                 (frame.wheel_vel[0] + frame.wheel_vel[1] - input.x[5] - input.x[7] - 4. * input.x[9]);
+            input.parkShare = std::clamp((.20 - length) / .06, 0., 1.);
+            input.relativeWheelSpeed = wheel - input.x[1];
+        }
         normal14.command = feedback14.step(input);
         normal14.allocation = {};
         normal14.compute_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(

@@ -107,6 +107,12 @@ Bank::Bank(std::istream& file) {
 }
 
 const Bank& Bank::requireJoint() const {
+    if (!joint_ || id_ != 0x4e4c78f6u)
+        throw std::invalid_argument("Expected NORMAL C22 4E4C78F6");
+    return *this;
+}
+
+const Bank& Bank::requireJ1() const {
     if (!joint_ || id_ != 0xdb35614cu)
         throw std::invalid_argument("Expected joint14-J1 DB35614C");
     return *this;
@@ -132,6 +138,21 @@ const Bank& Bank::installed() {
         return Bank(file);
     }();
     return table.requireJoint();
+}
+
+const Bank& Bank::installedAir() {
+    static const Bank table = [] {
+#ifdef DIRECT_JOINT14_BANK_PATH
+        const auto folder = std::filesystem::u8path(DIRECT_JOINT14_BANK_PATH).parent_path();
+#else
+        const std::filesystem::path folder("out/lqr14/joint");
+#endif
+        std::ifstream file(folder / "joint_0.7_3_0.01_0.4.bin", std::ios::binary);
+        if (!file)
+            throw std::runtime_error("Cannot open AIR J1 bank");
+        return Bank(file);
+    }();
+    return table.requireJ1();
 }
 
 bool Bank::airSwing(const Input& in, double limit, float tp[2]) const noexcept {
@@ -263,8 +284,21 @@ Prediction Shadow::step(const Input& in) noexcept {
         for (unsigned j = 0; j < 14; ++j)
             for (unsigned i = 0; i < 6; ++i)
                 y.raw[i] -= K[6 * j + i] * error[j];
-        if (!finite(y.raw))
+        if (!finite(y.raw) || !std::isfinite(in.parkShare) || !std::isfinite(in.relativeWheelSpeed))
             return invalid();
+        if (y.phase == Phase::Hold && in.parkShare > 0.) {
+            // 只修正两轮共同分量，保留转向差。原请求已触限时交给原 D2，不追加冲突。
+            constexpr double rateReduction = .20, wheelDamping = 1., maxCorrection = .30;
+            const double legRate = -.5 * ((K[30] + K[31]) * error[5] + (K[42] + K[43]) * error[7]);
+            const double change = -rateReduction * legRate - wheelDamping * in.relativeWheelSpeed;
+            const double lo = -bank_.wheelLimit() - std::min(y.raw[0], y.raw[1]);
+            const double hi = bank_.wheelLimit() - std::max(y.raw[0], y.raw[1]);
+            if (lo <= 0. && hi >= 0.) {
+                y.parkWheel = std::clamp(in.parkShare * std::clamp(change, -maxCorrection, maxCorrection), lo, hi);
+                y.raw[0] += y.parkWheel;
+                y.raw[1] += y.parkWheel;
+            }
+        }
         return finish(in, y);
     }
     if (!s.started || in.yawRate != 0)

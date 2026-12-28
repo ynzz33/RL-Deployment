@@ -246,6 +246,7 @@ void normal14_test(const char* path) {
     float length = .119f, angle = -1.19f;
     int prepared = 0, driven = 0, allocated = 0, changed = 0;
     bool cross_to_legs = false, cross_to_balance = false;
+    double previousSpeed = 0.;
     unsigned tick = 0;
     auto compare = [&](FeedbackFrame f) {
         auto baseline = installed.tick(f, request14);
@@ -274,6 +275,7 @@ void normal14_test(const char* path) {
             auto probe = in;
             probe.guardActive = false;
             probe.target = probe.x;
+            probe.relativeWheelSpeed = 0.;
             const auto zero = reference.step(probe);
             check(zero.raw == std::array<double, 6>{0, 0, 0, 0, in.support[0], in.support[1]},
                   "J1 zero error must only leave physical support");
@@ -295,15 +297,19 @@ void normal14_test(const char* path) {
                       installed.normal14()->input.support == in.support &&
                       installed.normal14()->input.yawLimit == in.yawLimit,
                   "installed/injected joint mismatch");
-            check(in.target[0] == 0. && in.target[1] == request14.velocity &&
+            check(in.target[0] == 0. && in.speed == request14.velocity &&
+                      std::abs(in.target[1] - previousSpeed) <= .10 + 1e-12 &&
+                      std::abs(in.target[1]) <= 3. &&
                       in.x[12] == result.process.height_estimate && in.target[12] == result.process.height_reference,
                   "joint reference misaligned");
             for (unsigned i=0;i<4;++i)
                 check(result.candidate.hips[i]==float(expected.hips[i]),"wrong NORMAL hip");
             for (unsigned i=0;i<2;++i)
                 check(result.candidate.wheels[i]==float(expected.wheels[i]),"wrong NORMAL wheel");
+            previousSpeed = in.target[1];
             ++driven;
         } else {
+            previousSpeed = 0.;
             reference.reset();
             check(result.candidate.wheels == baseline.candidate.wheels &&
                       result.candidate.hips == baseline.candidate.hips,"non-NORMAL output changed");

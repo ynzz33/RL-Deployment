@@ -1,11 +1,25 @@
 function id=wbr14_export_joint(tag,vectorPath)
 % 用完整联合表生成固定数值对照向量。输入取实测姿态和本拍指令。
 p=wbr14_config();out=fullfile(p.out,'joint');
-r=wbr14_load_joint(tag);
+% 默认从正式 C22 包读取；指定旧标签时，显式指定输出文件以免覆盖正式向量。
+if nargin==0 || strcmp(tag,'C22')
+    f=fopen(fullfile(out,'joint14.bin'),'rb','ieee-le');assert(f>=0);
+    cleanup=onCleanup(@()fclose(f));
+    assert(strcmp(char(fread(f,8,'*char')'),'WL14J101'));
+    assert(fread(f,1,'uint32')==551127 && fread(f,1,'uint32')==hex2dec('4E4C78F6'));
+    assert(isequal(fread(f,3,'double'),[p.dt;p.wheelLimit;p.hipLimit]));
+    r.bank=wbr14_grid(p,.15:.02:.31,-.4:.1:.4);
+    r.bank.K=reshape(fread(f,inf,'double'),84,6561);
+    clear cleanup
+    expected=hex2dec('4E4C78F6');
+else
+    assert(nargin==2,'请指定历史向量输出路径');
+    r=wbr14_load_joint(tag);expected=hex2dec('DB35614C');
+end
 payload=[p.dt;p.wheelLimit;p.hipLimit;r.bank.K(:)];
 crc=java.util.zip.CRC32();crc.update(typecast(payload,'int8'));id=uint32(crc.getValue());
-fprintf('J1 full joint CRC32 %08X\n',id);
-assert(id==hex2dec('DB35614C') && isequal(size(r.bank.K),[84 6561]));
+fprintf('Full joint CRC32 %08X\n',id);
+assert(id==expected && isequal(size(r.bank.K),[84 6561]));
 logs=fullfile(p.out,'..','..','..','日志与交接包_jetson');
 src={fullfile(logs,'20261226_5800H_LQR14_R3_实车旁路','ride1-complete.csv'), ...
     fullfile(logs,'20261226_5800H_LQR14_R3_三档实车','normal-318.csv')};

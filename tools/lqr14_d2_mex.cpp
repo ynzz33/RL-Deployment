@@ -23,7 +23,7 @@ struct Feedback {
     Parking parking;
     double anchor = 0.;
     bool fresh = true;
-    explicit Feedback(std::istream& data) : bank(data), shadow(bank.requireJoint()) {}
+    explicit Feedback(std::istream& data) : bank(data), shadow(bank.requireJ1()) {}
 };
 std::unique_ptr<Feedback> controller;
 

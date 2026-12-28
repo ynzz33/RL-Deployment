@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
             if (vectors.peek() != std::char_traits<char>::eof())
                 throw std::runtime_error("Trailing J1 data");
             std::sort(elapsed.begin(), elapsed.end());
-            std::cout << "joint14-J1 CRC32=" << std::hex << bank.id() << std::dec
+            std::cout << "joint14 CRC32=" << std::hex << bank.id() << std::dec
                       << " ticks=" << elapsed.size() << " max_abs raw_Nm=" << c.virtualMax
                       << " force_N=" << c.forceMax << " hip_Nm=" << c.hipMax << " wheel_Nm=" << c.wheelMax
                       << " step_p99_ns=" << elapsed[elapsed.size() * 99 / 100] << " max_ns=" << elapsed.back() << '\n';

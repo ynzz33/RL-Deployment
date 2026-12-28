@@ -4,7 +4,7 @@ g=wbr14_load_joint();
 p=g.p;
 folder=fullfile(p.out,'joint');
 bank=g.bank;
-f=fopen(fullfile(folder,'joint14.bin'),'r','ieee-le');assert(f>=0);
+f=fopen(fullfile(folder,'joint_0.7_3_0.01_0.4.bin'),'r','ieee-le');assert(f>=0);
 clean=onCleanup(@()fclose(f));
 assert(strcmp(char(fread(f,8,'*char')'),'WL14J101'));
 n=fread(f,1,'uint32');crc=fread(f,1,'uint32');v=fread(f,inf,'double');

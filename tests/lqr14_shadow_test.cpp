@@ -235,6 +235,71 @@ void parking_logic() {
     }
 }
 
+void speed_and_hold(const lqr14::Bank& bank) {
+    using lqr14::Phase;
+    for (double sign : {-1., 1.}) {
+        lqr14::Parking parking;
+        lqr14::Input in{};
+        in.length = {.15, .15};
+        in.speed = sign * 4.;
+        for (unsigned k = 1; k <= 31; ++k) {
+            parking.prepare(in);
+            check(in.speedPlan == sign * 3. && std::abs(in.target[1] - sign * std::min(.10 * k, 3.)) < 1e-11,
+                  "target limit or ramp");
+        }
+        in.x[1] = sign * 2.;
+        in.speed = -3. * sign;
+        parking.prepare(in);
+        check(in.speedPlan == -2. * sign && std::abs(in.target[1] - sign * 2.90) < 1e-11, "reverse window");
+        for (int i = 0; i < 100; ++i)
+            parking.prepare(in);
+        check(in.target[1] == -2. * sign && in.phase == Phase::Drive, "window did not settle");
+        in.x[1] = -sign * 1.5;
+        in.speed = 0.;
+        in.x[5] = 12.;
+        parking.prepare(in);
+        check(in.phase == Phase::Brake && std::abs(in.speedPlan + sign * .85) < 1e-12 &&
+                  std::abs(in.target[1] + sign * 1.90) < 1e-12, "predictive brake window");
+        in.x[5] = 0.;
+        parking.prepare(in);
+        check(std::abs(in.speedPlan + sign * .60) < 1e-12 && std::abs(in.target[1] + sign * 1.80) < 1e-12,
+              "brake window did not relax");
+        in.x[1] = 0.;
+        for (int i = 0; i < 17; ++i) {
+            parking.prepare(in);
+            check(in.phase == Phase::Brake && in.x[0] == 0., "locked during ramp");
+        }
+        for (int i = 0; i < 55; ++i)
+            parking.prepare(in);
+        check(in.target[1] == 0. && in.phase == Phase::Hold, "ramp did not hand over to hold");
+        lqr14::Shadow controller(bank);
+        in.relativeWheelSpeed = sign * .1;
+        in.parkShare = 1.;
+        const auto damped = controller.step(in);
+        check(std::abs(damped.parkWheel + sign * .1) < 1e-12 &&
+                  damped.raw[0] == damped.raw[1] && damped.raw[0] == damped.parkWheel, "common damping");
+        in.relativeWheelSpeed = 10. * sign;
+        check(std::abs(controller.step(in).parkWheel + sign * .30) < 1e-12, "park trim bound");
+        in.relativeWheelSpeed = 0.;
+        in.x[5] = in.x[7] = .05;
+        const auto softened = controller.step(in);
+        in.parkShare = 0.;
+        const auto full = controller.step(in);
+        check(std::abs(softened.parkWheel) > 1e-6 &&
+                  std::abs(softened.raw[0] + softened.raw[1] - .8 * (full.raw[0] + full.raw[1])) < 1e-10 &&
+                  std::abs(softened.raw[0] - softened.raw[1] - full.raw[0] + full.raw[1]) < 1e-10,
+              "low-leg common rate reduction");
+        in.parkShare = 1.;
+        in.speed = .005 * sign;
+        parking.prepare(in);
+        check(in.target[1] == in.speed && controller.step(in).parkWheel == 0., "tiny input or hold release");
+        parking.reset();
+        in.speed = 0.;
+        parking.prepare(in);
+        check(in.target[1] == 0. && in.phase == Phase::Brake, "stale ramp on re-entry");
+    }
+}
+
 // 按实车顺序生成驾驶参考、更新停车、再把确认的航向交给下一拍。
 void parking_heading(const lqr14::Bank& bank) {
     using lqr14::Phase;
@@ -263,8 +328,8 @@ void parking_heading(const lqr14::Bank& bank) {
                 anchor = in.yawAnchor;
             else
                 check(in.yawReturnRate == 0., "yaw correction outside confirmed parking");
-            check(in.speed == cmd && in.target[1] == cmd && in.yawRate == turn && in.target[3] == turn &&
-                      in.target[0] == 0., "parking altered driver or longitudinal reference");
+            check(in.speed == cmd && std::abs(in.target[1]) <= 3. && in.yawRate == turn && in.target[3] == turn &&
+                      in.target[0] == 0., "parking altered driver or position reference");
             return in;
         };
 
@@ -276,7 +341,7 @@ void parking_heading(const lqr14::Bank& bank) {
         const auto turn = control.step(in);
         check(turn.yawScale == .5 && turn.yawError == 0. && turn.yawRateError == in.x[3] - sign * 1.5,
               "turn budget changed");
-        in = tick(sign, 0., release, sign, .8 * sign);
+        in = tick(sign, 0., start, sign, .8 * sign);
         check(in.phase == Phase::Drive && in.target[2] == start && in.yawRateWeight == 1.,
               "steering release while travelling changed");
         for (int k = 1; k <= 80; ++k) {
@@ -304,25 +369,23 @@ void parking_heading(const lqr14::Bank& bank) {
         for (int i = 0; i < 50; ++i)
             in = tick(sign, 0., release, 0., .2);
         check(in.target[2] == start && in.yawAnchor == start, "aborted capture leaked into driving");
-        // 已锁位置但仍在转；随后再次滑行，必须等前后与偏航同时稳定。
-        for (int i = 0; i < 60; ++i)
+        // 已锁位置但仍在转，偏航必须独立累计 30 拍，速率尖峰重新计数。
+        // 先让 1 m/s 参考回零，再累计 50 拍低速。
+        for (int i = 0; i < 110; ++i)
             in = tick(0., 0., release, .11 * sign, .01);
         check(in.phase == Phase::Hold && !in.yawCaptured, "longitudinal hold triggered early yaw capture");
-        for (int i = 0; i < 40; ++i)
+        for (int i = 0; i < 29; ++i)
             in = tick(0., 0., release, 0., .2);
-        check(in.phase == Phase::Hold && !in.yawCaptured && in.x[0] > 0., "stale low-speed window");
-        for (int i = 0; i < 49; ++i)
-            in = tick(0., 0., release, 0., .05);
-        check(!in.yawCaptured, "yaw locked before 50 low-speed samples");
+        check(in.phase == Phase::Hold && !in.yawCaptured && in.x[0] > 0., "premature heading capture");
         in = tick(0., 0., release, .11 * sign, 0.);
         for (int i = 0; i < 29; ++i)
             in = tick(0., 0., release, .10 * sign, 0.);
         check(!in.yawCaptured, "yaw lock did not restart after rate spike");
         const double locked = release + sign * .20;
-        in = tick(0., 0., locked, .10 * sign, 0.);
+        in = tick(0., 0., locked, .10 * sign, .2);
         for (int i = 1; i < 50; ++i) {
             check(!in.yawCaptured && anchor == start, "heading committed before handover");
-            in = tick(0., 0., locked + sign * .01, 0., 0.);
+            in = tick(0., 0., locked + sign * .01, 0., .2);
         }
         check(in.yawCaptured && std::abs(angle(anchor - locked)) < 1e-12 && in.target[2] == anchor,
               "did not retain sampled heading");
@@ -347,6 +410,16 @@ void parking_heading(const lqr14::Bank& bank) {
         in = tick(0., -sign, release, sign, 0.);
         check(in.target[2] == release && in.yawRateWeight == 1. && in.phase == Phase::Drive,
               "active turn did not cancel parking");
+        for (int i = 0; i < 29; ++i)
+            in = tick(sign, 0., locked, 0., .7 * sign);
+        check(in.target[2] == locked && !in.yawCaptured, "coasting turn pulled toward stale anchor");
+        in = tick(sign, 0., locked, 0., .7 * sign);
+        check(in.yawCaptured && in.yawAnchor == locked && in.phase == Phase::Drive, "moving yaw capture");
+        in = tick(0., sign, start, sign, .7 * sign);
+        for (int i = 0; i < 120; ++i)
+            in = tick(0., 0., release, 0., .7 * sign);
+        check(in.yawCaptured && in.phase == Phase::Brake && std::abs(angle(anchor - release)) < 1e-12,
+              "yaw capture waited for longitudinal stop");
         state.reset();
         anchor = start;
         in = tick(0., 0., release, sign, 0.);
@@ -403,16 +476,27 @@ void joint(const std::string& path) {
     parking_logic();
     NewFile log("_joint.csv");
     lqr14::Recorder recorder(path, log.path);
+    speed_and_hold(recorder.bank());
     parking_heading(recorder.bank());
     axial_range(recorder.bank());
-    air_swing(recorder.bank());
+    const auto& air = lqr14::Bank::installedAir();
+    check(recorder.bank().id() == 0x4e4c78f6u && air.id() == 0xdb35614cu, "NORMAL/AIR identity");
+    bool rejected = false;
+    try {
+        air.requireJoint();
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check(rejected, "J1 must not replace C22");
+    air_swing(air);
     ChassisConfig cfg;
     ChassisControl core(cfg, recorder.bank());
     MotorOutput output(cfg);
     Sender sender;
     unsigned count = 0, holds = 0;
     Phase last = Phase::Invalid;
-    bool displaced = false, sawLock = false, sawRestart = false;
+    bool displaced = false, sawLock = false, sawRestart = false, sawRamp = false;
+    double previousSpeed = 0.;
     for (unsigned i = 0; i <= 500; ++i) {
         auto f = feedback(1000000000LL + i * 1000000LL);
         auto r = command();
@@ -446,9 +530,12 @@ void joint(const std::string& path) {
         check(live && t.permit && out.applied.valid && out.dispatched, "missing live solution");
         const auto& in = live->input;
         const auto& y = live->command;
-        check(in.target[0] == 0. && in.target[1] == r.velocity && in.target[3] == r.yaw_rate &&
+        sawRamp |= in.speed != in.target[1];
+        check(in.target[0] == 0. && in.speed == r.velocity && in.target[3] == r.yaw_rate &&
+                  std::abs(in.target[1] - previousSpeed) <= .10 + 1e-12 &&
                   y.velocityError == (in.x[1] - in.target[1]) * in.velocityWeight &&
                   y.positionError == in.x[0], "reference or error mismatch");
+        previousSpeed = in.target[1];
         if (r.velocity != 0 || r.yaw_rate != 0) {
             check(y.phase == Phase::Drive && in.x[0] == 0. && in.velocityWeight == 1., "command delayed");
             check(in.yawRateWeight == 1. && !in.yawCaptured, "parking damping reached driving");
@@ -468,7 +555,8 @@ void joint(const std::string& path) {
                 sawLock = true;
             }
         } else {
-            check(y.phase == Phase::Brake && in.x[0] == 0. && in.velocityWeight > 1., "brake omitted");
+            check(y.phase == Phase::Brake && in.x[0] == 0. &&
+                      (in.target[1] == 0. ? in.velocityWeight >= 1. : in.velocityWeight == 1.), "brake reference");
         }
         for (unsigned j = 0; j < 2; ++j)
             check(t.process.axial_force[j] == float(y.axial[j]) &&
@@ -481,7 +569,7 @@ void joint(const std::string& path) {
         ++count;
     }
     const auto stats = recorder.finish();
-    check(holds == 2 && displaced && sawLock && sawRestart && count > 350 && stats.written == count &&
+    check(holds == 2 && displaced && sawLock && sawRestart && sawRamp && count > 350 && stats.written == count &&
               !stats.writeErrors && !stats.invalid && !stats.dropped && !core.normal14(),
           "incomplete joint lifecycle");
     std::ifstream csv(log.path);
@@ -501,15 +589,20 @@ void joint(const std::string& path) {
     const auto anchor = index("yaw_anchor"), limit = index("yaw_limit"), correction = index("yaw_return_rate");
     const auto d2 = index("d2_status"), iterations = index("d2_iterations"), floor = index("force_floor");
     const auto txBegin = index("hip0_tx_begin_ns"), txEnd = index("hip0_tx_end_ns");
-    check(header.size() == 130 && d2 == 120 && txBegin == 122 && txEnd == 126, "joint header changed");
+    const auto plan = index("v_plan"), vRef = index("v_ref"), park = index("park_wheel_nm");
+    check(header.size() == 135 && d2 == 120 && txBegin == 122 && txEnd == 126 && plan == 130 && park == 134,
+          "joint header changed");
+    bool loggedRamp = false;
     unsigned rows = 0, captured = 0, brake = 0, corrected = 0;
     while (std::getline(csv, line)) {
         const auto row = split(line);
-        check(row.size() == header.size() && row[active] == "1" &&
+        check(row.size() == header.size() && row[active] == "1" && row[index("bank_crc32")] == "4e4c78f6" &&
                   std::abs(std::stod(row[radius]) - .06) < 1e-7 &&
-                  std::abs((std::stod(row[v]) - std::stod(row[cmd])) * std::stod(row[weight]) -
+                  std::abs((std::stod(row[v]) - std::stod(row[vRef])) * std::stod(row[weight]) -
                            std::stod(row[err])) < 1e-10, "misaligned joint CSV");
         const auto number = [&](size_t i) { return std::stod(row[i]); };
+        loggedRamp |= number(cmd) != number(vRef);
+        check(std::abs(number(plan)) <= 3. && std::abs(number(park)) <= .30, "ramp or parking log");
         check(number(floor) == 0. && (number(d2) == 0. || number(d2) == 1.) &&
                   (number(d2) == 1.) == (number(iterations) > 0.), "invalid D2 trace");
         for (unsigned j = 0; j < 4; ++j)
@@ -526,7 +619,7 @@ void joint(const std::string& path) {
         brake += number(rateWeight) > 1. && number(rate) != 0.;
         ++rows;
     }
-    check(rows == count && captured && brake && corrected, "joint log length or missing heading phases");
+    check(rows == count && captured && brake && corrected && loggedRamp, "joint log length or missing heading phases");
     std::cout << "PASS joint drive, brake, capture, turn, recapture, withdrawal and CSV rows=" << rows << '\n';
 }
 

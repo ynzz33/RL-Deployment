@@ -6,7 +6,7 @@ if nargin<2,stress=0;end
 if nargin<3,historical=[];end
 assert(isscalar(stress) && ismember(stress,[-1 0 1 2 3]));
 p=wbr14_config();assert(p.r==.060 && p.hipLimit==40);
-f=fopen(fullfile(p.out,'joint','joint14.bin'),'rb');assert(f>=0);
+f=fopen(fullfile(p.out,'joint','joint_0.7_3_0.01_0.4.bin'),'rb');assert(f>=0);
 cleanup=onCleanup(@()fclose(f));wbr14_d2_native('init',fread(f,inf,'*uint8'));clear cleanup
 modes=["clip","D2"];
 if ~isempty(historical),modes=["historic",modes];end

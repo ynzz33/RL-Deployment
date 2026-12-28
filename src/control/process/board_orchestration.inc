@@ -442,14 +442,14 @@ void Compute_LQR(const control_frame_t* frame, torque_output_t* torque) {
         return;
     }
 
-    // 空中保留原轮矩归零、腿摆限幅和预接触处理，腿摆系数来自同一张联合表。
+    // 空中仍取 J1 的腿摆子矩阵。C22 只用于接地 NORMAL。
     motion_guard = {};
     lqr14::Input in{};
     std::copy_n(lqr_state.x, LQR_X_NUM, in.x.begin());
     std::copy_n(lqr_state.target, LQR_X_NUM, in.target.begin());
     std::copy_n(lqr_state.len, 2, in.length.begin());
     float tp[2]{};
-    if (bank.airSwing(in, lqr_state.air_hip_max, tp)) {
+    if (air_bank.airSwing(in, lqr_state.air_hip_max, tp)) {
         torque->valid = Leg_Air_Output(&leg_balance, &lqr_state, &frame->left, &frame->right,
                                        &frame->compensation, tp, MACHINE_LQR_DT, torque);
     }

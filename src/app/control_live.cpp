@@ -69,7 +69,7 @@ void usage() {
         << entry_name << " --run --can-serial DUAL_SERIAL --imu /dev/serial/by-id/...\n"
         << "  --rc /dev/serial/by-id/... --rc-verified --engine model.engine --engine-sha256 SHA256\n"
         << "  --log new.csv [--normal-pose-confirmed] [--cpu N] [--fifo-priority N] [--duration-ms N]\n"
-        << "  [--lqr14-normal] NORMAL always uses joint14-J1 DB35614C\n"
+        << "  [--lqr14-normal] NORMAL C22 4E4C78F6, AIR J1 DB35614C\n"
         << "  [--lqr14-shadow-bank joint14.bin --lqr14-shadow-log new.csv] explicit table and trace\n"
 #ifdef DIRECT_ORT_CPU
         << "  [--walk-roll-notch] manual SuperMimic Walk only, gyro X 9.5 Hz Q5 full depth\n"
@@ -832,7 +832,8 @@ static int run_entry(int argc, char** argv) {
         // 未指定文件时也加载同一张联合表。R3 仅能旁路记录，不能接管输出。
         const bool record_joint = shadow && (normal14 || shadow->bank().joint());
         const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
-        std::cout << "LQR14 NORMAL ACTIVE joint14-J1 CRC32=DB35614C, direct NORMAL, in-place hold, D2 allocation, no axial floor"
+        lqr14::Bank::installedAir();
+        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10 speed max=3 window=4 step=0.10, independent yaw capture, low-leg hold, D2 allocation, no axial floor"
                   << std::endl;
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN
