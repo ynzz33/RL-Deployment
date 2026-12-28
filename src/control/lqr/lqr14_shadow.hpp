@@ -36,6 +36,8 @@ struct Input {
     // 仅低腿双支撑驻车启用。相对轮速为两轮平均线速度减融合速度，m/s。
     double parkShare = 0., relativeWheelSpeed = 0.;
     double velocityWeight = 1.;
+    // 只修正联合反馈的速度误差，单位 m/s。实际速度、速度参考和锁点均不改写。
+    double stopDamping = 0., stopBias = 0.;
     Phase phase = Phase::Hold;
     // 驾驶基准 rad 与本拍过渡目标 target[2] 分开。锁后回正需求 rad/s 纳入原偏航预算。
     double yawAnchor = 0., yawRateWeight = 1., yawReturnRate = 0.;

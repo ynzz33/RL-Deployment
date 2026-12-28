@@ -259,7 +259,7 @@ Prediction Shadow::step(const Input& in) noexcept {
                         std::abs(x[4]) > .4 || std::abs(x[6]) > .4;
         for (unsigned j = 0; j < 14; ++j)
             error[j] -= in.target[j];
-        error[1] *= in.velocityWeight;
+        error[1] = error[1] * in.velocityWeight + in.stopDamping + in.stopBias;
         error[2] = std::atan2(std::sin(error[2]), std::cos(error[2]));
         const double rateReference = in.target[3] + in.yawReturnRate;
         if (in.guardActive) {

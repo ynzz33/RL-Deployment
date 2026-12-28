@@ -669,9 +669,11 @@ struct BoardController::Impl {
         publish();
         if (!torque.valid || diagnostic.route != BoardRoute::Normal) {
             reset_normal14();
-        } else if (normal14.input.yawCaptured) {
-            // 仅正式接地解可以更新驾驶基准。临时过渡目标不能写回，避免下一拍继承。
-            lqr_state.yaw_target = static_cast<float>(normal14.input.yawAnchor);
+        } else {
+            // 只提交最终有效 NORMAL 的制动历史，D2 保留了分配前的触限标志。
+            parking.commit(y);
+            if (normal14.input.yawCaptured)
+                lqr_state.yaw_target = static_cast<float>(normal14.input.yawAnchor);
         }
         TorqueCommand out;
         out.valid = torque.valid;

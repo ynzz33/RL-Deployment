@@ -833,7 +833,7 @@ static int run_entry(int argc, char** argv) {
         const bool record_joint = shadow && (normal14 || shadow->bank().joint());
         const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
         lqr14::Bank::installedAir();
-        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10 speed max=3 window=4 step=0.10, independent yaw capture, low-leg hold, D2 allocation, no axial floor"
+        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10-H15 speed max=3 window=4 step=0.10, brake gap=2.4, zero-speed assist, independent yaw capture, low-leg hold, D2 allocation, no axial floor"
                   << std::endl;
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN

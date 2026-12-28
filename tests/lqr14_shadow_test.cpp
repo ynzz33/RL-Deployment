@@ -470,6 +470,79 @@ void axial_range(const lqr14::Bank& bank) {
     }
 }
 
+void brake_handoff(const lqr14::Bank& bank) {
+    using lqr14::Phase;
+    for (double sign : {-1., 1.}) {
+        lqr14::Parking park;
+        lqr14::Shadow loop(bank);
+        lqr14::Input in{};
+        in.length = in.reference = {.235, .235};
+        in.x[12] = in.target[12] = .235;
+        auto tick = [&](double speed, double drive, double turn, int conflict = 0) {
+            in.speed = drive;
+            in.yawRate = in.target[3] = turn;
+            in.x[1] = speed;
+            park.prepare(in);
+            auto y = loop.step(in);
+            check(y.phase != Phase::Invalid && in.target[0] == 0., "invalid stop reference");
+            check(y.velocityError == (speed - in.target[1]) * in.velocityWeight + in.stopDamping + in.stopBias,
+                  "braking feedback omitted");
+            if (conflict == 1) y.wheelLimited = true;
+            if (conflict == 2) y.hipLimited = true;
+            park.commit(y);
+        };
+        for (int i = 0; i < 500; ++i) {
+            tick(sign * .22, 0., 0.);
+            check(!in.stopDamping && !in.stopBias, "entry assist active too soon");
+        }
+        tick(sign * .22, 0., 0.);
+        check(in.stopDamping * sign > 0. && std::abs(in.stopDamping) < .005, "entry ramp");
+        for (int i = 0; i < 120; ++i)
+            tick(sign * .22, 0., 0.);
+        check(in.phase == Phase::Brake && in.x[0] == 0. && in.stopBias * sign > .01, "no-stick creep");
+        tick(sign * .22, 0., 0., 1);
+        const double frozen = in.stopBias;
+        tick(sign * .22, 0., 0., 2);
+        check(in.stopBias == frozen, "wheel conflict integrated");
+        tick(sign * .22, 0., 0.);
+        check(in.stopBias == frozen, "hip conflict integrated");
+        for (int i = 0; i < 1500; ++i)
+            tick(sign * .22, 0., 0.);
+        check(std::abs(in.stopBias - sign * .55) < 1e-10, "unbounded residual");
+        for (int i = 0; i < 49; ++i)
+            tick(0., 0., 0.);
+        check(in.phase == Phase::Brake, "premature lock");
+        tick(0., 0., 0.);
+        check(in.phase == Phase::Hold && in.x[0] == 0. && in.stopBias * sign > .5, "capture discontinuity");
+        tick(.02, 0., 0.);
+        check(std::abs(in.x[0] - .00002) < 1e-12, "braking distance became parking error");
+        tick(.2, 0., sign);
+        check(in.phase == Phase::Drive && !in.stopDamping && !in.stopBias, "steering kept compensation");
+        for (int i = 0; i < 250; ++i)
+            tick(sign * .3, 0., 0.);
+        check(in.stopBias * sign > .1 && in.stopDamping * sign > .4, "turn release ignored");
+        for (int i = 0; i < 31; ++i) {
+            tick(sign * 2.6, sign * 3., 0.);
+            check(in.phase == Phase::Drive && !in.stopDamping && !in.stopBias, "drive kept compensation");
+        }
+        tick(sign * 2.6, 0., 0.);
+        check(std::abs(in.speedPlan - sign * 1.7) < 1e-10 && std::abs(in.target[1] - sign * 2.9) < 1e-10 &&
+                  !in.stopDamping, "short neutral plan or slew");
+        for (int k = 2; k <= 600; ++k) {
+            const double previous = in.target[1];
+            tick(sign * 2.6, 0., 0.);
+            check(std::abs(in.target[1] - previous) <= .10 + 1e-12 && sign * in.target[1] >= 0. &&
+                      std::abs(in.target[1]) <= std::abs(previous), "release reversed or accelerated");
+            if (k == 300)
+                check(std::abs(in.target[1] - sign * 1.7) < 1e-10, "short neutral not preserved");
+        }
+        check(std::abs(in.target[1] - sign * .2) < 1e-10, "long neutral plan");
+        park.reset();
+        tick(sign * .22, 0., 0.);
+        check(!in.stopDamping && !in.stopBias && !in.target[1], "stop history crossed reset");
+    }
+}
+
 // 用虚拟发送端核对实际 NORMAL 输出、退出和 CSV。检查两次驻车互不继承历史。
 void joint(const std::string& path) {
     using lqr14::Phase;
@@ -478,6 +551,7 @@ void joint(const std::string& path) {
     lqr14::Recorder recorder(path, log.path);
     speed_and_hold(recorder.bank());
     parking_heading(recorder.bank());
+    brake_handoff(recorder.bank());
     axial_range(recorder.bank());
     const auto& air = lqr14::Bank::installedAir();
     check(recorder.bank().id() == 0x4e4c78f6u && air.id() == 0xdb35614cu, "NORMAL/AIR identity");
@@ -497,8 +571,10 @@ void joint(const std::string& path) {
     Phase last = Phase::Invalid;
     bool displaced = false, sawLock = false, sawRestart = false, sawRamp = false;
     double previousSpeed = 0.;
-    for (unsigned i = 0; i <= 500; ++i) {
-        auto f = feedback(1000000000LL + i * 1000000LL);
+    // 先连续行驶 600 拍，使后面的制动、交接和记录都实际经过低速补偿。
+    for (unsigned tick = 0; tick <= 1100; ++tick) {
+        const unsigned i = tick > 600 ? tick - 600 : 0;
+        auto f = feedback(1000000000LL + tick * 1000000LL);
         auto r = command();
         if (i < 120)
             r.velocity = .4f;
@@ -533,7 +609,7 @@ void joint(const std::string& path) {
         sawRamp |= in.speed != in.target[1];
         check(in.target[0] == 0. && in.speed == r.velocity && in.target[3] == r.yaw_rate &&
                   std::abs(in.target[1] - previousSpeed) <= .10 + 1e-12 &&
-                  y.velocityError == (in.x[1] - in.target[1]) * in.velocityWeight &&
+                  y.velocityError == (in.x[1] - in.target[1]) * in.velocityWeight + in.stopDamping + in.stopBias &&
                   y.positionError == in.x[0], "reference or error mismatch");
         previousSpeed = in.target[1];
         if (r.velocity != 0 || r.yaw_rate != 0) {
@@ -565,7 +641,7 @@ void joint(const std::string& path) {
         for (unsigned j = 0; j < 4; ++j)
             check(t.candidate.hips[j] == float(y.hips[j]), "hip command mismatch");
         last = y.phase;
-        recorder.observe(core, f, t, out, i);
+        recorder.observe(core, f, t, out, tick);
         ++count;
     }
     const auto stats = recorder.finish();
@@ -590,18 +666,23 @@ void joint(const std::string& path) {
     const auto d2 = index("d2_status"), iterations = index("d2_iterations"), floor = index("force_floor");
     const auto txBegin = index("hip0_tx_begin_ns"), txEnd = index("hip0_tx_end_ns");
     const auto plan = index("v_plan"), vRef = index("v_ref"), park = index("park_wheel_nm");
-    check(header.size() == 135 && d2 == 120 && txBegin == 122 && txEnd == 126 && plan == 130 && park == 134,
+    const auto damping = index("stop_damping_m_s"), bias = index("stop_bias_m_s");
+    check(header.size() == 137 && d2 == 120 && txBegin == 122 && txEnd == 126 && plan == 130 && park == 134 &&
+              damping == 135 && bias == 136,
           "joint header changed");
-    bool loggedRamp = false;
+    bool loggedRamp = false, loggedDamping = false, loggedBias = false;
     unsigned rows = 0, captured = 0, brake = 0, corrected = 0;
     while (std::getline(csv, line)) {
         const auto row = split(line);
         check(row.size() == header.size() && row[active] == "1" && row[index("bank_crc32")] == "4e4c78f6" &&
                   std::abs(std::stod(row[radius]) - .06) < 1e-7 &&
-                  std::abs((std::stod(row[v]) - std::stod(row[vRef])) * std::stod(row[weight]) -
-                           std::stod(row[err])) < 1e-10, "misaligned joint CSV");
+                  std::abs((std::stod(row[v]) - std::stod(row[vRef])) * std::stod(row[weight]) +
+                           std::stod(row[damping]) + std::stod(row[bias]) - std::stod(row[err])) < 1e-10,
+              "misaligned joint CSV");
         const auto number = [&](size_t i) { return std::stod(row[i]); };
         loggedRamp |= number(cmd) != number(vRef);
+        loggedDamping |= std::abs(number(damping)) > 1e-6;
+        loggedBias |= std::abs(number(bias)) > 1e-6;
         check(std::abs(number(plan)) <= 3. && std::abs(number(park)) <= .30, "ramp or parking log");
         check(number(floor) == 0. && (number(d2) == 0. || number(d2) == 1.) &&
                   (number(d2) == 1.) == (number(iterations) > 0.), "invalid D2 trace");
@@ -619,7 +700,8 @@ void joint(const std::string& path) {
         brake += number(rateWeight) > 1. && number(rate) != 0.;
         ++rows;
     }
-    check(rows == count && captured && brake && corrected && loggedRamp, "joint log length or missing heading phases");
+    check(rows == count && captured && brake && corrected && loggedRamp && loggedDamping && loggedBias,
+          "joint log length or missing stop/heading phases");
     std::cout << "PASS joint drive, brake, capture, turn, recapture, withdrawal and CSV rows=" << rows << '\n';
 }
 

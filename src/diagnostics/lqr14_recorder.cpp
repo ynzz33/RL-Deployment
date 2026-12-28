@@ -170,6 +170,8 @@ bool writeRow(FILE* file,
         field(in.parkShare);
         field(in.relativeWheelSpeed);
         field(y.parkWheel);
+        field(in.stopDamping);
+        field(in.stopBias);
     }
     return std::fputc('\n', file) != EOF && !std::ferror(file);
 }
@@ -200,7 +202,7 @@ struct Recorder::Impl {
                                                "d2_status,d2_iterations,hip0_tx_begin_ns,hip1_tx_begin_ns,"
                                                "hip2_tx_begin_ns,hip3_tx_begin_ns,hip0_tx_end_ns,hip1_tx_end_ns,"
                                                "hip2_tx_end_ns,hip3_tx_end_ns,v_plan,v_ref,park_share,"
-                                               "park_relative_v,park_wheel_nm");
+                                               "park_relative_v,park_wheel_nm,stop_damping_m_s,stop_bias_m_s");
         }
         file.reset(std::fopen(csv.c_str(), "wx"));
         if (!file || std::fputs(columns.c_str(), file.get()) == EOF || std::fflush(file.get()))

@@ -68,7 +68,7 @@ void feedback(const mxArray* source, const double* limits, mxArray*& dest) {
             c.anchor = in.x[2];
         c.fresh = false;
         in.target[2] = c.anchor;
-        c.parking.prepare(in);
+        c.parking.prepareJ1(in);
         auto y = c.shadow.step(in);
         if (y.phase == Phase::Invalid)
             throw std::runtime_error("Invalid joint feedback");

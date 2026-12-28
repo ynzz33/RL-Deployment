@@ -276,6 +276,7 @@ void normal14_test(const char* path) {
             probe.guardActive = false;
             probe.target = probe.x;
             probe.relativeWheelSpeed = 0.;
+            probe.stopDamping = probe.stopBias = 0.;
             const auto zero = reference.step(probe);
             check(zero.raw == std::array<double, 6>{0, 0, 0, 0, in.support[0], in.support[1]},
                   "J1 zero error must only leave physical support");

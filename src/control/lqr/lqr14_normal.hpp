@@ -7,8 +7,12 @@ namespace direct::control::lqr14 {
 // 速度参考只属于连续 NORMAL。先限制目标，再按 1 ms 步进，急变时不裁剪实测速。
 class SpeedReference {
 public:
-    void prepare(Input& in) noexcept {
+    void prepare(Input& in, double blend) noexcept {
         const double v = in.x[1];
+        if (in.speed != 0. || in.yawRate != 0.)
+            centered_ = 0;
+        else
+            centered_ = std::min(centered_ + 1, 2 * releaseTicks);
         if (in.speed != 0.) {
             const double requested = std::clamp(in.speed, -maxTarget, maxTarget);
             in.speedPlan = std::clamp(std::clamp(requested, v - errorWindow, v + errorWindow),
@@ -17,7 +21,10 @@ public:
             in.speedPlan = 0.;
             // 双回中后只收小原方向目标。大摆角制动给腿留余量，不向反方向给速。
             if (in.yawRate == 0. && v * reference_ > 0.) {
-                const double gap = brakeWindow(in);
+                // 仍只回收已有参考；纯转向松杆或重新接管时不生成反向指令。
+                // 短回中保留原制动，持续回中才逐步加大速度差。
+                const double progress = centered_ > releaseTicks ? double(centered_ - releaseTicks) / releaseTicks : 0.;
+                const double gap = brakeWindow(in) * (1. + blend * progress * (brakeGap / .90 - 1.));
                 const double reduced = std::max(0., std::abs(v) - gap);
                 in.speedPlan = std::copysign(std::min(std::abs(reference_), reduced), reference_);
             }
@@ -32,6 +39,9 @@ public:
 
 private:
     static constexpr double maxTarget = 3., errorWindow = 4., step = .10;
+    static constexpr unsigned releaseTicks = 300;
+    static constexpr double brakeGap = 2.4; // 双回中最大速度差，保留原 30 ms 腿摆前瞻
+    unsigned centered_ = 0;
 
     static double brakeWindow(const Input& in) noexcept {
         double peak = 0.;
@@ -107,6 +117,53 @@ private:
     double relative_ = 0., extra_ = 0.;
 };
 
+// 仅连续接地 NORMAL 使用。起身交接初期沿用 P1S10，随后逐步接入制动。
+class StopAssist {
+public:
+    double advance() noexcept {
+        age_ = std::min(age_ + 1, entryTicks + riseTicks);
+        return age_ > entryTicks ? double(age_ - entryTicks) / riseTicks : 0.;
+    }
+
+    void prepare(Input& in, double blend) noexcept {
+        in.stopDamping = in.stopBias = pending_ = 0.;
+        // 不依赖上次是否给过纵杆。纯转向结束、零杆重新接管均能消除残余速度。
+        if (in.speed != 0. || in.yawRate != 0. || in.target[1] != 0. || blend == 0.) {
+            neutral_ = 0;
+            bias_ = 0.;
+            return;
+        }
+
+        neutral_ = std::min(neutral_ + 1, riseTicks);
+        const double tilt = std::max({std::abs(in.x[4]), std::abs(in.x[6]),
+                                      std::abs(in.x[8]), std::abs(in.x[10])});
+        const double gain = std::min(blend, double(neutral_) / riseTicks) * attenuation(tilt / angleScale);
+        const double slow = in.x[1] * attenuation(in.x[1] / speedScale);
+        // 低速误差经限幅积分，锁点前后连续。制动距离不写入位置状态。
+        in.stopDamping = gain * damping * slow;
+        in.stopBias = gain * bias_;
+        pending_ = .001 * integralRate * gain * slow;
+    }
+
+    void commit(const Prediction& y) noexcept {
+        if (y.phase != Phase::Invalid && !y.wheelLimited && !y.hipLimited)
+            bias_ = std::clamp(bias_ + pending_, -biasLimit, biasLimit);
+        pending_ = 0.;
+    }
+
+private:
+    static double attenuation(double ratio) noexcept {
+        const double square = ratio * ratio;
+        return 1. / (1. + square * square);
+    }
+
+    static constexpr unsigned entryTicks = 500, riseTicks = 100; // 1 kHz
+    static constexpr double angleScale = .20, speedScale = .45; // rad、m/s，连续衰减尺度
+    static constexpr double damping = 2., integralRate = 2.5, biasLimit = .55;
+    unsigned age_ = 0, neutral_ = 0;
+    double bias_ = 0., pending_ = 0.;
+};
+
 // 每个 NORMAL 片段一份。先用原始杆量推进纵向，再调整停车航向，角度 rad、转速 rad/s。
 class Parking {
 public:
@@ -115,8 +172,23 @@ public:
     }
 
     void prepare(Input& in) noexcept {
-        speed_.prepare(in);
+        prepare(in, stop_.advance());
+    }
+
+    // 历史 J1 MATLAB 桥固定旧参考，不将本轮 C22 制动混入对照。
+    void prepareJ1(Input& in) noexcept {
+        prepare(in, 0.);
+    }
+
+    void commit(const Prediction& y) noexcept {
+        stop_.commit(y);
+    }
+
+private:
+    void prepare(Input& in, double blend) noexcept {
+        speed_.prepare(in, blend);
         longitudinal_.prepare(in);
+        stop_.prepare(in, blend);
         in.yawAnchor = in.target[2];
         in.yawCaptured = false;
         in.yawRateWeight = 1.;
@@ -179,7 +251,6 @@ public:
         }
     }
 
-private:
     // 1 kHz。回中首拍即开始制动，300 ms 是临时目标的过渡时间，不是停车等待时间。
     static constexpr unsigned releaseTicks = 300, blendTicks = 50, quietTicks = 30;
     static constexpr double extraDamping = .30, quietRate = .10, returnSeconds = 1.;
@@ -200,6 +271,7 @@ private:
         remaining_ = ticks;
     }
 
+    StopAssist stop_{};
     SpeedReference speed_{};
     Longitudinal longitudinal_{};
     bool holding_ = false, turning_ = false;
