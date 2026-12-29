@@ -62,26 +62,44 @@ void sessions(const std::filesystem::path& root) {
           "run outcome and coverage conflated");
 }
 
-void rl_only() {
+void control_window() {
+    ControlLogWindow window;
     TickResult tick{};
-    for (const auto mode : {Mode::Idle, Mode::Lqr, Mode::Compensation}) {
-        tick.mode = mode;
-        tick.permit = true;
-        check(!rl_log_tick(tick, false) && !rl_log_tick(tick, true), "non-RL recording");
+    check(!window.update(tick), "idle startup logged");
+    tick.mode = Mode::Lqr;
+    tick.command.prearm_only = true;
+    check(window.update(tick), "prearm missing");
+    tick.command.prearm_only = false;
+    tick.command.operator_enabled = true;
+    tick.status = Status::WaitingEnable;
+    check(window.update(tick), "engagement missing");
+    for (auto route : {BoardRoute::Normal, BoardRoute::Flight, BoardRoute::Fallen,
+                       BoardRoute::Stair, BoardRoute::Jump, BoardRoute::WithdrawWait}) {
+        tick.now_ns += 61'000'000'000LL;
+        tick.process.route = route;
+        check(window.update(tick), "route change split log");
     }
     tick = {};
+    tick.now_ns = 400'000'000'000LL;
+    tick.fault_latched = tick.disable_requested = true;
+    check(window.update(tick), "withdrawal missing");
+    tick.now_ns += 59'999'999'999LL;
+    check(window.update(tick), "tail shortened");
     tick.mode = Mode::Rl;
-    tick.status = Status::WaitingEnable;
-    check(!rl_log_tick(tick, false), "premature log");
+    tick.fault_latched = tick.disable_requested = false;
     tick.status = Status::WaitingPolicy;
-    check(rl_log_tick(tick, true), "missing policy failure");
-    tick.status = Status::PolicyTimeout;
-    tick.fault_latched = true;
-    check(rl_log_tick(tick, true) && !rl_log_tick(tick, false), "terminal RL fault repeated or lost");
-    tick.fault_latched = false;
+    check(window.update(tick), "RL handover missing");
+    tick.mode = Mode::Idle;
+    tick.status = Status::Idle;
+    ++tick.now_ns;
+    check(window.update(tick), "new tail failed to start");
+    tick.now_ns += 59'999'999'999LL;
+    check(window.update(tick), "re-entry failed to reset timer");
+    ++tick.now_ns;
+    check(!window.update(tick), "tail did not expire at 60 seconds");
+    tick.mode = Mode::Compensation;
     tick.permit = true;
-    tick.status = Status::Running;
-    check(rl_log_tick(tick, false), "first RL tick lost");
+    check(window.update(tick), "new session did not resume");
     std::vector<uint64_t> seq;
     AsyncRecorder writer([&](const ControlRecord& r) { seq.push_back(r.log_sequence); });
     writer.enqueue({});
@@ -188,12 +206,19 @@ void submission_trace() {
     }
     std::FILE* file = std::tmpfile();
     check(file, "audit temporary file");
-    std::fprintf(file, "base%s%s\n", record_audit_columns, serial_audit_columns);
+    std::fprintf(file, "base%s%s%s\n", record_audit_columns, process_audit_columns, serial_audit_columns);
     ControlRecord record;
     record.output = result;
     record.log_sequence = 3;
     std::fputs("0", file);
     write_record_audit(file, record);
+    record.feedback.remote_s1 = 3;
+    record.feedback.remote_s2 = 1;
+    record.feedback.remote_wheel = 660;
+    record.control.command.lqr_action = LqrAction::Stair;
+    record.control.process.stair_flags = 32;
+    record.control.process.stair_events = 7;
+    write_process_audit(file, record);
     record.receiver.imu_rx = {11, 12, 13, 14, 15, 16, 17, 18, 19, 31, 32};
     record.receiver.remote_rx = {21, 22, 23, 24, 25, 26, 27, 28, 29};
     write_serial_audit(file, record.receiver);
@@ -211,6 +236,8 @@ void submission_trace() {
     check(columns(text.substr(0, split)) == columns(text.substr(split + 1)),
           "audit CSV header and data differ");
     check(text.find("11,0,") != std::string::npos, "submission trace not serialized");
+    check(text.find(",3,1,660,") != std::string::npos && text.find(",32,7,") != std::string::npos,
+          "RC or stair evidence missing");
     check(text.find(",11,12,13,14,15,16,17,18,19,21,22,23,24,25,26,27,28,29,31,32\n") != std::string::npos,
           "serial diagnostics missing or out of order");
 }
@@ -223,7 +250,7 @@ int main() {
                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directory(root);
         sessions(root);
-        rl_only();
+        control_window();
         recorder();
         submission_trace();
         for (const auto& file : std::filesystem::directory_iterator(root))

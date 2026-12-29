@@ -6,6 +6,7 @@
 #include "control/portable_board/jump_process.hpp"
 #include "control/portable_board/fallen_process.hpp"
 #include "control/portable_board/stair_process.hpp"
+#include "control/portable_board/stair_detection.hpp"
 #include <iostream>
 #include <fstream>
 #include <set>
@@ -473,12 +474,61 @@ void jump() {
     check(next.process.route == BoardRoute::Normal && next.candidate.valid, "jump did not return to normal");
 }
 
+void stair_selection() {
+    ChassisControl core;
+    auto r = request();
+    r.leg_length = .33f;
+    unsigned tick = 0;
+    settle(core, r, tick, .33f);
+    const auto step = [&](LqrAction action, bool impact) {
+        r.lqr_action = action;
+        auto in = feedback(tick++, .33f, impact ? -.03f : 0.f, 0, 100, 0, impact ? -1.5f : 0.f);
+        in.wheel_velocity = {2, 2};
+        auto out = core.tick(in, r);
+        bounded(out);
+        return out;
+    };
+    for (auto action : {LqrAction::Travel, LqrAction::JumpStandby, LqrAction::Spin}) {
+        for (int i = 0; i < 30; ++i) {
+            auto out = step(action, i >= 10);
+            check(out.process.route == BoardRoute::Normal && out.process.stair_phase == STAIR_PROCESS_IDLE &&
+                      out.candidate.valid, "unselected stair took over high-leg travel");
+        }
+    }
+    for (int i = 0; i < 10; ++i)
+        step(LqrAction::Stair, false);
+    for (int i = 0; i < 4; ++i)
+        check(step(LqrAction::Stair, true).process.route != BoardRoute::Stair, "early stair");
+    step(LqrAction::Travel, true);
+    check(step(LqrAction::Stair, true).process.route != BoardRoute::Stair, "stale stair confirmation");
+    for (int i = 0; i < 25; ++i)
+        step(LqrAction::Stair, false);
+    bool active = false;
+    for (int i = 0; i < 12 && !active; ++i) {
+        const auto out = step(LqrAction::Stair, true);
+        active = out.process.route == BoardRoute::Stair;
+        if (active)
+            check((out.process.stair_flags & STAIR_DETECT_TRIGGER) && out.process.stair_events == 1 &&
+                      out.process.stair_acceleration[0] < 0.f, "missing stair trigger evidence");
+    }
+    check(active, "high leg selected stair did not trigger");
+    for (int i = 0; i < 80; ++i) {
+        const auto out = step(LqrAction::Travel, false);
+        check(out.process.route != BoardRoute::Stair && out.process.stair_phase == STAIR_PROCESS_IDLE &&
+                  !out.process.stair_flags,
+              "stair persisted after switching to travel");
+        if (i == 79)
+            check(out.process.route == BoardRoute::Normal && out.candidate.valid, "travel did not recover");
+    }
+}
+
 void stair() {
     ChassisConfig cfg;
     cfg.jump.process.confirmed = 1;
     ChassisControl core(cfg);
     auto r = request();
     r.leg_length = 0.31f;
+    r.lqr_action = LqrAction::Stair;
     unsigned tick = 0;
     settle(core, r, tick, 0.31f);
     bool seen = false, done = false;
@@ -784,6 +834,7 @@ int main(int argc, char** argv) {
         std::cout << "PASS flight/landing/reference reset\n";
         jump();
         std::cout << "PASS jump complete pipeline\n";
+        stair_selection();
         stair();
         std::cout << "PASS stair auto-trigger and complete pipeline\n";
         recovery_budget();

@@ -388,7 +388,11 @@ struct BoardController::Impl {
         frame.rc.leg_length_target = request.leg_length;
         frame.rc.jump_sticks_active = uint8_t(request.jump);
         rc_command = frame.rc;
-        frame.entered_fallen = Control_Detection_Update(&frame, rl_handover);
+        diagnostic.stair_flags = 0;
+        diagnostic.stair_deviation = {};
+        diagnostic.stair_acceleration = {};
+        frame.entered_fallen = Control_Detection_Update(&frame, rl_handover, request.lqr_action == LqrAction::Stair);
+        diagnostic.stair_events = stair_detection.events;
         Control_Model_Prepare(&frame);
         // RL仅调用observe，也必须发布本拍几何，不能沿用上次LQR快照。
         diagnostic.body_pitch = state.imu.pitch;

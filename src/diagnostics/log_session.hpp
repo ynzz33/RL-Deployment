@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace direct::control {
-// 实车在首条 RL 记录时创建，排空后收尾；残留 .partial.json 表示会话未完成收尾。
+// 实车在首次控制投入时创建，排空后收尾；残留 .partial.json 表示会话未完成收尾。
 class LogSession {
 public:
     // csv 为日志路径，entry/arguments 记录入口及启动参数。

@@ -108,6 +108,7 @@ private:
     // CH5 按负、零、正分档。只用新遥控帧计时，启动时先保持中档。
     static constexpr int64_t ch5_hold_ns = 500000000;
     int ch5_level_ = 0, ch5_candidate_ = 0;
+    bool ch5_confirmed_ = false; // 默认中档不能作为上电或重连后的自旋请求。
     int64_t ch5_since_ns_ = -1;
     float leg_length_;
     bool imu_valid_ = false, remote_valid_ = false, transport_valid_ = true;

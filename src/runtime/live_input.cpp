@@ -146,6 +146,7 @@ bool LiveInput::remote(const Dr16Sample& sample, int64_t received) {
     if (new_session) {
         left_switch_ = {};
         right_switch_ = {};
+        ch5_confirmed_ = false;
     }
     // 两个开关独立计时，同时变化时一起确认，避免经过未选中的组合。
     // 左下停机只看左开关。原始帧仍保存在 remote_，不延迟摇杆或刷新失联期限。
@@ -165,6 +166,7 @@ bool LiveInput::remote(const Dr16Sample& sample, int64_t received) {
         ch5_since_ns_ = received;
     } else if (received - ch5_since_ns_ > ch5_hold_ns) {
         ch5_level_ = level;
+        ch5_confirmed_ = true;
     }
     remote_ = sample;
     remote_ns_ = received;
@@ -230,11 +232,18 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     auto rc = remote_;
     rc.s1 = left_switch_.confirmed;
     rc.s2 = right_switch_.confirmed;
-    // 左中右上恢复独立补偿，右中投入LQR，右下仅使能。
+    command.confirmed_stop = stop_confirmed();
+    // 左中右上按 CH5 选动作，右中纯行进，右下独立补偿。首次确认 CH5 前不启动自旋。
     if (rc.s1 == 3) {
-        command.mode = rc.s2 == 1 ? Mode::Compensation : Mode::Lqr;
-        command.operator_enabled = rc.s2 != 2;
-        command.prearm_only = transport_valid_ && rc.s2 == 2;
+        const bool select_action = rc.s2 == 1;
+        command.mode = rc.s2 == 2 ? Mode::Compensation : Mode::Lqr;
+        command.operator_enabled = !select_action || ch5_confirmed_;
+        command.prearm_only = transport_valid_ && !command.operator_enabled;
+        if (select_action && ch5_confirmed_ && remote_ns_ - ch5_since_ns_ > ch5_hold_ns) {
+            command.lqr_action = ch5_level_ < 0 ? LqrAction::JumpStandby
+                                 : ch5_level_ > 0 ? LqrAction::Stair
+                                                  : LqrAction::Spin;
+        }
     } else if (rc.s1 == 1) {
         command.mode = Mode::Rl;
         command.operator_enabled = true;
@@ -251,10 +260,9 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.jump_policy_standby = step_jump ? rc.s2 == 2 && !command.alt_walk :
                                       rc.s2 == 1 && !command.down_observe && !step_up;
     }
-    // RL 跳跃待定只看左杆前推，右杆独立控制速度。传统 LQR 保留原手势。
+    // 传统低档只标记待定，暂不触发跳跃。RL 仍按原手势触发。
     const bool left_forward = rc.channels[3] >= 330;
-    const bool lqr_gesture = command.mode == Mode::Lqr && rc.channels[0] <= -330;
-    command.jump = left_forward && (command.jump_policy_standby || lqr_gesture);
+    command.jump = left_forward && command.jump_policy_standby;
     command.output_permitted = transport_valid_ && command.operator_enabled;
     const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
     // 只改左上右中的普通行走。待定、蓄力、视觉回切沿用专用参数。
@@ -281,6 +289,10 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     if (command.spin) {
         command.velocity = 0;
         command.yaw_rate = 15;
+    } else if (command.lqr_action == LqrAction::Spin) {
+        // LQR 小陀螺初版只做原地自旋，保留原转向预算。
+        command.velocity = 0.f;
+        command.yaw_rate = std::min(2.f, config_.rc.yaw_max);
     }
     // 根据确认后的档位映射到当前模式的可达腿长（m）。
     leg_length_ = command.operator_enabled ? ch5_leg_length(ch5_level_, command.mode, config_)

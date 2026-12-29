@@ -260,6 +260,9 @@ Prediction Shadow::step(const Input& in) noexcept {
         for (unsigned j = 0; j < 14; ++j)
             error[j] -= in.target[j];
         error[1] = error[1] * in.velocityWeight + in.stopDamping + in.stopBias;
+        // 车速突变时斜坡可能暂时落后，零参考补偿也计入窗口。只限制实际参与 -K e 的列。
+        if (in.velocityErrorLimit > 0.)
+            error[1] = std::clamp(error[1], -in.velocityErrorLimit, in.velocityErrorLimit);
         error[2] = std::atan2(std::sin(error[2]), std::cos(error[2]));
         const double rateReference = in.target[3] + in.yawReturnRate;
         if (in.guardActive) {

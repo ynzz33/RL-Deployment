@@ -7,28 +7,32 @@ namespace direct::control::lqr14 {
 // 速度参考只属于连续 NORMAL。先限制目标，再按 1 ms 步进，急变时不裁剪实测速。
 class SpeedReference {
 public:
-    void prepare(Input& in, double blend) noexcept {
+    static constexpr double errorWindow = 4.;
+
+    void prepare(Input& in, double blend, bool locked) noexcept {
         const double v = in.x[1];
         if (in.speed != 0. || in.yawRate != 0.)
             centered_ = 0;
         else
             centered_ = std::min(centered_ + 1, 2 * releaseTicks);
         if (in.speed != 0.) {
-            const double requested = std::clamp(in.speed, -maxTarget, maxTarget);
-            in.speedPlan = std::clamp(std::clamp(requested, v - errorWindow, v + errorWindow),
-                                      -maxTarget, maxTarget);
+            in.speedPlan = in.speed;
         } else {
             in.speedPlan = 0.;
-            // 双回中后只收小原方向目标。大摆角制动给腿留余量，不向反方向给速。
+            // H15 基础规划只收小原方向目标，保留大摆角余量。
             if (in.yawRate == 0. && v * reference_ > 0.) {
-                // 仍只回收已有参考；纯转向松杆或重新接管时不生成反向指令。
-                // 短回中保留原制动，持续回中才逐步加大速度差。
                 const double progress = centered_ > releaseTicks ? double(centered_ - releaseTicks) / releaseTicks : 0.;
                 const double gap = brakeWindow(in) * (1. + blend * progress * (brakeGap / .90 - 1.));
                 const double reduced = std::max(0., std::abs(v) - gap);
                 in.speedPlan = std::copysign(std::min(std::abs(reference_), reduced), reference_);
             }
         }
+        proportionalBrake(in, blend, locked);
+        // 驾驶、回中和反拉共用：先限目标，再限相对实测的误差，最后按原步进追踪。
+        const double requested = std::clamp(in.speedPlan, -maxTarget, maxTarget);
+        const double windowed = std::clamp(requested, v - errorWindow, v + errorWindow);
+        // |v| > 7 时两区间无交集，参考仍守住 ±3，反馈误差单独限幅。
+        in.speedPlan = std::clamp(windowed, -maxTarget, maxTarget);
         const double delta = in.speedPlan - reference_;
         if (std::abs(delta) <= step)
             reference_ = in.speedPlan;
@@ -38,10 +42,45 @@ public:
     }
 
 private:
-    static constexpr double maxTarget = 3., errorWindow = 4., step = .10;
+    static constexpr double maxTarget = 3., step = .10;
     static constexpr unsigned releaseTicks = 300;
     static constexpr double brakeGap = 2.4; // 双回中最大速度差，保留原 30 ms 腿摆前瞻
     unsigned centered_ = 0;
+
+    // H16-A P33 只在双回中首拍判定资格。方向跟随上拍参考，接管和转向退出不补触发。
+    void proportionalBrake(Input& in, double blend, bool locked) noexcept {
+        constexpr unsigned wait = 50, rise = 140; // 1 kHz
+        const double v = in.x[1];
+        if (centered_ == 0) {
+            straight_ = in.yawRate == 0. && in.speed * v > 0.;
+            entryScale_ = 0.;
+            return;
+        }
+        if (centered_ == 1 && straight_ && blend == 1.) {
+            direction_ = std::copysign(1., reference_);
+            envelope_ = direction_ * v;
+            const double yawSquared = in.x[3] * in.x[3];
+            if (reference_ != 0.)
+                entryScale_ = std::clamp((envelope_ - .45) / .85, 0., 1.) / (1. + yawSquared * yawSquared);
+        }
+        straight_ = false;
+        if (locked)
+            entryScale_ = 0.;
+        if (centered_ <= wait || entryScale_ == 0.)
+            return;
+
+        // 包络单调收小至零，避免反向追速或阻塞零参考补偿。重给杆仍走公共步进。
+        const double speed = direction_ * v;
+        envelope_ = std::min(speed, envelope_ - .0015);
+        const double fade = std::clamp((envelope_ - .40) / .52, 0., 1.);
+        const double magnitude = .5 * std::max(0., speed) * fade * entryScale_;
+        const double opposite = -direction_ * std::min({maxTarget, std::max(0., errorWindow - speed), magnitude});
+        const double fraction = std::min(1., double(centered_ - wait) / rise);
+        in.speedPlan += fraction * (opposite - in.speedPlan);
+    }
+
+    bool straight_ = false;
+    double direction_ = 0., envelope_ = 0., entryScale_ = 0.;
 
     static double brakeWindow(const Input& in) noexcept {
         double peak = 0.;
@@ -109,6 +148,10 @@ public:
         return driven_;
     }
 
+    bool locked() const noexcept {
+        return locked_;
+    }
+
 private:
     // 与离线驻车统计相同，连续 50 ms 处于 0.05 m/s 内才认为静止。
     static constexpr unsigned settleTicks = 50;
@@ -120,12 +163,18 @@ private:
 // 仅连续接地 NORMAL 使用。起身交接初期沿用 P1S10，随后逐步接入制动。
 class StopAssist {
 public:
+    static constexpr unsigned holdRiseTicks = 200; // 1 kHz，位置和航向附加反馈共用
+
+    static double holdShare(unsigned ticks) noexcept {
+        return double(std::min(ticks, holdRiseTicks)) / holdRiseTicks;
+    }
+
     double advance() noexcept {
         age_ = std::min(age_ + 1, entryTicks + riseTicks);
         return age_ > entryTicks ? double(age_ - entryTicks) / riseTicks : 0.;
     }
 
-    void prepare(Input& in, double blend) noexcept {
+    void prepare(Input& in, double blend, unsigned holdTicks) noexcept {
         in.stopDamping = in.stopBias = pending_ = 0.;
         // 不依赖上次是否给过纵杆。纯转向结束、零杆重新接管均能消除残余速度。
         if (in.speed != 0. || in.yawRate != 0. || in.target[1] != 0. || blend == 0.) {
@@ -139,10 +188,29 @@ public:
                                       std::abs(in.x[8]), std::abs(in.x[10])});
         const double gain = std::min(blend, double(neutral_) / riseTicks) * attenuation(tilt / angleScale);
         const double slow = in.x[1] * attenuation(in.x[1] / speedScale);
-        // 低速误差经限幅积分，锁点前后连续。制动距离不写入位置状态。
+        // 锁点当拍沿用原积分。只在输出未触限时提交本拍的积分和交接量。
         in.stopDamping = gain * damping * slow;
         in.stopBias = gain * bias_;
         pending_ = .001 * integralRate * gain * slow;
+        if (!holdTicks)
+            return;
+
+        // 俯仰速率按 m/rad 折成反馈量。只进驻车慢分量，实测速度和积分都不加此项。
+        const double feedback = slow + pitchRateGain * in.x[9];
+        // 只释放制动带入的偏置，不衰减锁点后新积累的修正。重新锁定从当拍开始。
+        if (holdTicks == 1) {
+            transferStep_ = releaseFraction * bias_ / holdRiseTicks;
+            slowFirst_ = slowSecond_ = feedback;
+        }
+        if (holdTicks <= holdRiseTicks)
+            pending_ -= transferStep_;
+
+        // 两级低通只用于驻车。完全介入且未触限时，保留一份即时低速反馈，另加四份慢分量。
+        slowFirst_ += holdAlpha * (feedback - slowFirst_);
+        slowSecond_ += holdAlpha * (slowFirst_ - slowSecond_);
+        const double correction = holdPositionGain * in.x[0] + holdSpeedGain * slowSecond_ - slow +
+                                  pitchCorrection(in.x[9], holdTicks);
+        in.stopDamping += holdShare(holdTicks) * gain * std::clamp(correction, -holdLimit, holdLimit);
     }
 
     void commit(const Prediction& y) noexcept {
@@ -152,6 +220,23 @@ public:
     }
 
 private:
+    // 俯仰速率 rad/s。两级高通去掉慢摆，一级低通抑制快速噪声，返回有界的速度误差修正 m/s。
+    double pitchCorrection(double rate, unsigned ticks) noexcept {
+        if (ticks == 1) {
+            pitchMean_ = rate;
+            pitchResidual_ = pitchBand_ = 0.;
+        }
+        pitchMean_ += pitchHighAlpha * (rate - pitchMean_);
+        const double residual = rate - pitchMean_;
+        pitchResidual_ += pitchHighAlpha * (residual - pitchResidual_);
+        pitchBand_ += pitchLowAlpha * (residual - pitchResidual_ - pitchBand_);
+        // 锁点后先更新滤波历史，前 500 ms 不介入，在随后 500 ms 渐入。
+        if (ticks <= pitchWaitTicks)
+            return 0.;
+        const double share = std::min(1., double(ticks - pitchWaitTicks) / pitchRiseTicks);
+        return share * std::clamp(pitchBandGain * pitchBand_, -pitchBandLimit, pitchBandLimit);
+    }
+
     static double attenuation(double ratio) noexcept {
         const double square = ratio * ratio;
         return 1. / (1. + square * square);
@@ -160,8 +245,15 @@ private:
     static constexpr unsigned entryTicks = 500, riseTicks = 100; // 1 kHz
     static constexpr double angleScale = .20, speedScale = .45; // rad、m/s，连续衰减尺度
     static constexpr double damping = 2., integralRate = 2.5, biasLimit = .55;
+    static constexpr double holdPositionGain = 5., holdSpeedGain = 4., holdLimit = .45; // 1/s、无量纲、m/s
+    static constexpr double releaseFraction = .20, holdAlpha = .04, pitchRateGain = .20; // m/rad
+    static constexpr unsigned pitchWaitTicks = 500, pitchRiseTicks = 500;
+    static constexpr double pitchHighAlpha = .075, pitchLowAlpha = .20;
+    static constexpr double pitchBandGain = 1.5, pitchBandLimit = .045; // m/rad、m/s
     unsigned age_ = 0, neutral_ = 0;
     double bias_ = 0., pending_ = 0.;
+    double transferStep_ = 0., slowFirst_ = 0., slowSecond_ = 0.;
+    double pitchMean_ = 0., pitchResidual_ = 0., pitchBand_ = 0.;
 };
 
 // 每个 NORMAL 片段一份。先用原始杆量推进纵向，再调整停车航向，角度 rad、转速 rad/s。
@@ -172,11 +264,13 @@ public:
     }
 
     void prepare(Input& in) noexcept {
+        in.velocityErrorLimit = SpeedReference::errorWindow;
         prepare(in, stop_.advance());
     }
 
     // 历史 J1 MATLAB 桥固定旧参考，不将本轮 C22 制动混入对照。
     void prepareJ1(Input& in) noexcept {
+        in.velocityErrorLimit = 0.;
         prepare(in, 0.);
     }
 
@@ -186,9 +280,16 @@ public:
 
 private:
     void prepare(Input& in, double blend) noexcept {
-        speed_.prepare(in, blend);
+        speed_.prepare(in, blend, longitudinal_.locked());
         longitudinal_.prepare(in);
-        stop_.prepare(in, blend);
+        // 不改变起身、制动和捕获条件。重新给杆当拍退出，下一次驻车重新渐入。
+        const bool parked = in.phase == Phase::Hold && longitudinal_.hasDriven() && blend == 1.;
+        holdTicks_ = parked ? std::min(holdTicks_ + 1, yawDampingTicks) : 0;
+        stop_.prepare(in, blend, holdTicks_);
+        if (holdTicks_ == 1)
+            slowYawRate_ = in.x[3];
+        else if (holdTicks_)
+            slowYawRate_ += yawAlpha * (in.x[3] - slowYawRate_);
         in.yawAnchor = in.target[2];
         in.yawCaptured = false;
         in.yawRateWeight = 1.;
@@ -248,12 +349,42 @@ private:
             in.yawCaptured = true;
             in.yawAnchor = destination_;
             in.yawReturnRate = wrap(in.yawAnchor - in.x[2]) / returnSeconds;
+            // C22 在长腿工作点的偏航差动力矩较小。仅驻车时按实测平均腿长补足回正和阻尼。
+            const double holdShare = StopAssist::holdShare(holdTicks_);
+            const double lengthShare = holdTicks_ ? parkingLengthShare(in.length) : 0.;
+            const double gain = holdYawGain + lengthShare * extraYawGain;
+            const double limit = holdYawLimit + lengthShare * extraYawLimit;
+            in.yawReturnRate += holdShare * std::clamp(gain * in.yawReturnRate, -limit, limit);
+            // 长腿追加量跟随 200 ms 渐入，仍只取与当前转速同向的慢分量。原偏航预算不变。
+            const double lateShare = double(holdTicks_) / yawDampingTicks;
+            const double aligned = lateShare * lateYawDamping + holdShare * lengthShare * extraYawDamping;
+            in.yawRateWeight += holdShare * holdYawDamping + aligned * yawShare(in.x[3]);
         }
     }
 
     // 1 kHz。回中首拍即开始制动，300 ms 是临时目标的过渡时间，不是停车等待时间。
     static constexpr unsigned releaseTicks = 300, blendTicks = 50, quietTicks = 30;
     static constexpr double extraDamping = .30, quietRate = .10, returnSeconds = 1.;
+    static constexpr unsigned yawDampingTicks = 1000;
+    static constexpr double holdYawGain = 3., holdYawLimit = .18, holdYawDamping = .60, lateYawDamping = 2.40;
+    static constexpr double extraYawGain = 4., extraYawLimit = .40, extraYawDamping = 2.80;
+    static constexpr double yawAlpha = .04;
+
+    // 长度单位 m。只限制参数插值比例，实测长度和几何解算不截断。
+    static double parkingLengthShare(const Pair& length) noexcept {
+        constexpr double start = .18, full = .30;
+        const double mean = .5 * (length[0] + length[1]);
+        return std::clamp((mean - start) / (full - start), 0., 1.);
+    }
+
+    // 当前偏航速率 rad/s。仅取和实测同向、幅度不大于实测的部分，零速不产生力矩。
+    double yawShare(double rate) const noexcept {
+        if (rate * slowYawRate_ < 0.)
+            return 0.;
+        if (std::abs(rate) > std::abs(slowYawRate_))
+            return std::abs(slowYawRate_ / rate);
+        return 1.;
+    }
 
     static double wrap(double delta) noexcept {
         return std::atan2(std::sin(delta), std::cos(delta));
@@ -275,8 +406,8 @@ private:
     SpeedReference speed_{};
     Longitudinal longitudinal_{};
     bool holding_ = false, turning_ = false;
-    unsigned centered_ = 0, quiet_ = 0, remaining_ = 0;
-    double yaw_ = 0., destination_ = 0., step_ = 0.;
+    unsigned centered_ = 0, quiet_ = 0, remaining_ = 0, holdTicks_ = 0;
+    double yaw_ = 0., destination_ = 0., step_ = 0., slowYawRate_ = 0.;
 };
 
 // 本拍实际送入联合反馈的输入与计算结果，供发送后日志只读采样。

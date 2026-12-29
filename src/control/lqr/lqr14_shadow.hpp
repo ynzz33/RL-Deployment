@@ -36,6 +36,8 @@ struct Input {
     // 仅低腿双支撑驻车启用。相对轮速为两轮平均线速度减融合速度，m/s。
     double parkShare = 0., relativeWheelSpeed = 0.;
     double velocityWeight = 1.;
+    // NORMAL 速度误差列的硬上限（m/s）。历史联合表回放和腾空输入默认不启用。
+    double velocityErrorLimit = 0.;
     // 只修正联合反馈的速度误差，单位 m/s。实际速度、速度参考和锁点均不改写。
     double stopDamping = 0., stopBias = 0.;
     Phase phase = Phase::Hold;

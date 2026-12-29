@@ -1,4 +1,4 @@
-// 管理投入许可、反馈期限和按当前档位自动恢复。
+// 管理投入许可、反馈期限及通信恢复后的重新投入。
 #include "safety_supervisor.hpp"
 #include "feedback_deadlines.hpp"
 #include "io/recovery_timing.hpp"
@@ -11,6 +11,10 @@ bool SafetySupervisor::fresh(int64_t now, int64_t received, int64_t timeout) con
 }
 
 void SafetySupervisor::trip(Status reason, int64_t now_ns) {
+    // 包括发送前最后一次检查才发现的故障。普通会话复位不等价于操作员撤力。
+    if (running_lqr_ && (reason == Status::RemoteTimeout || reason == Status::TransportFault))
+        require_down_ = true;
+    running_lqr_ = false;
     if (fault_ == Status::Idle) {
         fault_ = reason;
         fault_since_ns_ = now_ns >= 0 ? now_ns : last_now_ns_;
@@ -33,6 +37,7 @@ void SafetySupervisor::trip(Status reason, int64_t now_ns) {
 }
 
 void SafetySupervisor::restart_session() {
+    running_lqr_ = false;
     dm_attempt_ = 0;
     healthy_since_ns_ = -1;
     arming_since_ = active_since_ = -1;
@@ -107,6 +112,12 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
             if (in.now_ns - healthy_since_ns_ < config_.serial_timeout_ns || oldest <= healthy_since_ns_)
                 return decision();
         }
+        // 先通过原有新鲜度和稳定时长检查，再接受明确的左下。此拍只能回待机。
+        if (require_down_) {
+            if (!released || !request.confirmed_stop || in.remote_s1 != 2)
+                return decision();
+            require_down_ = false;
+        }
         fault_ = Status::Idle;
         restart_session();
         if (wanted) {
@@ -136,6 +147,7 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
     if (prearm)
         active_since_ = -1;
     if (active_since_ < 0) {
+        running_lqr_ = false;
         if (arming_since_ < 0)
             arming_since_ = in.now_ns;
         bool confirmed = in.hips_enabled;
@@ -180,6 +192,7 @@ SafetyDecision SafetySupervisor::evaluate(const FeedbackFrame& in,
         return decision();
     }
     status_ = Status::Running;
+    running_lqr_ = request.mode == Mode::Lqr;
     return decision();
 }
 }

@@ -21,6 +21,9 @@ struct BoardDiagnostics {
     uint8_t recovery_phase = 0, recovery_fault = 0, jump_phase = 0, jump_reason = 0, stair_phase = 0,
             stair_reason = 0;
     uint8_t recovery_retry = 0, post_phase = 0;
+    uint16_t stair_flags = 0;
+    uint32_t stair_events = 0;
+    std::array<float, 2> stair_deviation{}, stair_acceleration{};
     bool recovery_exhausted = false;
     bool observation_valid = false, air_valid = false, flight = false, landed = false, jump_rejected = false;
     std::array<float, 2> support_force{}, length_target{}, angle_target{}, axial_force{}, swing_torque{};

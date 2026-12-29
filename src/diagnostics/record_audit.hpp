@@ -4,6 +4,32 @@
 #include <stdexcept>
 
 namespace direct::control {
+inline constexpr const char* process_audit_columns =
+    ",generation,tick,rc_s1,rc_s2,rc_wheel,rc_ch0,rc_ch1,rc_ch2,rc_ch3,operator_enabled,prearm_only,"
+    "output_permitted,lqr_action,cmd_v,cmd_yaw_rate,cmd_length,measured_length_l,measured_length_r,"
+    "stair_flags,stair_events,stair_deviation_l,stair_deviation_r,stair_accel_l,stair_accel_r,"
+    "applied_valid,applied_h0,applied_h1,applied_h2,applied_h3,applied_w0,applied_w1";
+
+// 原遥控帧、消抖后动作与提交结果并列记录，不能把候选指令当成已执行力矩。
+inline void write_process_audit(std::FILE* file, const ControlRecord& r) {
+    const auto& f = r.feedback;
+    const auto& t = r.control;
+    const auto& c = t.command;
+    const auto& p = t.process;
+    const auto& a = r.output.applied;
+    if (std::fprintf(file, ",%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%.9g,%.9g,%.9g,%.9g,%.9g,"
+                           "%u,%u,%.9g,%.9g,%.9g,%.9g,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g",
+                     static_cast<unsigned long long>(t.generation), static_cast<unsigned long long>(t.tick),
+                     int(f.remote_s1), int(f.remote_s2), int(f.remote_wheel), int(f.remote_channels[0]),
+                     int(f.remote_channels[1]), int(f.remote_channels[2]), int(f.remote_channels[3]),
+                     unsigned(c.operator_enabled), unsigned(c.prearm_only), unsigned(c.output_permitted),
+                     unsigned(c.lqr_action), c.velocity, c.yaw_rate, c.leg_length,
+                     p.measured_length[0], p.measured_length[1], unsigned(p.stair_flags), unsigned(p.stair_events),
+                     p.stair_deviation[0], p.stair_deviation[1], p.stair_acceleration[0], p.stair_acceleration[1],
+                     unsigned(a.valid), a.hips[0], a.hips[1], a.hips[2], a.hips[3], a.wheels[0], a.wheels[1]) < 0)
+        throw std::runtime_error("process audit write failed");
+}
+
 inline constexpr const char* record_audit_columns =
     ",imu_sensor_counter_fault,imu_duplicate_packets,imu_counter_backwards,imu_counter_wraps,log_sequence,log_dropped_before,timing_valid,input_begin_ns,input_end_ns,compute_begin_ns,compute_end_ns,output_begin_ns,output_end_ns,log_enqueue_begin_ns,log_enqueued_ns,log_dequeued_ns,submission_count,submission_trace_truncated,submission_trace";
 

@@ -122,9 +122,43 @@ void timeouts() {
               "over-deadline source withdraws even if online flag stayed true");
         check(!core.tick(feedback(start + limit + 2), request()).permit, "fresh data alone cannot rearm");
         const auto ready_at = start + 2 * deadline + 2;
-        const auto stopped = core.tick(feedback(ready_at), ControlRequest{});
+        auto released = ControlRequest{};
+        released.confirmed_stop = true;
+        auto down = feedback(ready_at);
+        down.remote_s1 = 2;
+        const auto stopped = core.tick(down, released);
         check(!stopped.permit && !stopped.enable_requested && stopped.status == Status::Idle,
               "current DOWN request must stay disabled after communication recovers");
+    }
+}
+
+void lqr_rearm_after_loss() {
+    constexpr int64_t ms = 1000000;
+    for (auto reason : {Status::RemoteTimeout, Status::TransportFault}) {
+        ChassisControl core;
+        settle(core);
+        check(core.tick(feedback(start), request()).permit, "failed to enter LQR");
+        core.notify_output_failure(reason);
+        core.reset();
+        for (int k = 1; k <= 310; ++k) {
+            auto f = feedback(start + k * ms);
+            f.remote_s1 = k < 180 ? 3 : 2;
+            auto r = k < 150 ? request() : k < 175 ? request(Mode::Rl) : ControlRequest{};
+            auto t = core.tick(f, r);
+            check(t.fault_latched && !t.permit && !t.enable_requested && !t.candidate.valid,
+                  "held switch, unconfirmed DOWN, or empty command bypassed fault");
+        }
+        auto off = ControlRequest{};
+        off.confirmed_stop = true;
+        auto f = feedback(start + 311 * ms);
+        f.remote_s1 = 2;
+        auto t = core.tick(f, off);
+        check(!t.permit && !t.enable_requested && !t.fault_latched, "DOWN cannot launch motion");
+        f = feedback(start + 312 * ms);
+        f.remote_s1 = 3;
+        f.hips_enabled = false;
+        t = core.tick(f, request());
+        check(t.enable_requested && !t.permit, "new LQR request must confirm hips");
     }
 }
 
@@ -492,6 +526,7 @@ void premature_rearm() {
 int main() {
     try {
         timeouts();
+        lqr_rearm_after_loss();
         std::cout << "PASS global 100ms feedback deadlines and DM retry\n";
         dm_lifecycle();
         std::cout << "PASS standby, enable confirmation and active-only DM watchdog\n";

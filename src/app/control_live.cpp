@@ -127,8 +127,8 @@ struct LogFile {
         }
         if (std::fprintf(
                 file,
-                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns%s,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid,step_standby\n",
-                record_audit_columns, serial_audit_columns) < 0 ||
+                "now_ns,mode,status,permit,candidate_valid,dispatch,enable,disable,fault,imu_rx_ns,rc_rx_ns,h0_rx,h1_rx,h2_rx,h3_rx,w0_rx,w1_rx,h0,h1,h2,h3,w0,w1,attempted,accepted,enable_ok,zero_ok,disable_ok,withdrawn,output_fault,output_fault_status,policy_requested_profile,policy_applied_profile,process_route,recovery_phase,recovery_fault,jump_phase,jump_reason,stair_phase,stair_reason,air_valid,flight,landed,FN_left,FN_right,L_ref_left,L_ref_right,angle_ref_left,angle_ref_right,leg_length_reset,recovery_retry,post_phase,recovery_exhausted,q0,q1,q2,q3,dq0,dq1,dq2,dq3,feedback_torque0,feedback_torque1,feedback_torque2,feedback_torque3,wheel_velocity0,wheel_velocity1,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,gx_deg_s,gy_deg_s,gz_deg_s,ax_g,ay_g,az_g,motors_valid,hips_enabled,imu_valid,rc_valid,hip_fault,transport_fault,receiver_diag_valid,receiver_first_fault,imu_link_state,rc_link_state,imu_generation,rc_generation,imu_reopen_attempts,rc_reopen_attempts,imu_serial_errors,rc_serial_errors%s,compensation_requested,spring_model_valid,gravity_model_valid,compensation_saturated,spring_h0,spring_h1,spring_h2,spring_h3,gravity_h0,gravity_h1,gravity_h2,gravity_h3,imu_recovery_pending,imu_recovery_ready_ns%s,receiver_last_fault,transport_fault_epoch,can_invalid_format,can_timestamp_missing,can_timestamp_invalid,can_last_invalid_role,can_clock_steps,can_clock_discards,can_errors,can_queue_drops,can_invalid,step_standby%s\n",
+                record_audit_columns, serial_audit_columns, process_audit_columns) < 0 ||
             std::fflush(file) != 0) {
             std::fclose(file);
             file = nullptr;
@@ -274,7 +274,7 @@ struct LogFile {
             throw std::runtime_error("Log IMU recovery write failed");
         write_serial_audit(file, receiver);
         if (std::fprintf(file,
-                         ",%u,%llu,%llu,%llu,%llu,%d,%llu,%llu,%llu,%llu,%llu,%u\n",
+                         ",%u,%llu,%llu,%llu,%llu,%d,%llu,%llu,%llu,%llu,%llu,%u",
                          unsigned(receiver.last_fault),
                          static_cast<unsigned long long>(receiver.transport_fault_epoch),
                          static_cast<unsigned long long>(receiver.can_invalid_format),
@@ -287,6 +287,9 @@ struct LogFile {
                          static_cast<unsigned long long>(receiver.can_drops),
                          static_cast<unsigned long long>(receiver.can_invalid), unsigned(t.command.step_standby)) < 0)
             throw std::runtime_error("Log CAN diagnostics write failed");
+        write_process_audit(file, record);
+        if (std::fputc('\n', file) == EOF)
+            throw std::runtime_error("Log row end failed");
         // 仅后台线程批量刷新。故障首拍和撤出立即刷新，磁盘同步仍由 session 负责。
         const bool fault = t.fault_latched || f.transport_fault || o.fault_latched;
         if (++pending_rows >= 32 || (fault && !previous_fault) || o.withdrawn) {
@@ -779,7 +782,7 @@ static int run_entry(int argc, char** argv) {
 #else
         PolicyWorker inference(legacy, {}, walk_output);
 #endif
-        // 只保留待用路径。首次 RL 记录到达后，由后台写线程建目录和文件。
+        // 首次投入后由后台写线程建目录和文件，同一服务会话内暂停后继续追加。
         std::filesystem::path session_folder;
         if (managed_startup_recovery) {
             const char* id = std::getenv("INVOCATION_ID");
@@ -810,7 +813,7 @@ static int run_entry(int argc, char** argv) {
                 rejected.open(log);
                 power = std::make_unique<PowerRecorder>(log, "/", &recording);
 #endif
-                std::cout << "RL LOG=" << log << std::endl;
+                std::cout << "CONTROL LOG=" << log << std::endl;
             }
 #ifdef DIRECT_NATIVE_SOCKETCAN
             rejected.drain(record.log_sequence ? 64 : 1024);
@@ -824,7 +827,7 @@ static int run_entry(int argc, char** argv) {
             }
         });
         std::cout << "CAN serial=" << devices_config.can_serial << " hips=FD 1M/4M wheels=classic 1M\n";
-        // 不改变 RL 记录条件。默认不读表、不建文件、不启动旁路线程。
+        // 关节旁路只保存有效 NORMAL，跨过程连续记录由主日志负责。
         std::unique_ptr<lqr14::Recorder> shadow;
         if (shadow_requested)
             shadow = std::make_unique<lqr14::Recorder>(required("--lqr14-shadow-bank"),
@@ -833,7 +836,13 @@ static int run_entry(int argc, char** argv) {
         const bool record_joint = shadow && (normal14 || shadow->bank().joint());
         const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
         lqr14::Bank::installedAir();
-        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10-H15 speed max=3 window=4 step=0.10, brake gap=2.4, zero-speed assist, independent yaw capture, low-leg hold, D2 allocation, no axial floor"
+        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10-H16-A P33-W50-Park6 "
+                     "speed max=3 window=4 step=0.10, brake gap=2.4, proportional=0.50 wait=50 rise=140, "
+                     "LQR right up=CH5 mid=travel down=compensation, hold rise=200 bias release=0.20 position=5 "
+                     "slow=4xLP2-1 pitchRate=0.20 alpha=0.04 pitch band=1.5 cap=0.045 wait=500 rise=500 "
+                     "hold yaw mean length=0.18-0.30m gain=3-7 cap=0.18-0.58 "
+                     "aligned damping=2.4/1000ms plus 0-2.8/200ms, "
+                     "LQR link loss requires DOWN, D2 allocation, no axial floor"
                   << std::endl;
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。
 #ifdef DIRECT_NATIVE_SOCKETCAN
@@ -864,6 +873,7 @@ static int run_entry(int argc, char** argv) {
         auto started = std::chrono::steady_clock::now();
         ControlLoop loop(chassis_config, active_bank);
         bool pause_pending = false;
+        ControlLogWindow window;
         const auto stats = loop.run(
             source,
             devices,
@@ -871,15 +881,15 @@ static int run_entry(int argc, char** argv) {
             &inference,
             [&](const ControlRecord& record) {
                 const bool was_recording = recording.load(std::memory_order_relaxed);
-                const bool save = rl_log_tick(record.control, was_recording);
-                const bool active = save && !record.control.fault_latched && !record.output.fault_latched;
+                const bool active = window.update(record.control);
                 if (active != was_recording) {
                     recording.store(active);
 #ifdef DIRECT_NATIVE_SOCKETCAN
                     rejected.queue.set_recording(active);
 #endif
                 }
-                if (save) {
+                if (active) {
+                    pause_pending = false;
                     auto observed = record;
                     observed.receiver = devices.diagnostics();
                     recorder.enqueue(observed);

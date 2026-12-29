@@ -35,6 +35,7 @@ private:
     bool pending_withdraw_ = false, enable_sent_ = false;
     bool enable_requested_ = false;
     bool prearm_previous_ = false;
+    bool running_lqr_ = false, require_down_ = false;
     int64_t healthy_since_ns_ = -1;
     unsigned dm_attempt_ = 0; // 仅 DM 超时后的使能确认采用退避。
 };

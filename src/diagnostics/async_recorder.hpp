@@ -9,12 +9,28 @@
 #include "recording_stats.hpp"
 
 namespace direct::control {
-// 仅实际进入 RL 后记录。保留策略等待及故障发生拍，不重复记录锁定期间。
-inline bool rl_log_tick(const TickResult& tick, bool recording) noexcept {
-    return tick.mode == Mode::Rl &&
-           (tick.permit || tick.policy_requested || tick.status == Status::WaitingPolicy ||
-            (recording && tick.fault_latched));
-}
+// 按主循环单调时钟计时。控制代次、模式、输出许可和过程切换均不切断记录。
+class ControlLogWindow {
+public:
+    bool update(const TickResult& tick) noexcept {
+        if (tick.command.operator_enabled || tick.command.prearm_only || tick.enable_requested ||
+            tick.permit || tick.policy_requested || tick.status == Status::WaitingPolicy) {
+            active_ = true;
+            idle_since_ns_ = -1;
+        } else if (active_) {
+            if (idle_since_ns_ < 0 || tick.now_ns < idle_since_ns_)
+                idle_since_ns_ = tick.now_ns;
+            if (tick.now_ns - idle_since_ns_ >= tail_ns)
+                active_ = false;
+        }
+        return active_;
+    }
+
+private:
+    static constexpr int64_t tail_ns = 60'000'000'000LL;
+    int64_t idle_since_ns_ = -1;
+    bool active_ = false;
+};
 
 class AsyncRecorder {
 public:

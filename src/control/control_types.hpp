@@ -51,10 +51,14 @@ struct FeedbackFrame {
     uint64_t imu_duplicate_packets = 0, imu_counter_backwards = 0, imu_counter_wraps = 0;
 };
 
+// 传统 LQR 的附加动作独立于 RL 策略选择，默认仅行进。
+enum class LqrAction { Travel, JumpStandby, Spin, Stair };
+
 struct ControlRequest {
     HeightCaptureState height_capture{};
     float operator_vx_unclipped = 0, operator_yaw_unclipped = 0;
     Mode mode = Mode::Idle;
+    LqrAction lqr_action = LqrAction::Travel;
     float velocity = 0, yaw_rate = 0;
     float leg_length = Board_Default_Parameters().rc.len_init;
     bool operator_enabled = false, output_permitted = false, normal_balance = false;
@@ -62,6 +66,7 @@ struct ControlRequest {
     bool jump = false, jump_policy_standby = false;
     bool jump_crouching = false; // RL 跳前 Walk 正在请求最低腿长
     bool prearm_only = false; // 允许四髋使能，不请求控制力矩。
+    bool confirmed_stop = false; // 新鲜、已验证遥控的左下，不能用空请求或离线代替。
     bool down_observe = false;
     float down_height_command = 0; // 按当前模型限幅后的目标机高，m。
     bool down_target_ready = false; // 仅表示指令达标，不代表已到沿或已落稳。

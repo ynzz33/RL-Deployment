@@ -87,6 +87,14 @@ void Control_Detection_Stair_Update(control_frame_t* frame, uint8_t request) {
                   control_condition.condition == CONTROL_NORMAL && control_condition.normal_ready &&
                   output_task_lqr_engaged() && !Control_Postprocess_Inhibited());
     Stair_Detection_Update(&stair_detection, &machine->stair.detection, &input, frame->process_dt);
+    // 动作开始会立刻清空判据，在同拍暂停检测前保存触发证据。
+    diagnostic.stair_flags = stair_detection.flags;
+    if (input.permit) {
+        for (unsigned i = 0; i < 2; ++i) {
+            diagnostic.stair_deviation[i] = stair_detection.deviation[i];
+            diagnostic.stair_acceleration[i] = stair_detection.acceleration[i].out;
+        }
+    }
     if (machine->stair.mode != STAIR_MODE_AUTO || !machine->stair.detection.confirmed ||
         !stair_detection.trigger) {
         return;
@@ -137,7 +145,7 @@ void Control_Detection_Observe(control_frame_t* frame, uint8_t request) {
     frame->landed = (uint8_t)(was_flight && !air_detection.flight && air_detection.valid);
 }
 
-uint8_t Control_Detection_Update(control_frame_t* frame, bool rl_handover) {
+uint8_t Control_Detection_Update(control_frame_t* frame, bool rl_handover, bool stair_selected) {
     control_condition_type_t previous;
     uint8_t request;
     uint8_t stair_rechecking = 0u;
@@ -149,7 +157,7 @@ uint8_t Control_Detection_Update(control_frame_t* frame, bool rl_handover) {
     }
     frame->landed = 0u;
     if (Stair_Process_Owns_Output(&stair_process)) {
-        if (!request || machine->stair.mode != STAIR_MODE_AUTO) {
+        if (!request || !stair_selected || machine->stair.mode != STAIR_MODE_AUTO) {
             /* 退出投入即作废动作；再次投入从新反馈初判，不续跑旧阶段。 */
             Stair_Process_Abort(&stair_process, STAIR_EXIT_CANCELLED, frame->now_ms);
             Control_Detection_Recheck_Begin(frame);
@@ -222,8 +230,11 @@ uint8_t Control_Detection_Update(control_frame_t* frame, bool rl_handover) {
             Stair_Process_Reset(&stair_process);
             Stair_Detection_Disarm(&stair_detection);
         }
-    } else {
+    } else if (stair_selected && request) {
         Control_Detection_Stair_Update(frame, request);
+    } else {
+        // 纯行进保留普通平衡、离地和倒地观察，清除台阶判据的连续计时与导数历史。
+        Stair_Detection_Disarm(&stair_detection);
     }
     return (uint8_t)(control_condition.valid && control_condition.condition == CONTROL_FALLEN &&
                      previous != CONTROL_FALLEN);

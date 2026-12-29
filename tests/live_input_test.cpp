@@ -123,8 +123,8 @@ void switch_debounce() {
     check(rx(340,1,2).jump_policy_standby, "right down not confirmed");
     check(rx(360,3,2).jump_policy_standby && rx(400,3,1).jump_policy_standby &&
           rx(460,3,1).jump_policy_standby, "intermediate combination activated");
-    check(rx(500,3,1).mode==Mode::Compensation, "combined change missing");
-    check(rx(520,2,3).mode==Mode::Compensation && rx(600,2,2).mode==Mode::Compensation,
+    check(rx(500,3,1).prearm_only, "right up before CH5 confirmation");
+    check(rx(520,2,3).lqr_action==LqrAction::Spin && rx(600,2,2).lqr_action==LqrAction::Spin,
           "stop before 100ms");
     check(rx(620,2,1).mode==Mode::Idle && !input.snapshot(base+620*ms).hips_enabled,
           "confirmed stop failed to clear hips");
@@ -241,8 +241,19 @@ void mapping_and_cadence() {
         if (i < 100)
             check(!result.enable_requested && !result.permit, "recovering data cannot bypass stability time");
     }
-    check(result.enable_requested && !result.permit,
-          "rearm after deadline requires new post-request DM status");
+    check(result.fault_latched && !result.enable_requested && !result.permit,
+          "held LQR switch rearmed after RC timeout");
+    remote.s1 = 2;
+    fill(input, base + 305000000, 105);
+    input.remote(remote, base + 305000000);
+    result = core.tick(input.snapshot(base + 305000000), input.request(base + 305000000, true, true));
+    check(!result.fault_latched && !result.permit && !result.enable_requested, "verified DOWN must only clear");
+    remote.s1 = 3;
+    input.remote(remote, base + 306000000);
+    auto renewed = input.snapshot(base + 306000000);
+    renewed.hips_enabled = false;
+    result = core.tick(renewed, input.request(base + 306000000, true, true));
+    check(result.enable_requested && !result.permit, "new engagement requires four fresh confirmations");
     input.begin_enable();
     fill(input, base + 406000000, 205);
     input.remote(remote, base + 406000000);
@@ -254,7 +265,7 @@ void mapping_and_cadence() {
         result = core.tick(input.snapshot(time), input.request(time, true, true));
     }
     check(result.permit && result.candidate.valid,
-          "held engaged switch resumes after stable data and new hip confirmations");
+          "fresh switch cycle and hip confirmations resume LQR");
 }
 
 void standalone_enable_and_stop() {
@@ -265,10 +276,10 @@ void standalone_enable_and_stop() {
     Sender sender;
     Dr16Sample remote{};
     remote.s1 = 3;
-    remote.s2 = 2;
+    remote.s2 = 1;
     fill(input, base);
     input.remote(remote, base);
-    check(input.request(base, true, true).prearm_only, "left middle selects standalone enable on startup");
+    check(input.request(base, true, true).prearm_only, "right up must wait for the first stable CH5");
 
     remote.s1 = 2;
     input.remote(remote, base + ms);
@@ -278,7 +289,7 @@ void standalone_enable_and_stop() {
     check(!input.request(base + 2 * ms, false, true).prearm_only, "standalone enable requires verified RC");
     auto command = input.request(base + 2 * ms, true, true);
     check(command.prearm_only && !command.operator_enabled && !command.output_permitted,
-          "left middle/right down separates enable from torque");
+          "unconfirmed CH5 must not start spin or step");
     auto result = core.tick(input.snapshot(base + 2 * ms), command);
     check(result.enable_requested && !result.permit && !result.dispatch, "prearm only requests enable");
     input.begin_enable(base + 2 * ms);
@@ -343,7 +354,7 @@ void compensation_mode() {
     Sender sender;
     Dr16Sample remote{};
     remote.s1 = 3;
-    remote.s2 = 1;
+    remote.s2 = 2;
     remote.channels[3] = 400;
     remote.channels[0] = -400;
     fill(input, base);
@@ -360,7 +371,7 @@ void compensation_mode() {
     const auto request = input.request(base + 2 * ms, true, true);
     check(request.mode == Mode::Compensation && request.operator_enabled && request.output_permitted &&
               !request.jump && !request.jump_policy_standby && !request.prearm_only,
-          "left middle/right up restores compensation only");
+          "left middle/right down restores compensation only");
     auto result = core.tick(input.snapshot(base + 2 * ms), request);
     check(result.enable_requested && !result.permit, "compensation needs fresh enable confirmation");
     input.begin_enable(base + 2 * ms);
@@ -412,6 +423,64 @@ void compensation_mode() {
 static void hold_ch5(LiveInput& input, const Dr16Sample& rc, int64_t end) {
     for (int i = 11; i >= 0; --i)
         check(input.remote(rc, end - int64_t(i) * 50000000), "CH5 sample rejected");
+}
+
+void lqr_actions() {
+    constexpr int64_t ms = 1000000;
+    for (int wheel : {-660, 0, 660}) {
+        LiveInput input(single_frame_switches());
+        Dr16Sample rc{};
+        rc.s1 = rc.s2 = 3;
+        rc.wheel = wheel;
+        rc.channels[3] = 660;
+        rc.channels[0] = -660;
+        rc.channels[1] = 330;
+        rc.channels[2] = 330;
+        hold_ch5(input, rc, base);
+        const auto travel = input.request(base, true, true);
+        check(travel.mode == Mode::Lqr && travel.lqr_action == LqrAction::Travel && !travel.jump &&
+                  !travel.spin && travel.velocity == 1.5f && travel.yaw_rate == -2.5f && travel.output_permitted,
+              "LQR travel must ignore all special gestures");
+        rc.s2 = 1;
+        input.remote(rc, base + ms);
+        const auto action = input.request(base + ms, true, true);
+        const auto expected = wheel < 0 ? LqrAction::JumpStandby : wheel > 0 ? LqrAction::Stair : LqrAction::Spin;
+        check(action.mode == Mode::Lqr && action.lqr_action == expected && !action.jump &&
+                  action.operator_enabled && action.output_permitted && !action.prearm_only &&
+                  !action.jump_policy_standby && !action.step_standby && action.leg_length == travel.leg_length,
+              "LQR CH5 action or RL isolation");
+        check(wheel == 0 ? action.velocity == 0.f && action.yaw_rate == 2.f
+                         : action.velocity == travel.velocity && action.yaw_rate == travel.yaw_rate,
+              "LQR action velocity");
+        rc.s2 = 3;
+        input.remote(rc, base + 2 * ms);
+        const auto resumed = input.request(base + 2 * ms, true, true);
+        check(resumed.lqr_action == LqrAction::Travel && resumed.velocity == travel.velocity &&
+                  resumed.yaw_rate == travel.yaw_rate, "LQR action carried into travel");
+        rc.s2 = 2;
+        input.remote(rc, base + 2500000);
+        const auto comp = input.request(base + 2500000, true, true);
+        check(comp.mode == Mode::Compensation && comp.operator_enabled && comp.output_permitted &&
+                  !comp.prearm_only && !comp.jump && !comp.spin && comp.lqr_action == LqrAction::Travel,
+              "right down must be compensation only at every CH5 level");
+        rc.s2 = 1;
+        input.invalidate_remote();
+        input.remote(rc, base + 3 * ms);
+        const auto cold = input.request(base + 3 * ms, true, true);
+        check(cold.prearm_only && !cold.output_permitted && cold.lqr_action == LqrAction::Travel,
+              "stale action resumed after RC reconnect");
+        hold_ch5(input, rc, base + 553 * ms);
+        check(input.request(base + 553 * ms, true, true).lqr_action == expected, "fresh CH5 did not qualify");
+        rc.wheel = wheel == 0 ? 660 : 0;
+        input.remote(rc, base + 554 * ms);
+        check(input.request(base + 554 * ms, true, true).lqr_action == LqrAction::Travel,
+              "unsettled CH5 retained an action");
+        rc.s1 = 2;
+        input.remote(rc, base + 555 * ms);
+        const auto stopped = input.request(base + 555 * ms, true, true);
+        check(stopped.mode == Mode::Idle && !stopped.output_permitted && !stopped.prearm_only,
+              "LQR CH5 delayed stop");
+    }
 }
 
 void ch5_debounce() {
@@ -562,7 +631,7 @@ void restored_normal_rl_commands() {
     check(!travel.jump && travel.velocity == 3.f, "ordinary Walk stays independent");
     rc.s1 = 3;
     check(!gesture(660, 660, 0, 26000000).jump, "RL gesture does not trigger LQR");
-    check(gesture(660, 0, -660, 27000000).jump, "LQR gesture unchanged");
+    check(!gesture(660, 0, -660, 27000000).jump, "LQR travel accepted the old jump gesture");
     rc.s1 = rc.s2 = 1;
     rc.channels[0] = 0;
     rc.channels[1] = rc.channels[3] = 400;
@@ -980,6 +1049,7 @@ int main() {
         serial_protocol_path();
         mapping_and_cadence();
         standalone_enable_and_stop();
+        lqr_actions();
         compensation_mode();
         switch_debounce();
         walk_comparison_switches();

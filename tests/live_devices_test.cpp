@@ -1043,7 +1043,7 @@ void remote_silence_reconnect() {
     f.devices->monitor_runtime_serial();
     ChassisControl core;
     MotorOutput output;
-    remote(true, 2);
+    remote(true, 1);
     auto input = wait(*f.devices, [](const ControlInput& i) { return i.request.prearm_only; });
     auto decision = core.tick(input.feedback, input.request);
     check(decision.enable_requested && output.apply(decision, *f.devices).enable_accepted == 4,
@@ -1115,7 +1115,7 @@ void remote_silence_reconnect() {
         imu();
         motor(4);
         motor(5);
-        remote(true, 2);
+        remote(true, 1);
         input = wait(*f.devices, [&](const ControlInput& i) {
             return i.feedback.remote_valid && i.feedback.remote_received_ns >= mark;
         });
@@ -1137,7 +1137,7 @@ void imu_silence_reconnect() {
     f.fresh();
     ChassisControl core;
     MotorOutput output;
-    remote(true, 2);
+    remote(true, 1);
     auto input = wait(*f.devices, [](const ControlInput& i) { return i.request.prearm_only; });
     auto tick = core.tick(input.feedback, input.request);
     check(tick.enable_requested && output.apply(tick, *f.devices).enable_accepted == 4,
@@ -1158,7 +1158,7 @@ void imu_silence_reconnect() {
     const auto end = now() + 2200000000LL;
     while (now() < end) {
         const auto refreshed = now();
-        remote(true, 2);
+        remote(true, 1);
         motor(4);
         motor(5);
         // 短时间重复旧数据；已有字节不代表姿态计数前进。
@@ -1290,7 +1290,7 @@ void serial_disconnect_held_switch(bool imu_failure) {
     const auto refresh = [&](bool left_middle) {
         const auto issued = now();
         imu();
-        remote(left_middle, 2);
+        remote(left_middle, 1);
         motor(4);
         motor(5);
         return wait(*f.devices, [&](const ControlInput& input) {

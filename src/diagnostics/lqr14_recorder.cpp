@@ -215,11 +215,20 @@ struct Recorder::Impl {
     void run() noexcept {
         uint64_t slot = 0, generation = 0, tick = 0;
         int64_t time = 0;
-        bool continuous = false;
+        bool continuous = false, pending = false;
         Sample a;
         for (;;) {
             if (!queue.pop(a)) {
                 if (!stopping.load(std::memory_order_acquire)) {
+                    // 退出 NORMAL 后可能长时间没有新行，后台补刷不足百拍的尾部。
+                    if (pending && Clock::now() - a.queued >= std::chrono::milliseconds(100)) {
+                        if (std::fflush(file.get())) {
+                            ++stats.writeErrors;
+                            failed.store(true, std::memory_order_release);
+                            break;
+                        }
+                        pending = false;
+                    }
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
@@ -251,7 +260,8 @@ struct Recorder::Impl {
                 break;
             }
             ++stats.written;
-            if (stats.written % 100 == 0 && std::fflush(file.get())) {
+            pending = stats.written % 100 != 0;
+            if (!pending && std::fflush(file.get())) {
                 ++stats.writeErrors;
                 failed.store(true, std::memory_order_release);
                 break;

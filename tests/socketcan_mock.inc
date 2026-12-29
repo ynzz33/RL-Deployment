@@ -965,7 +965,7 @@ void native_socket_cases() {
         std::thread feeder([&] {
             while (!done.load()) {
                 imu();
-                remote(scenario != 0, scenario == 1 ? 2 : 3, scenario == 3);
+                remote(scenario != 0, scenario == 1 ? 1 : 3, scenario == 3);
                 motor(4);
                 motor(5);
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -996,7 +996,9 @@ void native_socket_cases() {
         ChassisControl core;
         const auto t = core.tick(input.feedback, input.request);
         check(!t.permit && t.enable_requested == (scenario != 0), "wrong initial switch behavior");
-        check(input.request.prearm_only == (scenario == 1) &&
+        // 启动确认已持续接收超过 500 ms 的 CH5 中档，右上选择 LQR 自旋，仍须先通过使能反馈。
+        check(!input.request.prearm_only &&
+                  input.request.lqr_action == (scenario == 1 ? LqrAction::Spin : LqrAction::Travel) &&
                   input.request.mode == (scenario == 0 ? Mode::Idle : scenario == 3 ? Mode::Rl : Mode::Lqr),
               "startup changed RC mode");
     }
@@ -1019,9 +1021,9 @@ void native_socket_cases() {
         };
         auto a=step(false,2,0);
         check(!a.first.permit && !a.second.enable_accepted,"D16 idle");
-        auto b=step(true,2,0);
+        auto b=step(true,1,0);
         check(!b.first.permit && b.second.enable_accepted==4,"D16 arming");
-        auto c=step(true,2,1);
+        auto c=step(true,1,1);
         check(c.first.status==Status::ArmedNoTorque && !c.first.permit && c.second.accepted[4],"D16 prearm");
         auto d=step(true,3,1);
         check(d.first.permit && !d.second.fault_latched && d.second.accepted[4],"D16 LQR");
