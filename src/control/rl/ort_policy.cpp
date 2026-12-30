@@ -113,8 +113,8 @@ std::array<float,action_size> TensorRtPolicy::run(const PolicyInput& input) {
 namespace exp02 {
 struct Engine::Impl : cpu::Model {
     Impl(const std::string& path,const std::string& sha)
-        : Model(path,sha,3,{{"obs",{1,25}},{"depth",{1,1,27,48}},{"h_in",{1,1,229}},
-                            {"action",{1,6}},{"h_out",{1,1,229}}}) {}
+        : Model(path,sha,3,{{"obs",{1,25}},{"depth",{1,1,27,48}},{"h_in",{1,1,state_size}},
+                            {"action",{1,6}},{"h_out",{1,1,state_size}}}) {}
 };
 Engine::Engine(const std::string& path,const std::string& sha)
     : impl_(std::make_unique<Impl>(path,sha)) {}

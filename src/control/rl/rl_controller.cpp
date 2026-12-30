@@ -16,6 +16,7 @@ void RlController::reset() {
     gyro_ = gravity_ = {};
     last_action_ = {};
     history_ = {};
+    walk_velocity_ = 0.f;
     warmup_steps_ = 0;
     mapped_ = sampled_ = initialized_ = history_seeded_ = false;
 }
@@ -59,6 +60,16 @@ bool RlController::build(const ControlRequest& command, PolicyInput& input) {
     obs[4] = gravity_[1];
     obs[5] = c * gravity_[2] - s * gravity_[0];
     obs[6] = clip(command.velocity, cfg.velocity_limit) * cfg.velocity_scale;
+    if (cfg.walk8300) {
+        // 仅在 Walk 策略拍更新。Step 独立取杆量，回切从零开始。
+        if (command.step_selected || !initialized_) {
+            walk_velocity_ = 0.f;
+        } else {
+            const float target = clip(command.velocity, 2.5f);
+            walk_velocity_ += clip(target - walk_velocity_, .04f);
+            obs[6] = walk_velocity_ * cfg.velocity_scale;
+        }
+    }
     obs[7] = (command.spin ? command.yaw_rate : clip(command.yaw_rate, cfg.yaw_limit)) * cfg.gyro_scale;
     const float max_height = cfg.recurrent_walk ? .35f : cfg.max_height;
     obs[8] = std::clamp(command.leg_length + MACHINE_RL_LEG_TO_HEIGHT, cfg.min_height, max_height) *

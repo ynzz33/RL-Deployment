@@ -174,9 +174,10 @@ static void controls(TensorRtPolicy& walk) {
         Dr16Sample rc{};
         rc.s1 = 1;
         rc.s2 = 3;
-        rc.wheel = level * 660;
-        for (int i = -600; i < 0; i += 10)
+        for (int i = -600; i < 0; i += 10) {
+            rc.wheel = i >= -450 && i < -350 ? level * 660 : 0;
             check(input.remote(rc, sample(i).now_ns), "bad RC seed");
+        }
         WalkMemory expected{};
         for (int i = 0; i <= 50; ++i) {
             const int stick = i <= 10 ? 660 : i <= 20 ? -660 : i <= 30 ? 330 : 10;
@@ -212,12 +213,14 @@ static void controls(TensorRtPolicy& walk) {
     }
 }
 
-static void internal_jump(TensorRtPolicy& walk) {
+static void internal_jump(TensorRtPolicy& walk, TensorRtPolicy* mixed = nullptr) {
     ChassisConfig cfg;
-    cfg.rl.step_model_available = cfg.rl.recurrent_walk = cfg.rl.supermimic_jump = true;
+    cfg.rl.step_model_available = cfg.rl.supermimic_jump = true;
+    cfg.rl.recurrent_walk = !mixed;
+    cfg.rl.walk8300 = mixed != nullptr;
     cfg.rl.walk_roll_notch = WalkNotch::GyroAndHips;
     cfg.rl.step_vision_max_age_ns = 100000000;
-    PolicyRouter route{walk, nullptr, nullptr};
+    PolicyRouter route{mixed ? *mixed : walk, mixed ? &walk : nullptr, nullptr};
     // 真实遥控映射与策略/PD 交接，不接电机发送器。夹具保持承重且不在旧蓄力低位。
     for (bool cancel : {false, true}) {
         LiveInput input(cfg);
@@ -280,16 +283,18 @@ static void internal_jump(TensorRtPolicy& walk) {
                 continue;
             const auto& p = t.policy;
             const bool active = i >= 200 && i < (cancel ? 500 : 2820);
-            check(p.walk_memory && p.profile == (active ? PolicyProfile::SuperMimicJump : PolicyProfile::Walk),
+            check(bool(p.walk_memory) == (!mixed || active) &&
+                  p.profile == (active ? PolicyProfile::SuperMimicJump : PolicyProfile::Walk),
                   "jump profile timeline");
             check((p.observation[8] > 2.25f) == (i == 200), "unexpected jump pulse");
             pulses += p.observation[8] > 2.25f;
             count += active;
             reply.input = p;
             reply.action = route(p);
-            reply.walk_next = walk.walk_output();
+            if (p.walk_memory)
+                reply.walk_next = walk.walk_output();
             reply.valid = true;
-            check((*reply.walk_next)[131] == (active ? (i-200)/10+1 : 0), "ONNX jump phase");
+            check(!reply.walk_next || (*reply.walk_next)[131] == (active ? (i-200)/10+1 : 0), "ONNX jump phase");
         }
         check(pulses == 1 && count == (cancel ? 30 : 262) && pd_count == 2*count, "trigger or PD count");
         std::cout << "SM4500 jump scale " << JumpPolicyConfig::output_scale << " pulses=" << pulses << " active=" << count
@@ -313,7 +318,7 @@ static void internal_jump(TensorRtPolicy& walk) {
 }
 
 int main(int argc, char** argv) try {
-    check(argc == 4, "expected model sha vectors");
+    check(argc == 4 || argc == 6, "expected model sha vectors [walk8300 sha]");
     TensorRtPolicy walk(argv[1], argv[2]);
     check(walk.recurrent_walk(), "wrong contract");
     replay(walk, argv[3]);
@@ -321,6 +326,11 @@ int main(int argc, char** argv) try {
         roll_filter(mode);
     controls(walk);
     internal_jump(walk);
+    if (argc == 6) {
+        TensorRtPolicy mixed(argv[4], argv[5]);
+        internal_jump(walk, &mixed);
+        std::cout << "Walk 8300 -> SM4500 jump -> Walk 8300 PASS\n";
+    }
     invalid_result();
     std::cout << "SM4500 controls and memory PASS, no device outputs\n";
     return 0;

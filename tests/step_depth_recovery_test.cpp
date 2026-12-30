@@ -18,7 +18,7 @@ struct Probe {
         x::Result r{};
         r.state[0] = r.action[0] = state[0] + 1;
         r.action[1] = depth[0];
-        r.state.back() = 1;
+        r.state[x::history_valid] = 1;
         return r;
     }
 };

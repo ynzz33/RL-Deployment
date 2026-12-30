@@ -41,6 +41,7 @@ private:
     std::array<float, 3> gyro_{}, gravity_{};
     std::array<float, action_size> last_action_{};
     std::array<float, history_size> history_{};
+    float walk_velocity_ = 0.f;
     unsigned warmup_steps_ = 0;
     bool mapped_ = false, sampled_ = false, initialized_ = false, history_seeded_ = false;
 };

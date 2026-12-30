@@ -19,15 +19,16 @@ def exercise(root):
         control.poll(rec, i * 33000000 + 2)
     assert not session.exists() and not rec.root.exists() and len(rec.frames) <= 60
     session.mkdir()
-    names = ["x"] * 103
-    for i, name in zip((0, 1, 31, 100, 101, 102),
+    names = ["x"] * 196
+    for i, name in zip((0, 1, 31, 100, 101, 164),
                        ("now_ns", "mode", "policy_requested_profile", "log_sequence", "log_dropped_before", "step_standby")):
         names[i] = name
     path = session / "control.csv"
     path.write_text(",".join(names) + "\n")
 
-    def row(ms, seq, profile):
+    def row(ms, seq, profile, standby=False):
         fields = ["0"] * len(names)
+        fields[164] = str(int(standby))
         fields[0], fields[1], fields[31], fields[100] = str(ms * 1000000), "2", str(profile), str(seq)
         with path.open("a") as f:
             f.write(",".join(fields) + "\n")
@@ -48,6 +49,12 @@ def exercise(root):
     assert rec.active == 6130000000
     row(6140, 6, 0)
     assert rec.active is None
+    row(6150, 7, 0, True)
+    assert rec.active == 6150000000
+    row(6160, 8, 3)
+    row(6170, 9, 0)
+    summary = json.loads((rec.root / "step-6150000000/summary.json").read_text())
+    assert summary["first_step_request_ns"] == 6160000000 and rec.active is None
     control.close()
 
 

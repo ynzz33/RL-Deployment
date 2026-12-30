@@ -28,9 +28,13 @@ public:
         const auto action = next.step(vision_, frames_, input.observation, input.sequence,
                                       input.requested_ns, max_age_, input.mask_step_depth);
         check();
+        trace_.previous = session_.previous();
+        std::copy_n(next.state().begin() + history_valid + 1, 3, trace_.impact.begin());
         session_ = next;
         return action;
     }
+
+    StepTrace trace() const { return trace_; }
 
     Action operator()(const PolicyInput& input) {
         if (input.profile == PolicyProfile::Step)
@@ -49,6 +53,7 @@ private:
     Frames& frames_;
     int64_t max_age_;
     Session session_;
+    StepTrace trace_{};
     bool selected_ = false;
     uint64_t generation_ = 0;
 };

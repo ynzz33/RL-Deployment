@@ -10,7 +10,8 @@ inline constexpr const char* serial_audit_columns =
     ",imu_accepted_frames,imu_rejected_frames,imu_queue_drops,imu_open_failures"
     ",rc_rx_bytes,rc_last_byte_ns,rc_decoded_frames,rc_decode_errors,rc_sync_skips"
     ",rc_accepted_frames,rc_rejected_frames,rc_queue_drops,rc_open_failures"
-    ",imu_crc_errors,imu_invalid_payloads";
+    ",imu_crc_errors,imu_invalid_payloads"
+    ",rc_loss_count,rc_loss_masks_1_4,rc_loss_masks_5_7,rc_loss_max_excess31";
 
 inline void write_serial_audit(std::FILE* file, const LiveDeviceDiagnostics& diag) {
     for (const auto* s : {&diag.imu_rx, &diag.remote_rx}) {
@@ -25,5 +26,10 @@ inline void write_serial_audit(std::FILE* file, const LiveDeviceDiagnostics& dia
     if (std::fprintf(file, ",%llu,%llu", static_cast<unsigned long long>(diag.imu_rx.crc_errors),
                      static_cast<unsigned long long>(diag.imu_rx.invalid_payloads)) < 0)
         throw std::runtime_error("Log IMU decode counters write failed");
+    // 将原子快照分列保存，每项均可由双精度 CSV 工具精确读回。
+    const auto loss = diag.remote_rx.dr16_loss_windows;
+    if (std::fprintf(file, ",%u,%u,%u,%u", unsigned((loss >> 56) & 7), unsigned(loss & 0xffffffffu),
+                     unsigned((loss >> 32) & 0xffffffu), unsigned(loss >> 59)) < 0)
+        throw std::runtime_error("Log DR16 loss diagnostics write failed");
 }
 }

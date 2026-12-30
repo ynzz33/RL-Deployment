@@ -135,6 +135,38 @@ bool LiveInput::imu(const ImuSample& sample, int64_t received) {
     return true;
 }
 
+void LiveInput::update_height_dial(int wheel, int64_t received, bool reset) {
+    constexpr int press = 200, neutral = 80;
+    constexpr int64_t press_ns = 12'000'000, center_ns = 42'000'000;
+    if (reset) {
+        dial_armed_ = false;
+        dial_since_ns_ = -1;
+        dial_direction_ = 0;
+        return;
+    }
+    if (!dial_armed_) {
+        if (std::abs(wheel) > neutral)
+            dial_since_ns_ = -1;
+        else if (dial_since_ns_ < 0)
+            dial_since_ns_ = received;
+        else if (received - dial_since_ns_ >= center_ns) {
+            dial_armed_ = true;
+            dial_since_ns_ = -1;
+        }
+        return;
+    }
+    const int direction = (wheel >= press) - (wheel <= -press);
+    if (!direction || direction != dial_direction_) {
+        dial_direction_ = direction;
+        dial_since_ns_ = received;
+    } else if (received - dial_since_ns_ >= press_ns) {
+        height_level_ = std::clamp(height_level_ + direction, -1, 1);
+        dial_armed_ = false;
+        dial_since_ns_ = -1;
+        dial_direction_ = 0;
+    }
+}
+
 bool LiveInput::remote(const Dr16Sample& sample, int64_t received) {
     if (received < 0 || received < remote_ns_ || sample.s1 < 1 || sample.s1 > 3 || sample.s2 < 1 ||
         sample.s2 > 3 || std::abs(sample.wheel) > 660)
@@ -159,7 +191,11 @@ bool LiveInput::remote(const Dr16Sample& sample, int64_t received) {
         if (right_ready)
             right_switch_.confirmed = sample.s2;
     }
-    // 失联或换档后从本帧重新计时。保留原始 wheel 供采集和故障复盘。
+    // 左中右上只选动作。进出该组合和重连后先等拨轮回中，避免沿用旧手势。
+    const bool action = (sample.s1 == 3 && sample.s2 == 1) ||
+                        (left_switch_.confirmed == 3 && right_switch_.confirmed == 1);
+    update_height_dial(sample.wheel, received, new_session || action);
+    // 原有动作选择保持独立，回中不改变已选腿长。
     const int level = (sample.wheel > 0) - (sample.wheel < 0);
     if (new_session || level != ch5_candidate_) {
         ch5_candidate_ = level;
@@ -194,6 +230,7 @@ FeedbackFrame LiveInput::snapshot(int64_t now) const {
     frame.transport_fault = !transport_valid_;
     frame.remote_channels = remote_.channels;
     frame.remote_wheel = remote_.wheel;
+    frame.remote_height_level = height_level_;
     frame.remote_s1 = remote_.s1;
     frame.remote_s2 = remote_.s2;
     frame.hip_fault_confirmed |= motor_fault_event_ ||
@@ -266,7 +303,8 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
     command.output_permitted = transport_valid_ && command.operator_enabled;
     const float vx = axis(rc.channels[1], config_.rc.deadband_vel);
     // 只改左上右中的普通行走。待定、蓄力、视觉回切沿用专用参数。
-    const bool manual_walk = config_.rl.recurrent_walk && command.mode == Mode::Rl && rc.s2 == 3 &&
+    const bool manual_walk = (config_.rl.recurrent_walk || config_.rl.walk8300) &&
+                             command.mode == Mode::Rl && rc.s2 == 3 &&
                              !config_.static_height_capture;
     const float vmax = vx >= 0 ? config_.rc.vel_max : config_.rc.vel_max_rev;
     command.velocity = vx * (manual_walk ? 2.5f : vmax);
@@ -295,11 +333,14 @@ ControlRequest LiveInput::request(int64_t now, bool rc_verified, bool normal_con
         command.yaw_rate = std::min(2.f, config_.rc.yaw_max);
     }
     // 根据确认后的档位映射到当前模式的可达腿长（m）。
-    leg_length_ = command.operator_enabled ? ch5_leg_length(ch5_level_, command.mode, config_)
+    leg_length_ = command.operator_enabled ? ch5_leg_length(height_level_, command.mode, config_)
                                           : config_.rc.len_init;
-    if (manual_walk) {
+    if (config_.rl.walk8300 && (manual_walk || command.jump_policy_standby)) {
+        const float height = height_level_ < 0 ? .26f : height_level_ > 0 ? .30f : .28f;
+        leg_length_ = height - MACHINE_RL_LEG_TO_HEIGHT;
+    } else if (manual_walk) {
         // CH5 中档为 30 cm，不是两端的平均值。
-        const float height = ch5_level_ < 0 ? .26f : ch5_level_ > 0 ? .35f : .30f;
+        const float height = height_level_ < 0 ? .26f : height_level_ > 0 ? .35f : .30f;
         leg_length_ = height - MACHINE_RL_LEG_TO_HEIGHT;
     }
     command.leg_length = leg_length_;

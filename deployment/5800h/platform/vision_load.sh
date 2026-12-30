@@ -32,7 +32,7 @@ taskset -c 10,12 build/dual_serial_monitor "$imu" "$rc" 32 >results/serial-load.
 serial=$!
 taskset -c 4 chrt -f 10 build/timer >results/timer-vision.log &
 timer=$!
-taskset -c 6 build/vision_check rl-deployment/models/step/policy.onnx "$tmp/latest" >results/vision-load.log 2>&1 &
+taskset -c 6 build/vision_check rl-deployment/models/20261230_aa_v20_impact25_d430_g036/policy.onnx "$tmp/latest" >results/vision-load.log 2>&1 &
 vision=$!
 sleep 3
 ps -o comm,psr,cls,rtprio,rss -p "$producer,$serial,$timer,$vision"

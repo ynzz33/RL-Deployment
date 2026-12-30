@@ -9,7 +9,10 @@
 namespace direct::control::exp02 {
 using Obs = std::array<float, 25>;
 using Depth = std::array<float, 27 * 48>;
-using State = std::array<float, 229>;
+// impact25 g036 在原有效位后追加慢轮速度、滤波轮速和碰沿计数。
+inline constexpr int state_size = 232;
+inline constexpr int history_valid = 228;
+using State = std::array<float, state_size>;
 using Action = std::array<float, 6>;
 
 struct Result {
@@ -72,6 +75,9 @@ private:
 // 每个推理实例独占。跳过无效拍，禁止重复或倒序采用策略结果。
 class Session {
 public:
+    const State& state() const { return state_; }
+    const Action& previous() const { return previous_; }
+
     void reset(int64_t now) {
         state_ = {};
         previous_ = {};
@@ -97,7 +103,7 @@ public:
         if (mask_depth)
             depth.fill(0.f);
         auto result = engine.run(obs, depth, state_);
-        if (!finite(result.action) || !finite(result.state) || result.state.back() != 1.f)
+        if (!finite(result.action) || !finite(result.state) || result.state[history_valid] != 1.f)
             throw std::runtime_error("exp02 output invalid");
         for (auto& x : result.action)
             x = std::clamp(x, -100.f, 100.f);

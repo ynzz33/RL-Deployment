@@ -174,6 +174,7 @@ struct BoardController::Impl {
     lqr14::Shadow feedback14;
     lqr14::NormalFrame normal14{};
     lqr14::Parking parking;
+    lqr14::TravelDamping travel_damping;
 
     explicit Impl(const ChassisConfig& cfg, const lqr14::Bank& gains)
         : config(cfg), bank(gains.requireJoint()), air_bank(lqr14::Bank::installedAir()), feedback14(bank) {
@@ -220,6 +221,7 @@ struct BoardController::Impl {
     void reset_normal14() {
         feedback14.reset();
         parking.reset();
+        travel_damping = {};
         normal14 = {};
     }
 
@@ -288,6 +290,7 @@ struct BoardController::Impl {
                                    air_detection.leg[0].force > air_param.force_off &&
                                    air_detection.leg[1].force > air_param.force_off;
         parking.prepare(input, bothSupported);
+        travel_damping.apply(input, s.roll_rate);
         // 与 LQR_State_Update 相同的轮速修正。只在已锁点、两腿均有支撑时补低腿阻尼。
         if (input.phase == lqr14::Phase::Hold && bothSupported) {
             const double length = .5 * (input.length[0] + input.length[1]);

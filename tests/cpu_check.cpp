@@ -24,7 +24,8 @@ static void vectors(PolicyRouter& route,PolicyProfile profile,const char* path) 
 }
 int main(int argc,char** argv) try {
     const bool compare = argc == 10 && std::string(argv[9]) == "--alt-walk";
-    check(argc==9 || compare,"walk sha step sha jump_or_walk2 sha walk.bin second.bin [--alt-walk]");
+    const bool impact = argc == 10 && std::string(argv[9]) == "--impact25";
+    check(argc==9 || compare || impact,"walk sha step sha jump_or_walk2 sha walk.bin second.bin [--alt-walk|--impact25]");
     TensorRtPolicy walk(argv[1],argv[2]), second(argv[5],argv[6]);
     v::Engine step(argv[3],argv[4]);
     for(int i=0;i<5;++i) step.run({}, {}, {});
@@ -41,6 +42,10 @@ int main(int argc,char** argv) try {
     cfg.rl.alt_walk_model_available=compare;
     cfg.rl.step_vision_max_age_ns=100000000;
     cfg.rl.step_confirm_frames=aa_step_rule.frames;
+    if (impact) {
+        cfg.rl.walk8300 = true;
+        cfg.rl.step_forward_limit = 1.4f;
+    }
     ChassisControl core(cfg);
     PolicyResult result{};
     int steps=0,walks=0,applied=0;
@@ -52,7 +57,7 @@ int main(int argc,char** argv) try {
         f.remote_s1=f.remote_s2=1;
         auto r=request();
         r.step_standby=true;
-        r.forward_stick=.5f;
+        r.forward_stick=impact ? 1.f : .5f;
         r.velocity=1.5f;
         if(result.valid){
             check(core.accept_policy(result,f.now_ns),"policy rejected");
@@ -67,8 +72,20 @@ int main(int argc,char** argv) try {
         }
         if(!t.policy_requested) continue;
         auto& p=t.policy;
+        if (impact && p.profile == PolicyProfile::Step)
+            check(std::abs(t.command.velocity - 1.4f) < 1.e-6f &&
+                      std::abs(p.observation[6] - 2.8f) < 1.e-6f &&
+                      p.observation[7] == 0.f && p.observation[8] == 1.75f,
+                  "impact25 full stick must request 1.4 m/s");
+        if (impact && p.profile == PolicyProfile::Walk)
+            check(std::abs(p.observation[6] - .08f * (walks + 1)) < 1.e-5f, "Walk 8300 command ramp");
         result.input=p;
         result.action=live.infer(p,[&]{return packet;},[&]{return f.now_ns;});
+        if (impact && p.profile == PolicyProfile::Step) {
+            const auto trace = live.trace();
+            check(trace.frame == packet.number && trace.capture_ns == packet.capture_ns &&
+                  v::finite(trace.impact), "Step trace mismatch");
+        }
         if (p.walk_memory)
             result.walk_next = walk.walk_output();
         result.valid=true;

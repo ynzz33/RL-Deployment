@@ -37,6 +37,7 @@ struct RlConfig {
     bool supermimic_jump = false; // 右下使用 4500 的内置动作，与独立 Jump 引擎互斥。
     bool alt_walk_model_available = false; // 对比配置用第二套 Walk 代替右下档 Jump。
     bool recurrent_walk = false; // Walk 由模型维护记忆，其他策略仍用各自的历史。
+    bool walk8300 = false; // 混合地形 PPO，机高 26～30 cm，指令加速度 4 m/s²。
     WalkNotch walk_roll_notch = WalkNotch::Off; // 普通 Walk 的 9.5 Hz 观测陷波。
     bool down_model_available = false;
     bool step_model_available = false; // 未加载 Step 时保留原遥控档位。

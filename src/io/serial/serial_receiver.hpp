@@ -1,5 +1,6 @@
 #pragma once
 #include "serial_recovery.hpp"
+#include "dr16.hpp"
 #include "io/spsc_queue.hpp"
 #include "io/usb_roles.hpp"
 #include "serial.hpp"
@@ -7,6 +8,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 namespace direct::control {
@@ -48,7 +50,7 @@ public:
     SerialRxDiagnostics diagnostics() const noexcept {
         return {bytes_.load(), last_byte_ns_.load(), decoded_.load(), decode_errors_.load(),
                 sync_skips_.load(), accepted_.load(), rejected_.load(), drops_.load(), open_failures_.load(),
-                crc_errors_.load(), invalid_payloads_.load()};
+                crc_errors_.load(), invalid_payloads_.load(), dr16_loss_windows_.load()};
     }
 
     // 由设备管理器完成初次绑定后启动；退出先停线程，再关闭对应设备。
@@ -192,6 +194,8 @@ private:
                     fail(DeviceFaultSource::Queue);
                 }
             });
+            if constexpr (std::is_same_v<Decoder, Dr16>)
+                dr16_loss_windows_.store(decoder_.loss_windows());
             decode_errors_.store(decoder_.decode_errors());
             crc_errors_.store(decoder_.crc_errors());
             invalid_payloads_.store(decoder_.decode_errors() - decoder_.crc_errors());
@@ -209,6 +213,7 @@ private:
     std::atomic<int64_t> last_byte_ns_{-1};
     std::atomic<uint64_t> bytes_{0}, decoded_{0}, decode_errors_{0}, sync_skips_{0};
     std::atomic<uint64_t> crc_errors_{0}, invalid_payloads_{0};
+    std::atomic<uint64_t> dr16_loss_windows_{0};
     std::atomic<uint64_t> accepted_{0}, rejected_{0}, drops_{0}, open_failures_{0};
     std::atomic<uint64_t> opened_generation_{0};
     uint64_t probe_checked_ = 0;

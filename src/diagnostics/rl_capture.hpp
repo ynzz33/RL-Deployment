@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/control_loop.hpp"
 #include "diagnostics/down_observer.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <chrono>
 #include <string>
@@ -115,7 +116,8 @@ public:
         array_header(policy_, "history", 125);
         array_header(policy_, "actions", 6);
         array_header(policy_, "walk_memory", 139);
-        std::fputs(",recurrent_walk", policy_);
+        std::fputs(",recurrent_walk,step_frame,step_capture_ns,step_depth_masked,"
+                   "step_slow_wheel_rad_s,step_filtered_m_s,step_impact_ticks,step_trace_valid", policy_);
         std::fputc('\n', policy_);
         FILE* meta = std::fopen((control_path + ".capture.meta.json").c_str(), "wx");
         if (!meta) {
@@ -260,7 +262,12 @@ private:
                      (long long)end,
                      (long long)c.result_received_ns,
                      (unsigned long long)c.rejected_results);
-        array(policy_, input.observation);
+        const auto& trace = c.returned.step_trace;
+        const bool traced = end && valid && input.profile == PolicyProfile::Step && trace.capture_ns > 0;
+        auto obs = input.observation;
+        if (traced)
+            std::copy(trace.previous.begin(), trace.previous.end(), obs.begin() + 19);
+        array(policy_, obs);
         array(policy_, input.history);
         array(policy_, actions);
         // request 记录 memory_in，return 记录候选 memory_out，是否采用看 accepted。
@@ -272,6 +279,14 @@ private:
             std::fputs(empty.c_str(), policy_);
         }
         std::fprintf(policy_, ",%u", unsigned(memory.has_value()));
+        if (traced) {
+            std::fprintf(policy_, ",%llu,%lld,%u", (unsigned long long)trace.frame,
+                         (long long)trace.capture_ns, unsigned(input.mask_step_depth));
+            array(policy_, trace.impact);
+            std::fputs(",1", policy_);
+        } else {
+            std::fputs(",,,,,,,0", policy_);
+        }
         std::fputc('\n', policy_);
     }
 

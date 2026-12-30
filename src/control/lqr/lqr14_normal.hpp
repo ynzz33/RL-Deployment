@@ -17,6 +17,35 @@ public:
             centered_ = std::min(centered_ + 1, 2 * releaseTicks);
         if (in.speed != 0.) {
             in.speedPlan = in.speed;
+            // 同时转向和追速时，按转杆比例收小超过 1.5 m/s 的加速需求。
+            // 满转最多收掉半个纵杆，不翻转指令。减速、直行和历史 J1 不受影响。
+            if (in.yawRate != 0. && blend > 0.) {
+                constexpr double fullTurn = 5.; // rad/s，对应本车双杆映射
+                const double turn = std::min(1., std::abs(in.yawRate) / fullTurn);
+                const double direction = std::copysign(1., in.speed);
+                const double gap = direction * (in.speed - v);
+                const double excess = std::clamp(gap - 1.50, 0., std::abs(in.speed));
+                // 双腿向指令反向摆时，速度项可抵消部分腿摆轮矩。均角超过 0.15 rad
+                // 后逐步保留这部分作用，最少仍执行原收小量的 20%。
+                const double swing = -.5 * direction * (in.x[4] + in.x[6]);
+                const double share = std::clamp((.28 - swing) / .13, .20, 1.);
+                in.speedPlan -= direction * .50 * blend * share * turn * excess;
+            }
+            // 反打时两腿先摆出、俯仰后增大。用 30 ms 前瞻的双腿均角提前收小反向需求。
+            // 实测均长 0.20–0.26 m、预计摆角 0.30–0.40 rad 线性接入。
+            if (in.speed * v < 0. && blend > 0.) {
+                const double direction = std::copysign(1., in.speed);
+                const double meanLength = .5 * (in.length[0] + in.length[1]);
+                const double swing = -.5 * direction * (in.x[4] + in.x[6] + .030 * (in.x[5] + in.x[7]));
+                const double lengthShare = std::clamp((meanLength - .20) / .06, 0., 1.);
+                const double swingShare = std::clamp((swing - .30) / .10, 0., 1.);
+                // 降至 0.8 m/s 前逐渐退回原规划，保留速度项对大腿摆轮矩的抵消作用。
+                const double reverseShare = std::clamp((std::abs(v) - .80) / .50, 0., 1.);
+                // 只收掉追速差超过 3 m/s 的部分，最多回到零。下方仍按原窗口和步进处理。
+                const double demand = std::abs(in.speedPlan);
+                const double excess = std::clamp(demand + std::abs(v) - 3., 0., demand);
+                in.speedPlan -= direction * blend * reverseShare * lengthShare * swingShare * excess;
+            }
         } else {
             in.speedPlan = 0.;
             // H15 基础规划只收小原方向目标，保留大摆角余量。
@@ -47,39 +76,37 @@ private:
     static constexpr double brakeGap = 2.4; // 双回中最大速度差，保留原 30 ms 腿摆前瞻
     unsigned centered_ = 0;
 
-    // H16-A P33 只在双回中首拍判定资格。方向跟随上拍参考，接管和转向退出不补触发。
+    // 接管完成后，双杆回中首拍按融合车速锁定反拉方向。转向退出和反打后松杆同样适用。
     void proportionalBrake(Input& in, double blend, bool locked) noexcept {
-        constexpr unsigned wait = 50, rise = 140; // 1 kHz
+        constexpr unsigned rise = 50; // 1 kHz，第 1 拍 2%，第 50 拍 100%
         const double v = in.x[1];
-        if (centered_ == 0) {
-            straight_ = in.yawRate == 0. && in.speed * v > 0.;
+        if (centered_ == 0 || locked) {
             entryScale_ = 0.;
             return;
         }
-        if (centered_ == 1 && straight_ && blend == 1.) {
-            direction_ = std::copysign(1., reference_);
-            envelope_ = direction_ * v;
+        if (centered_ == 1 && blend == 1.) {
+            direction_ = std::copysign(1., v);
+            envelope_ = std::abs(v);
             const double yawSquared = in.x[3] * in.x[3];
-            if (reference_ != 0.)
-                entryScale_ = std::clamp((envelope_ - .45) / .85, 0., 1.) / (1. + yawSquared * yawSquared);
+            entryScale_ = std::clamp((envelope_ - .45) / .85, 0., 1.) / (1. + yawSquared * yawSquared);
         }
-        straight_ = false;
-        if (locked)
-            entryScale_ = 0.;
-        if (centered_ <= wait || entryScale_ == 0.)
+        if (entryScale_ == 0.)
             return;
 
         // 包络单调收小至零，避免反向追速或阻塞零参考补偿。重给杆仍走公共步进。
         const double speed = direction_ * v;
         envelope_ = std::min(speed, envelope_ - .0015);
         const double fade = std::clamp((envelope_ - .40) / .52, 0., 1.);
-        const double magnitude = .5 * std::max(0., speed) * fade * entryScale_;
+        // 持续回中 450–600 ms 再加深反拉。
+        constexpr unsigned lateStart = 450, lateRise = 150;
+        static_assert(lateStart + lateRise <= 2 * releaseTicks);
+        const double late = std::clamp((double(centered_) - lateStart) / lateRise, 0., 1.);
+        const double magnitude = (.50 + .30 * late) * std::max(0., speed) * fade * entryScale_;
         const double opposite = -direction_ * std::min({maxTarget, std::max(0., errorWindow - speed), magnitude});
-        const double fraction = std::min(1., double(centered_ - wait) / rise);
+        const double fraction = std::min(1., double(centered_) / rise);
         in.speedPlan += fraction * (opposite - in.speedPlan);
     }
 
-    bool straight_ = false;
     double direction_ = 0., envelope_ = 0., entryScale_ = 0.;
 
     static double brakeWindow(const Input& in) noexcept {
@@ -457,6 +484,59 @@ private:
     bool holding_ = false, turning_ = false;
     unsigned centered_ = 0, quiet_ = 0, remaining_ = 0, holdTicks_ = 0;
     double yaw_ = 0., destination_ = 0., step_ = 0., slowYawRate_ = 0.;
+};
+
+// 每个连续 NORMAL 片段独立更新。在 C22 原横滚速率上补快慢低通之差，直流增益不变。
+class TravelDamping {
+public:
+    // 先完成驾驶/制动/锁点判定。rawRate 为本拍与 x[11] 同轴同号的陀螺输入，rad/s。
+    void apply(Input& in, double rawRate) noexcept {
+        fast_ += .35 * (rawRate - fast_);
+        slow_ += .08 * (rawRate - slow_);
+        if (in.phase == Phase::Drive)
+            driven_ = true;
+        if (!driven_ || in.phase == Phase::Hold) {
+            notchSeeded_ = false;
+            ticks_ = 0;
+            return;
+        }
+        // 锁点前已有连续 50 拍零参考低速确认，借此退到原滤波，不动驻车。
+        if (in.phase == Phase::Drive || in.target[1] != 0. || std::abs(in.x[1]) > .05)
+            ticks_ = std::min(ticks_ + 1, riseTicks);
+        else if (ticks_)
+            --ticks_;
+        const double correction = std::clamp(.50 * (fast_ - slow_), -.35, .35);
+        // 只对 NORMAL 行驶和制动的 C22 横滚速率做陷波，沿用原渐入和附加量上限。
+        const double share = double(ticks_) / riseTicks;
+        const double rate = in.x[11] + share * correction;
+        in.x[11] += share * std::clamp(correction - .60 * rollBand9Hz(rate), -.35, .35);
+    }
+
+private:
+    // 1 kHz 二阶带通，提取 9 Hz 分量（rad/s）。Q=4.5，带宽约 2 Hz。
+    // w=2π·9/1000，a=sin(w)/(2Q)，系数依次为 a/(1+a)、2cos(w)/(1+a)、(1-a)/(1+a)。
+    double rollBand9Hz(double rate) noexcept {
+        if (!notchSeeded_) {
+            rate1_ = rate2_ = rate;
+            band1_ = band2_ = 0.;
+            notchSeeded_ = true;
+            return 0.;
+        }
+        constexpr double b = .00624064691822077, c = 1.9843417571042814, d = .9875187061635585;
+        const double band = b * (rate - rate2_) + c * band1_ - d * band2_;
+        rate2_ = rate1_;
+        rate1_ = rate;
+        band2_ = band1_;
+        band1_ = band;
+        return band;
+    }
+
+    bool notchSeeded_ = false;
+    double rate1_ = 0., rate2_ = 0., band1_ = 0., band2_ = 0.;
+    static constexpr unsigned riseTicks = 50; // 1 kHz
+    bool driven_ = false;
+    unsigned ticks_ = 0;
+    double fast_ = 0., slow_ = 0.;
 };
 
 // 本拍实际送入联合反馈的输入与计算结果，供发送后日志只读采样。

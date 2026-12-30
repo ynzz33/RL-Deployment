@@ -1026,6 +1026,7 @@ void serial_rx_diagnostics() {
     check(d.remote_rx.bytes == start.remote_rx.bytes + 90 &&
               d.remote_rx.last_byte_ns > start.remote_rx.last_byte_ns &&
               d.remote_rx.decode_errors > start.remote_rx.decode_errors &&
+              d.remote_rx.dr16_loss_windows == 0xfd0000cfcfcfcfcfULL &&
               d.remote_rx.decoded == start.remote_rx.decoded && d.remote_rx.accepted == start.remote_rx.accepted &&
               input.feedback.remote_received_ns == initial.feedback.remote_received_ns,
           "DR16 noise refreshed RC or lacked diagnostics");

@@ -172,8 +172,9 @@ template<class Infer> void exercise(Infer infer) {
                          i==160 ? -660 : i>=200 && i<550 ? 660 : 0;
         rc.channels[3] = i>=40 && i<440 ? 660 : 0;
         rc.channels[2] = i>=440 && i<550 ? 220 : 0;
-        // 回切完成后按低、高、中三档检查实际送入 Walk 的高度。
-        rc.wheel = i >= 1000 && i < 1640 ? -1 : i >= 1640 && i < 2280 ? 1 : 0;
+        // 回切后实际拨动四次，逐档验证低、中、高、中和弹簧回中保持。
+        rc.wheel = (i >= 1000 && i < 1100) || (i >= 2500 && i < 2600) ? -660 :
+                   (i >= 1500 && i < 1600) || (i >= 2000 && i < 2100) ? 660 : 0;
         check(input.remote(rc,f.now_ns),"RC fixture");
         f.remote_s1 = rc.s1;
         f.remote_s2 = rc.s2;
@@ -197,8 +198,8 @@ template<class Infer> void exercise(Infer infer) {
             const float speed = climbing && rc.channels[1]>10 ? rc.channels[1]/660.f : 0.f;
             check(tick.command.velocity==speed && p.observation[6]==2.f*speed &&
                   p.observation[7]==0.f,"Step proportional command scale");
-            const float walk_height = i > 1500 && i <= 2140 ? .17648f :
-                                      i > 2140 && i <= 2780 ? .30f : .23824f;
+            const float walk_height = i >= 1012 && i < 1512 ? .17648f :
+                                      i >= 2012 && i < 2512 ? .30f : .23824f;
             const float h = (i<40 || i>940) ? walk_height : i<440 ? .35f : .35f-.05f*(i-440)/500.f;
             check(std::abs(p.observation[8]/5.f-h)<1.e-5f,"model height or return ramp");
             check(std::equal(p.observation.begin(),p.observation.end(),p.history.end()-25),"latest history");

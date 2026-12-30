@@ -70,7 +70,7 @@ struct Engine::Impl {
             throw std::runtime_error("Cannot create exp02 context");
         cuda_check(cudaStreamCreateWithFlags(&stream.stream, cudaStreamNonBlocking));
         const char* names[] = {"obs", "depth", "h_in", "action", "h_out"};
-        const std::vector<int> dims[] = {{1,25}, {1,1,27,48}, {1,1,229}, {1,6}, {1,1,229}};
+        const std::vector<int> dims[] = {{1,25}, {1,1,27,48}, {1,1,state_size}, {1,6}, {1,1,state_size}};
         for (int i = 0; i < 5; ++i) {
             const auto name = names[i];
             const auto shape = engine->getTensorShape(name);

@@ -25,7 +25,7 @@ def preprocess(raw, scale):
 class Recorder:
     def __init__(self, root, standby_column=False):
         self.root = root
-        self.standby_column = standby_column
+        self.standby_index = -1 if standby_column else None
         self.frames = deque()
         self.active = None
         self.last = None
@@ -91,9 +91,9 @@ class Recorder:
         self.last = number, ns
 
     def row(self, line):
-        parts = line.split(b",", 102)
+        parts = line.split(b",")
         ns, mode, req, seq, dropped = (int(parts[i]) for i in (0, 1, 31, 100, 101))
-        standby = self.standby_column and line.rsplit(b",", 1)[-1].strip() == b"1"
+        standby = self.standby_index is not None and parts[self.standby_index].strip() == b"1"
         if ns <= self.watermark or dropped or (self.seq is not None and seq != self.seq + 1):
             raise RuntimeError("control log gap")
         if self.active is not None and ns - self.watermark > 50000000:
@@ -212,7 +212,7 @@ class ControlTail:
                     b"now_ns", b"mode", b"policy_requested_profile", b"log_sequence", b"log_dropped_before"]:
                 f.close()
                 raise RuntimeError("unknown control layout")
-            recorder.standby_column = names[-1] == b"step_standby"
+            recorder.standby_index = names.index(b"step_standby") if b"step_standby" in names else None
             if self.skip_existing:
                 end = f.seek(0, 2)
                 f.seek(end - 1)

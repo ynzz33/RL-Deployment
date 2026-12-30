@@ -101,12 +101,21 @@ void control_window() {
     tick.permit = true;
     check(window.update(tick), "new session did not resume");
     std::vector<uint64_t> seq;
-    AsyncRecorder writer([&](const ControlRecord& r) { seq.push_back(r.log_sequence); });
+    unsigned standby = 0;
+    AsyncRecorder writer([&](const ControlRecord& r) {
+        if (!r.log_sequence && r.receiver.valid)
+            ++standby;
+        else
+            seq.push_back(r.log_sequence);
+    });
+    ControlRecord idle{};
+    idle.receiver.valid = true;
+    check(writer.standby(idle), "standby queue");
     writer.enqueue({});
     check(writer.pause(), "pause queue");
     writer.enqueue({});
     writer.stop();
-    check(seq == std::vector<uint64_t>{1, 0, 2} && writer.stats().complete() &&
+    check(standby == 1 && seq == std::vector<uint64_t>{1, 0, 2} && writer.stats().complete() &&
           writer.stats().written == 2, "pause must not count as a CSV row");
 }
 
@@ -221,6 +230,7 @@ void submission_trace() {
     write_process_audit(file, record);
     record.receiver.imu_rx = {11, 12, 13, 14, 15, 16, 17, 18, 19, 31, 32};
     record.receiver.remote_rx = {21, 22, 23, 24, 25, 26, 27, 28, 29};
+    record.receiver.remote_rx.dr16_loss_windows = 0xfffffffffffe0102ULL;
     write_serial_audit(file, record.receiver);
     std::fputc('\n', file);
     std::rewind(file);
@@ -238,7 +248,8 @@ void submission_trace() {
     check(text.find("11,0,") != std::string::npos, "submission trace not serialized");
     check(text.find(",3,1,660,") != std::string::npos && text.find(",32,7,") != std::string::npos,
           "RC or stair evidence missing");
-    check(text.find(",11,12,13,14,15,16,17,18,19,21,22,23,24,25,26,27,28,29,31,32\n") != std::string::npos,
+    check(text.find(",rc_loss_count,rc_loss_masks_1_4,rc_loss_masks_5_7,rc_loss_max_excess31\n") != std::string::npos &&
+          text.find(",11,12,13,14,15,16,17,18,19,21,22,23,24,25,26,27,28,29,31,32,7,4294836482,16777215,31\n") != std::string::npos,
           "serial diagnostics missing or out of order");
 }
 }

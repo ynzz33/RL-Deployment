@@ -8,7 +8,7 @@ namespace direct::control {
 ChassisControl::ChassisControl(const ChassisConfig& config, const lqr14::Bank& bank)
     : config_(config), estimator_(config), lqr_(config, bank), rl_(config), jump_switch_(config.rl.jump_policy),
       safety_(config) {
-    if (config.rl.supermimic_jump && (!config.rl.recurrent_walk || !config.rl.step_model_available ||
+    if (config.rl.supermimic_jump && (config.rl.recurrent_walk == config.rl.walk8300 || !config.rl.step_model_available ||
         config.rl.jump_model_available || config.rl.alt_walk_model_available || config.rl.down_model_available))
         throw std::invalid_argument("Incompatible SuperMimic jump configuration");
     if (config.upper_length <= 0 || config.lower_length <= 0 || config.wheel_reduction <= 0 ||
@@ -215,7 +215,8 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
             std::copy_n(jump_input.begin() + observation_size, history_size, pending_input_.history.begin());
         }
         pending_input_.walk_memory.reset();
-        if (config_.rl.recurrent_walk && pending_input_.profile == PolicyProfile::Walk) {
+        const bool jump_slot = embedded && request.jump_policy_standby;
+        if ((config_.rl.recurrent_walk || jump_slot) && pending_input_.profile == PolicyProfile::Walk) {
             // 同一 Walk 内跨档延续。首拍、跨代及从其他模型返回均从全零开始。
             auto& memory = pending_input_.walk_memory.emplace();
             const auto& last = accepted_policy_;
@@ -235,6 +236,9 @@ void ChassisControl::run_rl(const FeedbackFrame& in,
                 out.command.jump_crouching = pending_input_.profile == PolicyProfile::SuperMimicJump &&
                                              memory[SuperMimicJump::phase_index] < SuperMimicJump::preload_end;
             }
+            // 待定与动作结束时仍用 8300。仅 4500 跳跃相位携带 139 维记忆。
+            if (!config_.rl.recurrent_walk && pending_input_.profile == PolicyProfile::Walk)
+                pending_input_.walk_memory.reset();
         }
         if (warmup) {
             action_ = {};

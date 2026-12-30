@@ -36,6 +36,7 @@ struct FeedbackFrame {
     std::array<std::array<uint8_t, 8>, 6> feedback_payload{};
     std::array<int, 4> remote_channels{};
     int remote_wheel = 0, remote_s1 = 0, remote_s2 = 0;
+    int remote_height_level = 0; // 回中拨轮已选择的腿长档，-1 / 0 / 1。
     std::array<int64_t, 6> motor_received_ns{-1, -1, -1, -1, -1, -1};
     ImuSample imu{};
     int64_t imu_received_ns = -1;
@@ -122,6 +123,14 @@ struct PolicyInput {
     std::optional<WalkMemory> walk_memory;
 };
 
+// 同一策略线程在成功返回后读取，仅供记录视觉模型的实际输入和动作修正。
+struct StepTrace {
+    uint64_t frame = 0;
+    int64_t capture_ns = 0;
+    std::array<float, 3> impact{};
+    std::array<float, action_size> previous{};
+};
+
 struct PolicyResult {
     PolicyInput input{};
     std::array<float, action_size> action{};
@@ -129,6 +138,7 @@ struct PolicyResult {
     int64_t inference_begin_ns = 0, inference_end_ns = 0;
     StepDepthSample step_depth{};
     std::optional<WalkMemory> walk_next;
+    StepTrace step_trace{};
 };
 
 // 仅供异步日志：真实返回、采用动作和PD快照，不参与许可或控制计算。

@@ -10,7 +10,7 @@ struct Probe {
         x::Result result;
         result.action[0] = state[0];
         result.state[0] = state[0] + 1;
-        result.state.back() = 1;
+        result.state[x::history_valid] = 1;
         return result;
     }
 };

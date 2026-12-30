@@ -7,7 +7,7 @@ using namespace direct::control;
 namespace x = direct::control::exp02;
 int main(int argc,char**argv) try {
     if(argc!=3) return 2;
-    x::Engine engine(argv[1],"4fa0e229934d951b1fe920cb73ad1a810a28f82463979c2836f392effcc20ba9");
+    x::Engine engine(argv[1],"a7cfea82fbf41192d423f3ecea3c566d8f556dd1f966c20846a4cef957113702");
     for(int i=0;i<5;++i) engine.run({},{},{});
     auto unused=[](const PolicyInput&)->x::Action {throw std::runtime_error("unexpected profile");};
     x::Live<decltype(unused),x::Engine> live(unused,engine,100000000);

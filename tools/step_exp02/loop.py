@@ -9,7 +9,7 @@ import onnxruntime as ort
 
 def replay(process, model, rows):
     previous = np.zeros(6, np.float32)
-    state = np.zeros(229, np.float32)
+    state = np.zeros(232, np.float32)
     for i in range(64, 256):
         if i % 64 == 0:
             previous.fill(0)
@@ -18,13 +18,13 @@ def replay(process, model, rows):
         depth = rows[i, 25:1321]
         process.stdin.write(obs.tobytes() + depth.tobytes())
         process.stdin.flush()
-        actual = np.frombuffer(process.stdout.read(1550 * 4), dtype="<f4")
+        actual = np.frombuffer(process.stdout.read(1553 * 4), dtype="<f4")
         obs[19:] = previous
         np.testing.assert_array_equal(actual, np.concatenate([obs, depth, state]))
         action, updated = model.run(["action", "h_out"], {
             "obs": actual[:25].reshape(1, 25),
             "depth": actual[25:1321].reshape(1, 1, 27, 48),
-            "h_in": actual[1321:].reshape(1, 1, 229),
+            "h_in": actual[1321:].reshape(1, 1, 232),
         })
         process.stdin.write(action.tobytes() + updated.tobytes())
         process.stdin.flush()

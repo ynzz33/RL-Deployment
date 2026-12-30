@@ -41,14 +41,18 @@ if [[ $(cat /sys/class/net/can0/operstate) != down || $(cat /sys/class/net/can1/
 fi
 program="$PWD/build/jetson_control_socketcan"
 models="$PWD/rl-deployment/models"
-walk=95216e125954c3c897c856f21d1895fe16e80b852c6ceb7b97f01bb700422f86
-step=4fa0e229934d951b1fe920cb73ad1a810a28f82463979c2836f392effcc20ba9
+walk=5941c68957d1cfc90127615bb2c2a64c121373288ccef815093ef459d6411279
+step=a7cfea82fbf41192d423f3ecea3c566d8f556dd1f966c20846a4cef957113702
+jump=95216e125954c3c897c856f21d1895fe16e80b852c6ceb7b97f01bb700422f86
+walk_path="$models/20261230_walk_mixed_200mm_model8300_v3/policy.onnx"
+step_path="$models/20261230_aa_v20_impact25_d430_g036/policy.onnx"
 program_sha256=$(<platform/controller.sha256)
 [[ $program_sha256 =~ ^[0-9a-f]{64}$ ]]
 sha256sum -c <<EOF
 $program_sha256  $program
-$walk  $models/SM4500_AUTO_Jetson_FP32/policy.onnx
-$step  $models/step/policy.onnx
+$walk  $walk_path
+$step  $step_path
+$jump  $models/SM4500_AUTO_Jetson_FP32/policy.onnx
 EOF
 note 'Device identity and hashes OK; starting D430'
 tmp=$(mktemp -d /dev/shm/rl2027.XXXXXX)
@@ -63,11 +67,14 @@ done
 test -s "$tmp/latest"
 kill -0 "$camera"
 note 'D430 ready; controller checks fresh RC, IMU, wheels and disabled hips'
+note 'Waiting for DR16 left DOWN with sticks and dial centered for 1s'
+build/dr16_monitor "$rc" --wait-down
+note 'DR16 down and centered; starting controller'
 exec "$program" --run --rc-verified --auto-usb --can-serial "$serial" --hip-dev-id 0 --configure-can --cpu 4 --fifo-priority 10 \
-    --engine "$models/SM4500_AUTO_Jetson_FP32/policy.onnx" --engine-sha256 "$walk" \
-    --step-engine "$models/step/policy.onnx" --step-engine-sha256 "$step" \
+    --engine "$walk_path" --engine-sha256 "$walk" \
+    --step-engine "$step_path" --step-engine-sha256 "$step" \
     --aa-v20-depth "$tmp/latest" --exp02-age-ms 100 \
-    --sm4500-jump --walk-roll-hip-notch \
+    --sm4500-jump --jump-engine "$models/SM4500_AUTO_Jetson_FP32/policy.onnx" --jump-engine-sha256 "$jump" \
     --log "$session/control.csv" \
     --lqr14-normal --lqr14-shadow-bank "$PWD/rl-deployment/out/lqr14/joint/joint14.bin" \
     --lqr14-shadow-log "$session/lqr14-joint.csv"

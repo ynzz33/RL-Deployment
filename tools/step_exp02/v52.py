@@ -35,11 +35,11 @@ def replay(proc, models):
     while tag := proc.stdout.read(1):
         key = tag[0]
         counts[key] += 1
-        data = np.frombuffer(proc.stdout.read((1550 if key == 4 else 150) * 4), dtype="<f4")
+        data = np.frombuffer(proc.stdout.read((1553 if key == 4 else 150) * 4), dtype="<f4")
         obs = data[:25].reshape(1, 25)
         if key == 4:
             depth = data[25:1321].reshape(1, 1, 27, 48)
-            state = data[1321:].reshape(1, 1, 229)
+            state = data[1321:].reshape(1, 1, 232)
             if last != 4:
                 resets += 1
                 np.testing.assert_array_equal(state, 0)

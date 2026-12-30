@@ -51,6 +51,13 @@ public:
             throw std::invalid_argument("D430 age limit required");
     }
 
+    StepTrace trace() const {
+        auto result = route_->trace();
+        result.frame = number_;
+        result.capture_ns = last_stamp_;
+        return result;
+    }
+
     // 无效拍交给主控处理，下一请求重新读图。只有按时返回的动作才更新递推历史。
     template<class Read, class Clock>
     Action infer(const PolicyInput& input, Read read_frame, Clock clock) {

@@ -59,6 +59,7 @@ struct SerialRxDiagnostics {
     uint64_t decoded = 0, decode_errors = 0, sync_skips = 0;
     uint64_t accepted = 0, rejected = 0, queue_drops = 0, open_failures = 0;
     uint64_t crc_errors = 0, invalid_payloads = 0;
+    uint64_t dr16_loss_windows = 0;
 };
 
 struct LiveDeviceDiagnostics {

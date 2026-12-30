@@ -38,7 +38,7 @@ int main(int argc, char** argv) try {
             read_tensor(file, input);
             read_tensor(file, ref.action);
             read_tensor(file, ref.state);
-            if (input.back() == 0.f)
+            if (input[history_valid] == 0.f)
                 carry = {};
             if (!recursive && i == 0)
                 for (int j = 0; j < 5; ++j)

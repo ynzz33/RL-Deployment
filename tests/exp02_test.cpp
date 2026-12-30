@@ -29,7 +29,9 @@ struct Probe {
         Result result;
         result.action[0] = 101;
         result.state[0] = ++calls;
-        result.state.back() = 1;
+        result.state[history_valid] = 1;
+        check(state[231] == 3 * (calls - 1));
+        result.state[231] = 3 * calls;
         if (corrupt)
             result.state[10] = NAN;
         return result;

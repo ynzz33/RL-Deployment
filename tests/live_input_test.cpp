@@ -489,54 +489,77 @@ void ch5_debounce() {
     Dr16Sample rc{};
     rc.s1 = 1;
     rc.s2 = 3;
-    check(input.remote(rc,base-100*ms),"CH5 fixture");
-    const auto sample = [&](int at, int wheel, float expected) {
+    const auto rx = [&](int at, int wheel) {
         const auto now = base + at * ms;
         rc.wheel = wheel;
         check(input.remote(rc, now), "CH5 frame rejected");
         check(input.snapshot(now).remote_wheel == wheel, "raw CH5 must remain in capture");
-        check(std::abs(input.request(now, true, true).leg_length - expected) < 1e-6f,
-              "CH5 debounce boundary or interrupted hold");
+        return input.request(now, true, true);
+    };
+    const auto sample = [&](int at, int wheel, float expected) {
+        const auto cmd = rx(at, wheel);
+        check(cmd.operator_enabled && std::abs(cmd.leg_length - expected) < 1e-6f,
+              "CH5 pulse, center or held height");
     };
     constexpr float low = .14f, mid = .20176f, high = .26352f;
-    for (int i = 0; i <= 500; i += 50)
-        sample(i, i % 100 ? -1 : -660, mid);
-    check(std::abs(input.request(base + 514*ms, true, true).leg_length-mid)<1e-6f,
-          "reused RC data completed the hold");
-    sample(514, -660, low);
-    sample(528, 364, low);
-    sample(556, -660, low);
-    sample(570, 0, low);
-    sample(598, -660, low);
-    for (int i = 600; i <= 1050; i += 50)
-        sample(i, 512, low);
+    check(!rx(0, 660).operator_enabled, "first switch qualification");
+    sample(100, 660, mid);
+    sample(150, 660, mid);
+    sample(164, 0, mid);
+    sample(206, -80, mid);
+    sample(220, 199, mid);
+    sample(234, 660, mid);
+    sample(245, 660, mid);
+    check(std::abs(input.request(base+270*ms,true,true).leg_length-mid)<1e-6f,
+          "reused RC data changed height");
+    sample(276, 0, mid);
+    sample(290, -200, mid);
+    sample(302, -200, low);
+    sample(316, 0, low);
+    sample(357, 0, low);
+    sample(371, 660, low);
+    sample(385, 660, low);
+    sample(400, 0, low);
+    sample(442, 0, low);
+    sample(456, 660, low);
+    for (int i = 470; i <= 1070; i += 50)
+        sample(i, 660, mid);
+    sample(1084, -660, mid);
+    sample(1098, -660, mid);
+    sample(1112, 0, mid);
+    sample(1154, 0, mid);
+    sample(1168, 660, mid);
+    sample(1182, 660, high);
+    sample(1196, 0, high);
+    sample(1238, 0, high);
+    sample(1252, 660, high);
+    sample(1266, 660, high);
     input.invalidate_remote();
-    rc.wheel = 660;
-    check(input.remote(rc,base+1060*ms) && !input.request(base+1060*ms,true,true).operator_enabled,
-          "first RC after invalidation must requalify");
-    for (int i = 1160; i <= 1560; i += 50)
-        sample(i, 660, low);
-    sample(1574, 1, high);
-    for (int i = 1600; i <= 2050; i += 50)
-        sample(i, 0, high);
-    check(!input.request(base + 2151*ms,true,true).operator_enabled, "RC timeout delayed by CH5");
-    check(input.remote(rc,base+2160*ms) && !input.request(base+2160*ms,true,true).operator_enabled,
-          "first RC after timeout must requalify");
-    for (int i = 2260; i <= 2660; i += 50)
-        sample(i, 0, high);
-    sample(2674, 0, mid);
+    check(!rx(1280, -660).operator_enabled, "reconnect must requalify");
+    sample(1380, -660, high);
+    sample(1394, -660, high);
+    check(!input.request(base+1495*ms,true,true).operator_enabled, "RC timeout delayed by CH5");
+    check(!rx(1510, -660).operator_enabled, "gap must requalify");
+    sample(1610, -660, high);
+    sample(1624, -660, high);
     rc.s1 = 2;
-    check(input.remote(rc,base + 2680*ms) && input.remote(rc,base + 2780*ms) &&
-          !input.request(base + 2780*ms,true,true).operator_enabled,
-          "CH5 debounce delayed stop");
+    rx(1638, 0);
+    check(rx(1738, 0).confirmed_stop, "CH5 delayed stop");
+}
+
+static void dial_from_center(LiveInput& input, Dr16Sample rc, int64_t end) {
+    const auto wheel = rc.wheel;
+    rc.wheel = 0;
+    for (int i : {200, 150, 100})
+        check(input.remote(rc, end - i * 1000000LL), "dial center");
+    rc.wheel = wheel;
+    for (int i : {60, 40, 0})
+        check(input.remote(rc, end - i * 1000000LL), "dial pulse");
 }
 
 void ch5_height_levels() {
-    LiveInput input;
-    int64_t now = base;
     for (int left : {3, 1}) {
-        for (int value : {-660, -1, 0, 1, 660, 0, -8}) {
-            // DR16 线上 CH5 为小端，解码后等于 1024 减去线上的数值。
+        for (int value : {-660, -1, 0, 1, 660, -8}) {
             std::array<uint8_t, 18> bytes{};
             uint64_t bits = 0;
             for (unsigned i = 0; i < 4; ++i)
@@ -548,15 +571,17 @@ void ch5_height_levels() {
             bytes[17] = uint8_t((1024 - value) >> 8);
             Dr16Sample rc{};
             check(Dr16::decode(bytes.data(), rc) && rc.wheel == value, "CH5 wire sign");
-            now += 650000000;
-            hold_ch5(input, rc, now);
-            const float expected = left == 3 ? (value < 0 ? .14f : value > 0 ? .33f : .235f)
-                                             : (value < 0 ? .14f : value > 0 ? .26352f : .20176f);
-            const auto cmd = input.request(now, true, true);
+            LiveInput input;
+            dial_from_center(input, rc, base);
+            const int level = (value >= 200) - (value <= -200);
+            const float expected = left == 3 ? .235f + .095f * level : .20176f + .06176f * level;
+            const auto cmd = input.request(base, true, true);
             check(cmd.mode == (left == 3 ? Mode::Lqr : Mode::Rl) && std::abs(cmd.leg_length-expected)<1e-6f,
-                  "CH5 did not select the requested leg length");
-            check(input.request(now + 80000000, true, true).leg_length == cmd.leg_length,
-                  "held CH5 drifted");
+                  "CH5 leg length mismatch");
+            rc.wheel = 0;
+            hold_ch5(input, rc, base + 600000000);
+            check(input.request(base + 600000000, true, true).leg_length == cmd.leg_length,
+                  "spring return changed height");
         }
     }
 
@@ -565,21 +590,29 @@ void ch5_height_levels() {
     cfg.max_leg_length = .32f;
     cfg.rl.min_height = .21f;
     cfg.rl.max_height = .29f;
-    LiveInput custom(cfg);
     for (int value : {-1, 0, 1}) {
+        LiveInput custom(cfg);
         Dr16Sample rc{};
         rc.s1 = rc.s2 = 3;
-        rc.wheel = value;
-        now += 600000000;
-        hold_ch5(custom, rc, now);
-        check(std::abs(custom.request(now, true, true).leg_length - (.24f + .08f*value)) < 1e-6f,
+        rc.wheel = value * 660;
+        dial_from_center(custom, rc, base);
+        check(std::abs(custom.request(base, true, true).leg_length - (.24f + .08f*value)) < 1e-6f,
               "LQR levels must track configured leg bounds");
         rc.s1 = 1;
-        custom.remote(rc, ++now);
-        now += 100000000;
-        custom.remote(rc, now);
-        const auto target = custom.request(now, true, true).leg_length + MACHINE_RL_LEG_TO_HEIGHT;
+        custom.remote(rc, base + 1);
+        custom.remote(rc, base + 100000001);
+        const auto target = custom.request(base + 100000001, true, true).leg_length + MACHINE_RL_LEG_TO_HEIGHT;
         check(std::abs(target - (.25f + .04f*value)) < 1e-6f, "RL levels must track reachable heights");
+
+        cfg.rl.walk8300 = true;
+        cfg.rl.step_model_available = cfg.rl.supermimic_jump = true;
+        LiveInput mixed(cfg);
+        dial_from_center(mixed, rc, base);
+        rc.wheel = 0;
+        hold_ch5(mixed, rc, base + 600000000);
+        check(std::abs(mixed.request(base + 600000000,true,true).leg_length + MACHINE_RL_LEG_TO_HEIGHT -
+                       (.28f + .02f*value)) < 1e-6f, "8300 height after centering");
+        cfg.rl.walk8300 = false;
     }
 }
 
@@ -589,7 +622,7 @@ void restored_normal_rl_commands() {
     rc.s1 = 2;
     rc.s2 = 3;
     rc.wheel = 660;
-    hold_ch5(input, rc, base);
+    dial_from_center(input, rc, base);
     input.request(base, true, true);
     rc.s1 = 1;
     rc.channels[1] = 400;
@@ -640,7 +673,7 @@ void restored_normal_rl_commands() {
     cfg.down_observe = true;
     cfg.rc_switch_hold_ns = 0;
     LiveInput observer(cfg);
-    hold_ch5(observer, rc, base);
+    dial_from_center(observer, rc, base);
     auto down = observer.request(base, true, true);
     check(down.down_observe && down.mode == Mode::Rl && !down.jump && !down.jump_policy_standby &&
               down.velocity == 1.8f && down.operator_vx_unclipped == walk.velocity && down.yaw_rate == walk.yaw_rate &&
@@ -661,16 +694,18 @@ void restored_normal_rl_commands() {
     rc.wheel = 0;
     observer.remote(rc, base + 4000000);
     check(observer.request(base + 4000000, true, true).down_target_ready, "transient CH5 changed Down height");
-    hold_ch5(observer, rc, base + 560000000);
-    check(!observer.request(base + 560000000, true, true).down_target_ready, "low height accepted");
+    check(observer.remote(rc, base + 50000000), "Down dial neutral");
+    rc.wheel = -660;
+    hold_ch5(observer, rc, base + 620000000);
+    check(!observer.request(base + 620000000, true, true).down_target_ready, "low height accepted");
     rc.s2 = 3;
-    observer.remote(rc, base + 570000000);
-    const auto normal = observer.request(base + 570000000, true, true);
+    observer.remote(rc, base + 630000000);
+    const auto normal = observer.request(base + 630000000, true, true);
     check(!normal.down_observe && !normal.down_target_ready && normal.velocity == 3.f,
           "right-middle must end observation and restore ordinary Walk command");
     rc.s1 = 2;
-    observer.remote(rc, base + 580000000);
-    check(!observer.request(base + 580000000, true, true).output_permitted, "down observer bypassed disarm");
+    observer.remote(rc, base + 640000000);
+    check(!observer.request(base + 640000000, true, true).output_permitted, "down observer bypassed disarm");
 }
 
 uint16_t crc16(const uint8_t* p, std::size_t size, uint16_t crc = 0) {
@@ -727,6 +762,33 @@ void serial_protocol_path() {
         input.remote(sample, base);
     });
     check(input.snapshot(base).remote_valid, "real DR16 bytes reach timestamped RC state");
+
+    // 复现 7 批 126 字节。第 1、3、5 窗 CH0 为 +661，其余均有效，尚不够连续 3 帧。
+    std::array<uint8_t, 18> bad{};
+    std::copy_n(rcbytes.data(), bad.size(), bad.data());
+    bad[0] = 0x95;
+    bad[1] = 0x06;
+    for (unsigned i = 1; i <= 7; ++i)
+    {
+        const auto* frame = i <= 5 && i % 2 ? bad.data() : rcbytes.data();
+        const auto accept = [&](const Dr16Sample& sample)
+        {
+            input.remote(sample, base + i * 14000000);
+        };
+        remote.feed(frame, 7, accept);
+        remote.feed(frame + 7, 11, accept);
+    }
+    check(remote.decode_errors() == 1 && remote.sync_skips() == 72 &&
+              remote.loss_windows() == 0x0f00000100010001ULL &&
+              input.snapshot(base + 100000001).remote_received_ns == base,
+          "unaligned candidate, diagnostic or incomplete streak refreshed RC");
+    remote.reset();
+    unsigned delivered = 0;
+    const auto count = [&](const Dr16Sample&) { ++delivered; };
+    remote.feed(rcbytes.data(), 36, count);
+    check(!delivered, "pre-expiry candidates crossed the new epoch");
+    remote.feed(rcbytes.data() + 36, 18, count);
+    check(delivered == 3, "new epoch did not require three fresh candidates");
 }
 
 void identity() {

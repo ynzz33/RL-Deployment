@@ -41,8 +41,11 @@ public:
     ~AsyncRecorder();
     // 控制线程提交 record；满队列时计入丢失，不阻塞控制线程。
     void enqueue(const ControlRecord& record) noexcept;
-    // 仅投递刷新边界；序号从 1 开始，0 保留给不落盘的边界。
+    // 序号 0 不计入 CSV。空记录为刷新边界，含接收状态的记录只写待机诊断。
     bool pause() noexcept { return queue_->push(ControlRecord{}); }
+    bool standby(const ControlRecord& record) noexcept {
+        return !record.log_sequence && record.receiver.valid && queue_->push(record);
+    }
     // 生产者停止后调用；排空已入队记录，再等待日志线程结束。
     void stop();
 

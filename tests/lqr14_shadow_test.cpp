@@ -853,6 +853,120 @@ void parking_rebound(const lqr14::Bank& bank) {
     }
 }
 
+// 长腿反打的速度规划只在车仍往原方向行驶、且预计双腿均角偏大时收小。
+void reverse_swing_plan() {
+    using lqr14::Input;
+    for (double sign : {-1., 1.}) {
+        lqr14::SpeedReference speed;
+        Input in{};
+        in.length = {.28, .28};
+        in.speed = -sign * 3.;
+        in.x[1] = sign * 1.5;
+        in.x[4] = in.x[6] = sign * .37;
+        in.x[5] = in.x[7] = sign;
+        speed.prepare(in, 1., false);
+        check(std::abs(in.speedPlan + sign * 1.5) < 1e-10 && in.target[1] == -sign * .10,
+              "large projected swing did not ease the reversal");
+        in.x[5] = in.x[7] = 0.;
+        in.x[4] = in.x[6] = sign * .35;
+        speed.prepare(in, 1., false);
+        check(std::abs(in.speedPlan + sign * 2.25) < 1e-10, "reversal did not blend by swing");
+        in.x[4] = in.x[6] = sign * .42;
+        in.length = {.23, .23};
+        speed.prepare(in, 1., false);
+        check(std::abs(in.speedPlan + sign * 2.25) < 1e-10, "reversal did not blend by length");
+        in.length = {.18, .18};
+        speed.prepare(in, 1., false);
+        check(in.speedPlan == -2.5 * sign, "low leg reversal lost original window");
+        in.length = {.28, .28};
+        in.x[6] = -in.x[4];
+        speed.prepare(in, 1., false);
+        check(in.speedPlan == -2.5 * sign, "differential swing affected reversal");
+        in.x[6] = in.x[4];
+        speed.prepare(in, 0., false);
+        check(in.speedPlan == -2.5 * sign, "startup planner changed");
+        in.x[1] = sign * 1.05;
+        speed.prepare(in, 1., false);
+        check(std::abs(in.speedPlan + sign * 2.475) < 1e-10, "reversal fade near zero");
+        in.x[1] = sign * .80;
+        speed.prepare(in, 1., false);
+        check(in.speedPlan == -3. * sign, "late reversal lost original speed authority");
+        in.x[1] = -sign * .6;
+        speed.prepare(in, 1., false);
+        check(in.speedPlan == -3. * sign, "same direction command reduced");
+    }
+}
+
+// 在进入 C22 前注入小信号。快慢补偿输入为零，单独核对陷波的稳态幅值和作用范围。
+void travel_roll_notch() {
+    using lqr14::Phase;
+    auto gain = [](double hz) {
+        lqr14::TravelDamping damping;
+        lqr14::Input in{};
+        in.x[1] = 1.;
+        in.x[10] = .03;
+        double before = 0., after = 0.;
+        for (unsigned i = 0; i < 5000; ++i) {
+            in.phase = i < 4500 ? Phase::Drive : Phase::Brake;
+            const double rate = .10 * std::sin(2. * std::acos(-1.) * hz * i * .001);
+            in.x[11] = rate;
+            damping.apply(in, 0.);
+            check(in.x[10] == .03 && in.x[1] == 1., "roll notch leaked into angle or speed");
+            if (i >= 4000) {
+                before += rate * rate;
+                after += in.x[11] * in.x[11];
+            }
+        }
+        in.phase = Phase::Hold;
+        in.x[11] = .3;
+        damping.apply(in, 0.);
+        check(in.x[11] == .3, "notch in Hold");
+        in.phase = Phase::Drive;
+        in.x[11] = -.1;
+        damping.apply(in, 0.);
+        check(in.x[11] == -.1, "notch retained a previous segment");
+        return std::sqrt(after / before);
+    };
+    check(std::abs(gain(9.) - .40) < 1e-8, "LQR 9 Hz notch depth");
+    check(gain(5.) > .98 && gain(20.) > .99, "LQR notch too wide");
+    check(std::abs(gain(8.) - .778223) < 1e-5 && std::abs(gain(10.) - .747479) < 1e-5,
+          "LQR 9 Hz notch shoulders");
+}
+
+void travel_damping() {
+    using lqr14::Phase;
+    for (double sign : {-1., 1.}) {
+        lqr14::TravelDamping damping;
+        lqr14::Input in{};
+        auto tick = [&](Phase phase, double raw, double speed) {
+            in.phase = phase;
+            in.x[1] = speed;
+            in.x[11] = .2;
+            damping.apply(in, sign * raw);
+            return (in.x[11] - .2) * sign;
+        };
+        check(tick(Phase::Brake, 1., 1.) == 0., "pre-drive brake changed");
+        check(tick(Phase::Hold, -1., 0.) == 0., "entry hold changed");
+        damping = {};
+        check(std::abs(tick(Phase::Drive, 1., 1.) - .5 * (.35 - .08) / 50.) < 1e-12,
+              "roll correction sign or first tick");
+        for (unsigned i = 1; i < 500; ++i)
+            check(std::abs(tick(Phase::Drive, 1., 1.)) <= .35 + 1e-12, "roll rate bound");
+        // 阶跃引起的 9 Hz 瞬态仍在衰减，核对第 500 拍及稳态直流响应。
+        check(std::abs(tick(Phase::Drive, 1., 1.) - .000096802741347) < 1e-12, "notch transient");
+        for (unsigned i = 501; i < 5000; ++i)
+            check(std::abs(tick(Phase::Drive, 1., 1.)) < .0003, "notch ringing after step");
+        check(std::abs(tick(Phase::Drive, 1., 1.)) < 1e-12, "steady roll rate changed");
+        const double spike = .35 * (1. - .60 * .00624064691822077);
+        check(std::abs(tick(Phase::Brake, 10., .06) - spike) < 1e-12, "brake damping absent");
+        for (unsigned k = 1; k <= 50; ++k)
+            check(std::abs(tick(Phase::Brake, k % 2 ? -10. : 10., .05)) <= .35 * (50 - k) / 50. + 1e-12,
+                  "damping not released by lock");
+        check(tick(Phase::Hold, -10., 1.) == 0., "locked feedback changed");
+        check(std::abs(tick(Phase::Drive, 10., 1.)) <= .35 / 50. + 1e-12, "re-drive damping step");
+    }
+}
+
 void brake_handoff(const lqr14::Bank& bank) {
     using lqr14::Phase;
     for (double sign : {-1., 1.}) {
@@ -909,40 +1023,76 @@ void brake_handoff(const lqr14::Bank& bank) {
             tick(sign * 2.6, sign * 3., 0.);
             check(in.phase == Phase::Drive && !in.stopDamping && !in.stopBias, "drive kept compensation");
         }
+        tick(0., sign * 3., -5.);
+        check(in.speedPlan == sign * 2.25 && std::abs(in.target[1] - sign * 2.9) < 1e-10,
+              "combined acceleration lost steering reserve or slew");
+        tick(sign * 1.5, sign * 3., 5.);
+        check(in.speedPlan == sign * 3., "small tracking error lost speed");
+        tick(sign * 3., sign * .2, 5.);
+        check(in.speedPlan == sign * .2, "same direction slowing changed");
+        tick(sign * 3., -sign * .2, 5.);
+        check(in.speedPlan == -sign * .1, "counterstick lost direction");
+        tick(0., sign * 3., sign * 2.5);
+        check(in.speedPlan == sign * 2.625, "half steering request");
+        in.x[4] = in.x[6] = -sign * .28;
+        tick(0., sign * 3., 5.);
+        check(std::abs(in.speedPlan - sign * 2.85) < 1e-12, "lost opposing leg torque reserve");
+        in.x[4] = -sign * .28;
+        in.x[6] = sign * .28;
+        tick(0., sign * 3., 5.);
+        check(in.speedPlan == sign * 2.25, "differential leg swing changed common command");
+        in.x[4] = in.x[6] = 0.;
+        for (int i = 0; i < 31; ++i)
+            tick(sign * 2.6, sign * 3., 0.);
         tick(sign * 2.6, 0., 0.);
-        check(std::abs(in.speedPlan - sign * 1.7) < 1e-10 && std::abs(in.target[1] - sign * 2.9) < 1e-10 &&
-                  !in.stopDamping, "short neutral plan or slew");
+        check(std::abs(in.speedPlan - sign * 1.64) < 1e-10 && std::abs(in.target[1] - sign * 2.9) < 1e-10 &&
+                  !in.stopDamping, "release did not start blending on the first tick");
         for (int k = 2; k <= 600; ++k) {
             const double previous = in.target[1];
             tick(sign * 2.6, 0., 0.);
             check(std::abs(in.target[1] - previous) <= .10 + 1e-12 && in.phase == Phase::Brake,
                   "P33 slew or early lock");
-            if (k <= 50)
-                check(sign * in.target[1] >= 0. && std::abs(in.target[1]) <= std::abs(previous), "early reversal");
-            if (k == 50)
-                check(std::abs(in.target[1] - sign * 1.7) < 1e-10, "short neutral not preserved");
-            if (k == 51)
-                check(std::abs(in.speedPlan - sign * (1.7 - 3. / 140.)) < 1e-10, "P33 onset");
-            if (k >= 190)
+            if (k <= 50) {
+                const double base = std::clamp(sign * previous, 0., 1.7);
+                const double plan = base + (k / 50.) * (-1.3 - base);
+                check(std::abs(sign * in.speedPlan - plan) < 1e-10, "release fraction or timing");
+            }
+            if (k >= 50 && k <= 450)
                 check(std::abs(in.target[1] + sign * 1.3) < 1e-10, "P33 proportional brake");
+            if (k > 450) {
+                const double wanted = std::min(1.4, 2.6 * (.5 + .3 * (k - 450) / 150.));
+                check(std::abs(in.target[1] + sign * wanted) < 1e-10, "late pull or error budget");
+            }
         }
         tick(sign * 2., sign * 2., 0.);
         check(in.phase == Phase::Drive && in.speedPlan == sign * 2. &&
-                  std::abs(in.target[1] + sign * 1.2) < 1e-10, "P33 re-drive");
+                  std::abs(in.target[1] + sign * 1.3) < 1e-10, "P33 re-drive");
         tick(sign * 2., 0., sign);
         check(in.speedPlan == 0. && in.phase == Phase::Drive, "P33 turning");
-        for (int i = 0; i < 600; ++i)
+        for (int i = 0; i < 30; ++i)
+            tick(sign * 2., 0., sign);
+        for (int i = 1; i <= 50; ++i) {
             tick(sign * 2., 0., 0.);
-        check(in.target[1] == 0., "turn release acquired P33");
+            check(std::abs(sign * in.target[1] + i / 50.) < 1e-10, "turn release missed 50 ms pull");
+        }
 
         for (int i = 0; i < 30; ++i)
             tick(sign * 2.6, sign * 3., 0.);
-        tick(sign * 2.6, -sign, 0.);
-        for (int i = 0; i < 600; ++i) {
-            tick(sign * 2.6, 0., 0.);
-            check(sign * in.target[1] >= 0., "counterstick acquired P33");
-        }
-        check(std::abs(in.target[1] - sign * .2) < 1e-10, "H15 fallback plan");
+        for (int i = 0; i < 45; ++i)
+            tick(sign * 2.6, -sign, 0.);
+        tick(sign * 2.6, 0., 0.);
+        check(std::abs(sign * in.speedPlan + 1.3 / 50.) < 1e-10, "release followed stale stick direction");
+        tick(-sign * .6, 0., 0.);
+        tick(sign * 2., 0., 0.);
+        check(in.speedPlan == 0., "release reversed again after crossing zero");
+        for (int k = 0; k < 25; ++k)
+            tick(sign * 2., sign, sign);
+        tick(sign * 2., 0., 0.);
+        check(std::abs(in.speedPlan - sign * .96) < 1e-10, "second release did not restart the 50 ms rise");
+        tick(sign * 2., 0., sign);
+        check(in.speedPlan == 0. && in.phase == Phase::Drive, "steering did not cancel braking");
+        tick(sign * .45, 0., 0.);
+        check(in.speedPlan == 0., "low speed release generated pull");
 
         park.reset();
         for (int i = 0; i < 598; ++i)
@@ -1006,6 +1156,9 @@ void joint(const std::string& path) {
     parked_heading_schedule(recorder.bank());
     parked_settling(recorder.bank());
     parking_heading(recorder.bank());
+    reverse_swing_plan();
+    travel_roll_notch();
+    travel_damping();
     brake_handoff(recorder.bank());
     parked_feedback(recorder.bank());
     axial_range(recorder.bank());

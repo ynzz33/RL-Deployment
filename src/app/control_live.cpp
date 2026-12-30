@@ -514,9 +514,8 @@ static int run_entry(int argc, char** argv) {
             (args.count("--step-engine") && (!run || static_capture || down_observe)))
             throw std::invalid_argument("Step requires a dedicated paired engine without Down or height capture");
         const bool alt_walk = args.count("--alt-walk-engine");
-        if (sm_jump && (!run || !args.count("--step-engine") || alt_walk || args.count("--jump-engine") ||
-                        args.count("--jump-engine-sha256") || down_observe || static_capture))
-            throw std::invalid_argument("SuperMimic jump requires Step, without a separate Jump or alternate Walk");
+        if (sm_jump && (!run || !args.count("--step-engine") || alt_walk || down_observe || static_capture))
+            throw std::invalid_argument("SuperMimic jump requires Step without alternate Walk");
 #ifdef DIRECT_ORT_CPU
         if (roll_notch != WalkNotch::Off && (!run || !args.count("--step-engine") || static_capture || alt_walk))
             throw std::invalid_argument("Walk roll notch requires standard manual Walk mapping");
@@ -720,22 +719,35 @@ static int run_entry(int argc, char** argv) {
         if (args.count("--jump-engine")) {
             jump_network =
                 std::make_unique<TensorRtPolicy>(required("--jump-engine"), required("--jump-engine-sha256"));
-            std::cout << "Jump profile=1 ready: " << required("--jump-engine") << std::endl;
+            std::cout << (sm_jump ? "Jump profile=5 ready: " : "Jump profile=1 ready: ")
+                      << required("--jump-engine") << std::endl;
         }
         ChassisConfig chassis_config;
         PolicyWorker::WalkOutput walk_output;
 #ifdef DIRECT_ORT_CPU
+        if (sha == "5941c68957d1cfc90127615bb2c2a64c121373288ccef815093ef459d6411279") {
+            chassis_config.rl.walk8300 = true;
+            chassis_config.rl.walk_forward_limit = 2.5f;
+            std::cout << "Walk 8300 mixed profile=0 history=125 CH5=26/28/30cm accel=4" << std::endl;
+        }
+        if (args.count("--step-engine-sha256") &&
+            required("--step-engine-sha256") == "a7cfea82fbf41192d423f3ecea3c566d8f556dd1f966c20846a4cef957113702") {
+            chassis_config.rl.step_forward_limit = 1.4f;
+            std::cout << "Step impact25 g036 state=232 levels=1/2 max=1.4m/s" << std::endl;
+        }
         if (network.recurrent_walk()) {
             chassis_config.rl.recurrent_walk = true;
             walk_output = [&network] { return network.walk_output(); };
             std::cout << "Walk profile=0 SuperMimic 4500 AUTO FP32 memory=139 ready" << std::endl;
         }
         if (sm_jump) {
-            if (!network.recurrent_walk())
+            if (jump_network && chassis_config.rl.walk8300 && jump_network->recurrent_walk())
+                walk_output = [&jump_network] { return jump_network->walk_output(); };
+            else if (jump_network || !network.recurrent_walk())
                 throw std::invalid_argument("Internal jump requires SuperMimic 4500 AUTO");
             chassis_config.rl.supermimic_jump = true;
             std::cout << "SuperMimic 4500 AUTO jump profile=5 scale=" << JumpPolicyConfig::output_scale
-                      << " internal preload, no separate Jump engine" << std::endl;
+                      << " internal preload" << std::endl;
         }
         if (roll_notch != WalkNotch::Off) {
             if (!network.recurrent_walk())
@@ -748,7 +760,7 @@ static int run_entry(int argc, char** argv) {
 #endif
         chassis_config.static_height_capture = static_capture;
         chassis_config.down_observe = down_observe;
-        chassis_config.rl.jump_model_available = bool(jump_network);
+        chassis_config.rl.jump_model_available = bool(jump_network) && !sm_jump;
         chassis_config.rl.alt_walk_model_available = bool(alt_walk_network);
         chassis_config.rl.down_model_available = bool(down_network);
         chassis_config.rl.step_model_available = bool(step_network);
@@ -778,7 +790,7 @@ static int run_entry(int argc, char** argv) {
                 packet.arrival_ns > exp02::clock_ns())
                 return {};
             return inspect_step_depth(packet.depth, packet.number, packet.capture_ns, step_rule);
-        }, walk_output);
+        }, walk_output, [&] { return route ? route->trace() : StepTrace{}; });
 #else
         PolicyWorker inference(legacy, {}, walk_output);
 #endif
@@ -802,6 +814,21 @@ static int run_entry(int argc, char** argv) {
         devices_config.can_rejects = &rejected.queue;
 #endif
         AsyncRecorder recorder([&](const ControlRecord& record) {
+            if (!record.log_sequence && record.receiver.valid) {
+                const auto& f = record.feedback;
+                const auto& d = record.receiver;
+                const auto age = f.remote_received_ns < 0 ? -1 : (f.now_ns - f.remote_received_ns) / 1000000;
+                std::fprintf(stderr,
+                             "D16 standby rc=%u age_ms=%lld s1=%d s2=%d wheel=%d level=%d stop=%u "
+                             "accepted=%llu errors=%llu reopens=%llu transport_fault=%u hips_enabled=%u\n",
+                             unsigned(f.remote_valid), static_cast<long long>(age), f.remote_s1, f.remote_s2,
+                             f.remote_wheel, f.remote_height_level, unsigned(record.control.command.confirmed_stop),
+                             static_cast<unsigned long long>(d.remote_rx.accepted),
+                             static_cast<unsigned long long>(d.remote_rx.decode_errors),
+                             static_cast<unsigned long long>(d.remote_reopen_attempts),
+                             unsigned(f.transport_fault), unsigned(f.hips_enabled));
+                return;
+            }
             if (!file) {
                 if (!record.log_sequence)
                     return;
@@ -836,8 +863,9 @@ static int run_entry(int argc, char** argv) {
         const bool record_joint = shadow && (normal14 || shadow->bank().joint());
         const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
         lqr14::Bank::installedAir();
-        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10-H16-A P33-W50-Park7 "
-                     "speed max=3 window=4 step=0.10, brake gap=2.4, proportional=0.50 wait=50 rise=140, "
+        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, Park7-W0R50-N9 "
+                     "speed max=3 window=4 step=0.10, brake gap=2.4, proportional=0.50-0.80 wait=0 rise=50 late=450-600, "
+                     "LQR travel roll rate notch=9Hz Q=4.5 depth=0.60, reverse swing look=30ms gap=3, "
                      "LQR right up=CH5 mid=travel down=compensation, hold rise=200 bias release=0.20 position=5-5.5 "
                      "slow=4-5xLP2-1 pitchRate=0.20 alpha=0.04 pitch band=1.5-2 cap=0.045 wait=500 rise=500 "
                      "hold mean length=0.18-0.30m yaw gain=3-7 cap=0.18-0.58 "
@@ -874,6 +902,7 @@ static int run_entry(int argc, char** argv) {
         auto started = std::chrono::steady_clock::now();
         ControlLoop loop(chassis_config, active_bank);
         bool pause_pending = false;
+        int64_t next_standby_ns = 0;
         ControlLogWindow window;
         const auto stats = loop.run(
             source,
@@ -897,6 +926,13 @@ static int run_entry(int argc, char** argv) {
                 }
                 if (!active && (was_recording || pause_pending))
                     pause_pending = !recorder.pause();
+                // 待机每两秒取样一次，由现有日志线程输出，不创建控制 CSV。
+                if (!active && !pause_pending && record.feedback.now_ns >= next_standby_ns) {
+                    next_standby_ns = record.feedback.now_ns + 2'000'000'000LL;
+                    auto observed = record;
+                    observed.receiver = devices.diagnostics();
+                    recorder.standby(observed);
+                }
                 if (duration &&
                     std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(duration))
                     stop_requested = true;

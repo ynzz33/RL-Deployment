@@ -105,7 +105,11 @@ private:
         }
     };
     SwitchState left_switch_{}, right_switch_{};
-    // CH5 按负、零、正分档。只用新遥控帧计时，启动时先保持中档。
+    // 回中拨轮每次越过阈值只调一档。动作选择单独按持续拨动方向确认。
+    void update_height_dial(int wheel, int64_t received, bool reset);
+    int height_level_ = 0, dial_direction_ = 0;
+    int64_t dial_since_ns_ = -1;
+    bool dial_armed_ = false;
     static constexpr int64_t ch5_hold_ns = 500000000;
     int ch5_level_ = 0, ch5_candidate_ = 0;
     bool ch5_confirmed_ = false; // 默认中档不能作为上电或重连后的自旋请求。
