@@ -400,7 +400,7 @@ void parking_heading(const lqr14::Bank& bank) {
         // 0.235 m 对应 11/24 的长腿追加量。
         constexpr double lengthShare = 11. / 24.;
         check(in.target[2] == saved && std::abs(held.yawError) > .2 &&
-                  std::abs(in.yawRateWeight - (4.30 + 2.8 * lengthShare)) < 1e-12 &&
+                  std::abs(in.yawRateWeight - (4.30 + 5.2 * lengthShare)) < 1e-12 &&
                   std::abs(in.yawReturnRate + held.yawError + std::copysign(.18 + .4 * lengthShare, held.yawError)) < 1e-12 &&
                   held.yawRateError == -in.yawReturnRate, "disturbance not opposed");
         in.yawLimit = .05;
@@ -517,7 +517,8 @@ void parked_settling(const lqr14::Bank& bank) {
             check(std::abs(in.stopBias - expected) < 1e-12, "brake bias not transferred gradually");
             if (pulse) {
                 const double fast = age == 400 ? 0. : age == 750 ? .0225 : .045;
-                check(std::abs(in.stopDamping - 4. * second - sign * fast) < 1e-10,
+                const double gain = 4. + (age == 400 ? 0. : age == 750 ? .5 : 1.) * 11. / 24.;
+                check(std::abs(in.stopDamping - gain * second - sign * fast) < 1e-10,
                       "parking pitch correction onset, ramp or cap");
             }
         }
@@ -526,7 +527,7 @@ void parked_settling(const lqr14::Bank& bank) {
         // 附加阻尼不允许在实测反向后继续沿旧方向出力，恒定同向时才全量介入。
         for (int i = 0; i < 800; ++i)
             tick(0., 0., .08 * sign);
-        check(std::abs(in.yawRateWeight - (4.30 + 2.8 * 11. / 24.)) < 1e-10, "steady parking yaw damping");
+        check(std::abs(in.yawRateWeight - (4.30 + 5.2 * 11. / 24.)) < 1e-10, "steady parking yaw damping");
         tick(0., .02 * sign, -.08 * sign, 1);
         check(std::abs(in.yawRateWeight - 1.90) < 1e-12 && !in.yawReturnRate, "stale yaw rate after reversal");
         const double frozen = in.stopBias;
@@ -544,20 +545,22 @@ void parked_settling(const lqr14::Bank& bank) {
         check(in.phase == Phase::Hold && !in.stopDamping && !in.stopBias, "stale filter after quick release");
 
         // 零均值正弦只激励低速列。去掉已知位置项，和 H17 的 4 倍低速反馈比幅值。
+        constexpr double position = 5. + .5 * 11. / 24.;
+        constexpr double speedGain = 4. + 11. / 24.;
         for (double hz : {.5, 10., 12., 15.}) {
             double measured = 0., previous = 0.;
             for (int i = 0; i < 4000; ++i) {
                 const double v = sign * .012 * std::sin(2. * std::acos(-1.) * hz * .001 * i);
                 tick(0., v, 0.);
                 if (i >= 2000) {
-                    const double response = in.stopDamping - 5. * in.x[0];
+                    const double response = in.stopDamping - position * in.x[0];
                     const double old = 4. * v / (1. + std::pow(v / .45, 4.));
                     measured += response * response;
                     previous += old * old;
                 }
             }
             const double ratio = std::sqrt(measured / previous);
-            check(hz < 1. ? ratio > 1.2 && ratio < 1.3 : ratio < .55, "parking velocity band separation");
+            check(hz < 1. ? ratio > 1.33 && ratio < 1.38 : ratio < .55, "parking velocity band separation");
         }
 
         // 俯仰修正只作用于驻车附加反馈，不改写原速度、积分、俯仰速率及其参考。
@@ -565,7 +568,7 @@ void parked_settling(const lqr14::Bank& bank) {
         const double pos = in.x[0];
         for (int i = 0; i < 800; ++i)
             tick(0., 0., 0.);
-        check(std::abs(in.stopDamping - 5. * pos - sign * .04) < 1e-10 && in.x[0] == pos &&
+        check(std::abs(in.stopDamping - position * pos - sign * .01 * speedGain) < 1e-10 && in.x[0] == pos &&
                   in.x[1] == 0. && in.x[9] == sign * .05 && !in.target[1], "pitch correction leaked into state");
         tick(0., 0., 0.);
         const double atRest = in.stopBias;
@@ -623,8 +626,8 @@ void parked_heading_schedule(const lqr14::Bank& bank) {
             double left, right, gain, cap, maxWeight;
         };
         const Point cases[] = {{.14, .14, 3., .18, 4.3}, {.17, .19, 3., .18, 4.3},
-                               {.23, .25, 5., .38, 5.7}, {.27, .27, 6., .48, 6.4},
-                               {.29, .31, 7., .58, 7.1}, {.36, .34, 7., .58, 7.1}};
+                               {.23, .25, 5., .38, 6.9}, {.27, .27, 6., .48, 8.2},
+                               {.29, .31, 7., .58, 9.5}, {.36, .34, 7., .58, 9.5}};
         for (const auto& p : cases) {
             const auto small = tick(p.left, p.right, .02 * sign, 0.);
             check(std::abs(in.yawReturnRate + sign * .02 * (1. + p.gain)) < 1e-12 &&
@@ -637,7 +640,7 @@ void parked_heading_schedule(const lqr14::Bank& bank) {
         }
         for (int k = 0; k < 700; ++k)
             tick(.27, .27, .1 * sign, .05 * sign);
-        check(std::abs(in.yawRateWeight - 6.4) < 1e-9, "steady aligned damping");
+        check(std::abs(in.yawRateWeight - 8.2) < 1e-9, "steady aligned damping");
         in.yawLimit = .05;
         const auto reversed = tick(.27, .27, .1 * sign, -.05 * sign);
         check(std::abs(in.yawRateWeight - 1.9) < 1e-12 && reversed.yawScale < 1. &&
@@ -687,10 +690,10 @@ void parked_feedback(const lqr14::Bank& bank) {
         constexpr double lengthShare = 11. / 24.;
         constexpr double extra = 2.8 * lengthShare;
         check(in.yawCaptured && std::abs(in.yawReturnRate + (.16 + .16 * lengthShare) * sign) < 1e-10 &&
-                  std::abs(in.yawRateWeight - (1.9 + extra + 2.4 * .201)) < 1e-10, "small heading correction or damping");
+                  std::abs(in.yawRateWeight - (1.9 + extra + 3.5 * .201)) < 1e-10, "small heading correction or damping");
         tick(0., 0., .2 * sign);
         check(in.yawCaptured && std::abs(in.yawReturnRate + (.38 + .4 * lengthShare) * sign) < 1e-10 &&
-                  std::abs(in.yawRateWeight - (1.9 + extra + 2.4 * .202)) < 1e-10, "park yaw gain or cap");
+                  std::abs(in.yawRateWeight - (1.9 + extra + 3.5 * .202)) < 1e-10, "park yaw gain or cap");
         for (int i = 0; i < 220; ++i)
             tick(0., sign, .2 * sign);
         tick(0., 0., .2 * sign);
@@ -706,16 +709,147 @@ void parked_feedback(const lqr14::Bank& bank) {
         for (int i = 2; i <= 1001; ++i) {
             tick(0., 0., 0.);
             if (in.yawCaptured) {
-                const double gain = 1.3 + (.6 + extra) * std::min(1., i / 200.) + 2.4 * std::min(1., i / 1000.);
+                const double gain = 1.3 + (.6 + extra) * std::min(1., i / 200.) + 3.5 * std::min(1., i / 1000.);
                 check(std::abs(in.yawRateWeight - gain) < 1e-10, "yaw damping ramp boundary");
             }
         }
-        check(in.yawCaptured && std::abs(in.yawRateWeight - (4.3 + extra)) < 1e-10, "yaw ramp never completed");
+        check(in.yawCaptured && std::abs(in.yawRateWeight - (5.4 + extra)) < 1e-10, "yaw ramp never completed");
         state.reset();
         for (int i = 0; i < 1700; ++i)
             tick(0., 0., .2 * sign);
         check(!in.yawCaptured && !in.yawReturnRate && in.yawRateWeight == 1. && !in.stopDamping,
-              "idle re-entry inherited Park6");
+              "unsupported idle re-entry inherited Park7");
+    }
+}
+
+// 未驾驶的 NORMAL 使用投入时航向。双支撑、低速、姿态、腿长斜坡和连续时长需同时满足。
+void parking_after_recovery(const lqr14::Bank& bank) {
+    for (double sign : {-1., 1.}) {
+        lqr14::Parking park;
+        lqr14::Shadow loop(bank);
+        const double anchor = 3.10 * sign;
+        auto tick = [&](bool supported, unsigned transient = 0, bool drive = false) {
+            lqr14::Input in{};
+            in.length = in.reference = {.27, .27};
+            in.x[12] = in.target[12] = in.lengthCommand = .27;
+            in.target[2] = anchor;
+            in.x[2] = std::remainder(anchor + sign * .21, 2. * std::acos(-1.));
+            in.guardActive = true;
+            in.yawLimit = .35;
+            if (drive)
+                in.speed = sign;
+            if (transient == 1) in.x[1] = .101 * sign;
+            if (transient == 2) in.x[3] = .301 * sign;
+            if (transient == 3) in.x[8] = .151 * sign;
+            if (transient == 4) in.x[10] = .151 * sign;
+            if (transient == 5) in.x[9] = .501 * sign;
+            if (transient == 6) in.rate[1] = .011 * sign;
+            if (transient == 7) in.x[4] = .151 * sign;
+            if (transient == 8) in.x[6] = .151 * sign;
+            park.prepare(in, supported);
+            const auto y = loop.step(in);
+            check(y.phase != lqr14::Phase::Invalid && y.yawScale > 0. && y.yawScale <= 1. &&
+                      in.target[2] == anchor && in.yawAnchor == anchor, "startup heading moved");
+            park.commit(y);
+            return in;
+        };
+        // 完整交接在第 600 拍，稳定 250 拍的最后一拍为 849。
+        for (int i = 0; i < 848; ++i)
+            check(!tick(true).yawCaptured, "startup blend or stable dwell bypassed");
+        check(tick(true).yawCaptured, "missed first qualified startup tick");
+        park.reset();
+        for (int i = 0; i < 900; ++i)
+            check(!tick(false).yawCaptured, "startup captured without dual support");
+        for (unsigned transient = 1; transient <= 8; ++transient) {
+            for (int i = 0; i < 249; ++i)
+                check(!tick(true).yawCaptured, "interrupted startup dwell leaked");
+            check(!tick(true, transient).yawCaptured, "startup transient did not reset dwell");
+        }
+        for (int i = 0; i < 249; ++i)
+            check(!tick(true).yawCaptured, "startup dwell shortened");
+        for (int i = 1; i <= 400; ++i) {
+            const auto in = tick(true);
+            check(in.yawCaptured && in.phase == lqr14::Phase::Hold &&
+                      std::abs(in.yawReturnRate + sign * .48 * std::min(i, 200) / 200.) < 1.e-12,
+                  "startup yaw ramp, wrap or limit");
+        }
+        check(!tick(false).yawCaptured, "startup retained after loss of support");
+        for (int i = 0; i < 250; ++i)
+            tick(true);
+        const auto x = tick(true, 0, true);
+        check(x.phase == lqr14::Phase::Drive && !x.yawCaptured && x.yawRateWeight == 1. &&
+                  !x.yawReturnRate && !x.stopBias && !x.stopDamping && x.x[0] == 0.,
+              "startup persisted into first command");
+    }
+}
+
+// 直行松杆后车头可能先偏向一侧，再回到松杆方向。主动转向、继续转动均不可套用。
+void parking_rebound(const lqr14::Bank& bank) {
+    using lqr14::Phase;
+    const auto wrap = [](double a) { return std::atan2(std::sin(a), std::cos(a)); };
+    for (double sign : {-1., 1.}) {
+        for (int run = 0; run < 7; ++run) {
+            lqr14::Parking park;
+            lqr14::Shadow loop(bank);
+            const double start = 3.1 * sign;
+            double anchor = start;
+            auto tick = [&](double speed, double turn, double v, double yaw, double rate) {
+                lqr14::Input in{};
+                in.speed = speed * sign;
+                in.yawRate = in.target[3] = turn * sign;
+                in.x[1] = v * sign;
+                in.x[2] = wrap(start + yaw * sign);
+                in.x[3] = rate * sign;
+                in.target[2] = anchor;
+                in.length = in.reference = {.27, .27};
+                in.lengthCommand = in.x[12] = in.target[12] = .27;
+                in.guardActive = true;
+                in.yawLimit = 1.;
+                park.prepare(in);
+                if (in.yawCaptured)
+                    anchor = in.yawAnchor;
+                const auto y = loop.step(in);
+                check(y.phase != Phase::Invalid && std::abs(y.velocityError) <= 4., "rebound input");
+                park.commit(y);
+                return in;
+            };
+            for (int i = 0; i < 700; ++i)
+                tick(1., run == 1 && i >= 680 ? .4 : 0., 1., 0., 0.);
+            const double peak = run == 5 ? .50 : run == 6 ? .04 : .28;
+            for (int i = 0; i < 300; ++i)
+                tick(0., 0., .85, peak * i / 300., peak / .30);
+            for (int i = 0; i < 120; ++i) {
+                auto x = tick(0., 0., .65, peak, 0.);
+                check(x.phase == Phase::Brake, "yaw change moved brake boundary");
+            }
+            check(std::abs(wrap(anchor - start) - sign * peak) < 1e-10, "braking yaw candidate");
+            const double stop = run == 2 ? .37 : run == 6 ? 0. : .03;
+            for (int i = 0; i < 500; ++i)
+                tick(0., 0., .2, peak + (stop - peak) * i / 500., 2. * (stop - peak));
+            for (int i = 0; i < 49; ++i)
+                check(tick(0., 0., 0., stop, 0.).phase == Phase::Brake, "early position lock");
+            const bool interrupted = run == 3 || run == 4;
+            const int hold = interrupted ? 75 : 500;
+            for (int i = 0; i < hold; ++i) {
+                const double previous = anchor;
+                auto x = tick(0., 0., 0., stop, 0.);
+                check(x.phase == Phase::Hold && x.yawCaptured &&
+                          std::abs(wrap(anchor - previous)) <= .00016001, "rebound correction discontinuity");
+            }
+            if (interrupted) {
+                const double saved = anchor;
+                auto x = tick(.1, run == 4 ? .3 : 0., 0., stop, 0.);
+                check(x.phase == Phase::Drive && !x.yawCaptured && !x.yawReturnRate &&
+                          x.yawRateWeight == 1. && std::abs(wrap(x.target[2] - saved)) < 1e-10,
+                      "interrupted rebound leaked into drive");
+                continue;
+            }
+            const double expected = start + (run == 0 ? .21 : run == 5 ? .42 : peak) * sign;
+            check(std::abs(wrap(anchor - expected)) < 1.e-10, "wrong heading after a straight rebound");
+            for (int i = 0; i < 500; ++i)
+                tick(0., 0., 0., .21, 0.);
+            check(std::abs(wrap(anchor - expected)) < 1.e-10, "disturbance resampled the stopped heading");
+        }
     }
 }
 
@@ -867,6 +1001,8 @@ void joint(const std::string& path) {
     NewFile log("_joint.csv");
     lqr14::Recorder recorder(path, log.path);
     speed_and_hold(recorder.bank());
+    parking_after_recovery(recorder.bank());
+    parking_rebound(recorder.bank());
     parked_heading_schedule(recorder.bank());
     parked_settling(recorder.bank());
     parking_heading(recorder.bank());

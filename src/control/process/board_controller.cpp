@@ -284,10 +284,12 @@ struct BoardController::Impl {
         if (!make_input14(input))
             return;
         const auto start = std::chrono::steady_clock::now();
-        parking.prepare(input);
+        const bool bothSupported = air_detection.valid && !air_detection.flight &&
+                                   air_detection.leg[0].force > air_param.force_off &&
+                                   air_detection.leg[1].force > air_param.force_off;
+        parking.prepare(input, bothSupported);
         // 与 LQR_State_Update 相同的轮速修正。只在已锁点、两腿均有支撑时补低腿阻尼。
-        if (input.phase == lqr14::Phase::Hold && air_detection.valid && !air_detection.flight &&
-            air_detection.leg[0].force > air_param.force_off && air_detection.leg[1].force > air_param.force_off) {
+        if (input.phase == lqr14::Phase::Hold && bothSupported) {
             const double length = .5 * (input.length[0] + input.length[1]);
             const double wheel = .5 * model.wheel.wheel_r *
                                  (frame.wheel_vel[0] + frame.wheel_vel[1] - input.x[5] - input.x[7] - 4. * input.x[9]);

@@ -836,12 +836,13 @@ static int run_entry(int argc, char** argv) {
         const bool record_joint = shadow && (normal14 || shadow->bank().joint());
         const auto& active_bank = record_joint ? shadow->bank().requireJoint() : lqr14::Bank::installed();
         lqr14::Bank::installedAir();
-        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10-H16-A P33-W50-Park6 "
+        std::cout << "LQR14 NORMAL ACTIVE C22 CRC32=4E4C78F6, AIR J1 CRC32=DB35614C, P1S10-H16-A P33-W50-Park7 "
                      "speed max=3 window=4 step=0.10, brake gap=2.4, proportional=0.50 wait=50 rise=140, "
-                     "LQR right up=CH5 mid=travel down=compensation, hold rise=200 bias release=0.20 position=5 "
-                     "slow=4xLP2-1 pitchRate=0.20 alpha=0.04 pitch band=1.5 cap=0.045 wait=500 rise=500 "
-                     "hold yaw mean length=0.18-0.30m gain=3-7 cap=0.18-0.58 "
-                     "aligned damping=2.4/1000ms plus 0-2.8/200ms, "
+                     "LQR right up=CH5 mid=travel down=compensation, hold rise=200 bias release=0.20 position=5-5.5 "
+                     "slow=4-5xLP2-1 pitchRate=0.20 alpha=0.04 pitch band=1.5-2 cap=0.045 wait=500 rise=500 "
+                     "hold mean length=0.18-0.30m yaw gain=3-7 cap=0.18-0.58 "
+                     "aligned damping=2.4-4.8/1000ms plus 0-2.8/200ms, initial dual support stable=250ms "
+                     "straight rebound=0.25 cap=0.08rad rise=500ms, "
                      "LQR link loss requires DOWN, D2 allocation, no axial floor"
                   << std::endl;
         // 3. 接入设备并运行周期控制，退出后依次完成撤出和日志收尾。

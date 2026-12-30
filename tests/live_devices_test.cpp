@@ -707,7 +707,7 @@ void repeated_enable_reseeds_feedback() {
 void deadlines() {
     for (int source = 0; source < 4; ++source) {
         Fixture f;
-        f.fresh();
+        const auto previous = f.fresh().feedback.motor_received_ns;
         std::this_thread::sleep_for(std::chrono::milliseconds(105));
         const auto refreshed_at = now();
         all(true, source);
@@ -717,14 +717,14 @@ void deadlines() {
                 return false;
             if (source != 1 && (!frame.remote_valid || frame.remote_received_ns < refreshed_at))
                 return false;
-            if (source != 2)
-                for (unsigned n = 0; n < 4; ++n)
-                    if (frame.motor_received_ns[n] < refreshed_at)
-                        return false;
-            if (source != 3)
-                for (unsigned n = 4; n < 6; ++n)
-                    if (frame.motor_received_ns[n] < refreshed_at)
-                        return false;
+            // CAN 时间戳转换采用保守上界。非缺失轴必须收到比上轮新的、未超时的帧。
+            for (unsigned n = 0; n < 6; ++n) {
+                if (source == (n < 4 ? 2 : 3))
+                    continue;
+                const auto stamp = frame.motor_received_ns[n];
+                if (stamp <= previous[n] || !source_fresh(frame.now_ns, stamp, ChassisConfig::feedback_timeout_ns))
+                    return false;
+            }
             return true;
         });
         check(!f.devices->send(MotorOutput::encode(torque())[0]), "stale input reached SDK");
@@ -1038,10 +1038,11 @@ void serial_rx_diagnostics() {
 
 // 只有遥控停更，端口一直可读且不报错。首次静默、重开后持续收到无效字节。
 void remote_silence_reconnect() {
+    // 控制器首次加载联合表可能超过反馈期限。先完成构造，再注入本次模拟的实时输入。
+    ChassisControl core;
     Fixture f;
     f.fresh();
     f.devices->monitor_runtime_serial();
-    ChassisControl core;
     MotorOutput output;
     remote(true, 1);
     auto input = wait(*f.devices, [](const ControlInput& i) { return i.request.prearm_only; });
@@ -1059,14 +1060,18 @@ void remote_silence_reconnect() {
     slow_remote_open = true;
     while (now() - last < 3500000000LL) {
         const auto mark = now();
+        // 轮帧经实时时钟到单调时钟转换，可能比注入前的 mark 小数十微秒。
+        // 本轮必须看到两侧各自的新帧，同时保留正式控制器的反馈期限检查。
+        const auto left = input.feedback.motor_received_ns[4];
+        const auto right = input.feedback.motor_received_ns[5];
         imu();
         motor(4);
         motor(5);
         if (first_complete >= 0)
             bytes(1, std::vector<uint8_t>(54, 0xff));
         input = wait(*f.devices, [&](const ControlInput& i) {
-            return i.feedback.imu_received_ns >= mark && i.feedback.motor_received_ns[4] >= mark &&
-                   i.feedback.motor_received_ns[5] >= mark;
+            return i.feedback.imu_received_ns >= mark && i.feedback.motor_received_ns[4] > left &&
+                   i.feedback.motor_received_ns[5] > right;
         });
         const auto d = f.devices->diagnostics();
         const auto elapsed = now() - last;
@@ -1133,9 +1138,10 @@ void remote_silence_reconnect() {
 
 void imu_silence_reconnect() {
     using namespace mock;
+    // 与遥控静默用例相同，联合表加载不计入注入帧的年龄。
+    ChassisControl core;
     Fixture f;
     f.fresh();
-    ChassisControl core;
     MotorOutput output;
     remote(true, 1);
     auto input = wait(*f.devices, [](const ControlInput& i) { return i.request.prearm_only; });
@@ -1158,6 +1164,8 @@ void imu_silence_reconnect() {
     const auto end = now() + 2200000000LL;
     while (now() < end) {
         const auto refreshed = now();
+        const auto left = input.feedback.motor_received_ns[4];
+        const auto right = input.feedback.motor_received_ns[5];
         remote(true, 1);
         motor(4);
         motor(5);
@@ -1166,7 +1174,7 @@ void imu_silence_reconnect() {
             bytes(0, last_packet);
         input = wait(*f.devices, [&](const ControlInput& i) {
             return i.feedback.remote_received_ns >= refreshed &&
-                   i.feedback.motor_received_ns[4] >= refreshed && i.feedback.motor_received_ns[5] >= refreshed;
+                   i.feedback.motor_received_ns[4] > left && i.feedback.motor_received_ns[5] > right;
         });
         tick = core.tick(input.feedback, input.request);
         const auto d = f.devices->diagnostics();
